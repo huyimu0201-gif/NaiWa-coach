@@ -38,12 +38,25 @@ function eventFor(card: PocketCard, course: string, closed: boolean, draft: Pock
     : { ...flags, ...card.target, mastery_level: effective, ...(score !== undefined && { recall_score: score }) };
 }
 
+// Local pack only. Never put private faces in Cache Storage or an external URL.
+function ReviewFace({ encoded, label }: { encoded: string; label: string }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const blob = new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], { type: 'image/jpeg' });
+    const url = URL.createObjectURL(blob);
+    if (image.current) image.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [encoded]);
+  return <img data-testid="pocket-face" className="pocket-face" ref={image} alt={label} />;
+}
+
 /** Persist evidence before exposing any reference. Never serialize typed text into a mobile event. */
 export function PocketRecall({ card, course, scope, date, lang, closed, initial, recorded, onRate, onAdvance, onError }: Props) {
   const zh = lang === 'zh';
   const [draft, setDraft] = useState<PocketDraft>(initial ?? { response: '', confidence: null });
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
+  const edited = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number; at: number } | null>(null);
   const panel = useRef<HTMLElement>(null);
   const verdict = useRef<HTMLDivElement>(null);
@@ -54,7 +67,9 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
   const levels: Rating[] = evidence?.score === 0 ? [1] : card.target.kind === 't0_attempt' ? [1, 3, 4] : [1, 2, 3, 4];
 
   useEffect(() => {
-    if (!evidence && initial?.evidence) setDraft(initial);
+    // A late read must never replace active input. A checked result from
+    // another tab always wins, even when this tab has already started typing.
+    if (!evidence && initial && (initial.evidence || !edited.current)) setDraft(initial);
   }, [initial, evidence]);
 
   useEffect(() => {
@@ -79,6 +94,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
 
   function edit(next: PocketDraft) {
     if (writing.current || evidence) return;
+    edited.current = true;
     setDraft(next);
     // Serialize short local drafts in commit order. A late edit cannot replace
     // locked evidence, even when another tab revealed this card first.
@@ -205,6 +221,8 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
       </div>
       <div className="pocket-prompt" data-short={short} data-testid="pocket-stem">
         <StreamMarkdown content={card.stem} lang={lang} />
+        {card.faces && <ReviewFace key={Number(!!evidence)} encoded={card.faces[evidence ? 1 : 0]}
+          label={zh ? (evidence ? '核对高亮处' : '回忆问号处') : (evidence ? 'Highlighted answer' : 'Recall the marked area')} />}
         {card.firstStep && !evidence && <p className="pocket-hint">
           {zh ? '时间只够起步，先写思路。草稿会保留到本轮结束。' : 'Short on time? Write the first step. Your draft stays in this round.'}
         </p>}

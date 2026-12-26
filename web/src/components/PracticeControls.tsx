@@ -3,7 +3,7 @@ import { MISTAKE_TAGS, mistakeTagLabel } from '@/lib/i18n';
 import { choiceRows } from '@/lib/studyFlow';
 import type { Lang, MistakeTag } from '@/lib/types';
 import { DraftSlot, type useDraft } from './ui/DraftSlot';
-import { StreamMarkdown } from './ui/StreamMarkdown';
+import { hasCitation, StreamMarkdown } from './ui/StreamMarkdown';
 
 export function ReviewNotes({ lang, tag, note, setTag, setNote }: {
   lang: Lang;
@@ -65,14 +65,25 @@ export function PracticeChoices({ options, interactive, answer, onChange, lang, 
     <div className="study-choices" data-brief={brief} aria-label={lang === 'zh' ? '选项' : 'Choices'} role="group">
       {choices.map(({ letter, label, text }) => {
         const selected = normalized.includes(letter);
-        const body = <><span>{label}</span>{' '}<StreamMarkdown content={text} lang={lang} /></>;
+        const toggle = () => onChange(selected ? normalized.replaceAll(letter, '') : [...normalized, letter].sort().join(''));
+        const value = <StreamMarkdown content={text} lang={lang} />;
+        // Citations and code-copy buttons must remain independent controls.
+        if (editable && (hasCitation(text) || /^(?:~~~|\x60\x60\x60)/m.test(text))) {
+          return (
+            <div className="study-choice-rich" key={letter}>
+              <button type="button" aria-label={label + ' ' + text} aria-pressed={selected} onClick={toggle}>{label}</button>
+              {value}
+            </div>
+          );
+        }
+        const body = <><span>{label}</span>{' '}{value}</>;
         const correct = gradedKey && /^[A-H]{1,8}$/.test(gradedKey) && gradedKey.includes(letter);
         return editable ? (
           <button
             key={letter}
             type="button"
             aria-pressed={selected}
-            onClick={() => onChange(selected ? normalized.replaceAll(letter, '') : [...normalized, letter].sort().join(''))}
+            onClick={toggle}
           >{body}</button>
         ) : (
           <div key={letter} data-correct={Boolean(correct)}>

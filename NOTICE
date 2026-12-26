@@ -6,6 +6,12 @@ The complete license is distributed at cram_coach/static/vendor/katex/LICENSE.
 Includes the browser script, stylesheet with legacy font references removed,
 and 20 WOFF2 fonts.
 
+Canvas modules and build-time declarations (MIT)
+Konva 10.14.0, react-konva 19.3.2, react-reconciler 0.34.0, its-fine 2.1.1,
+@types/react-reconciler 0.34.0 and 0.28.9.
+Full copyright notices and license texts are distributed in
+cram_coach/static/canvas-licenses.txt and web/public/canvas-licenses.txt.
+
 Runtime dependencies installed separately
 fsrs, https://github.com/open-spaced-repetition/py-fsrs (MIT, core scheduler only)
 genanki, https://github.com/kerrickstaley/genanki (MIT)

@@ -2,6 +2,12 @@
 
 Use the local [NaiWa Coach repository](https://github.com/huyimu0201-gif/NaiWa-coach) and the installed `naiwa-coach` command. `cram-coach` remains a compatible CLI alias. The Python module is `cram_coach`. For the nine local MCP tools, run `naiwa-coach mcp` over stdio and see the [bundled skill](skills/cram-coach/SKILL.md). Start with `list_courses`. Only disclose material to an authorized client.
 
+## v6 study tools
+
+Use `naiwa-coach audio_brief -c Orbit --source today --lang en --json` to read a local script with its source map. `--source course` also includes course material. Export with `-o audio_brief.md` for indexed notes or `--format txt` for a plain reading copy. The file writer refuses to overwrite an existing note. Generating a script never rates a card.
+
+When reviewing an `excerpt` or `occlusion` card, carry its `scope_id` and `anchor.version` into `review` as `--scope-id` and `--card-version`. A labeled region requires the learner's checked recall result (`--recall-score`). Ask for recall before showing the answer. Never infer independent success from opening the card, seeing a mask or listening to a script. Keep image layers, typed drafts and scratchpad ink out of model requests. Follow the [v6 interface notes](docs/WAVE3_HANDOFF.md) for source links, graph requests and offline identity.
+
 ## Select a library
 
 Use one state change per learner response. The CLI accepts global options before or after the action. Keep the same course and data directory throughout a session. The CLI defaults to `Orbit`. A fresh profile uses `~/.naiwa-coach`. When the new database is missing, an existing `~/.cram-coach` library takes precedence over creating an empty database. If both exist the new library wins. Use `--data-dir` explicitly for shared test runs or multiple profiles. With `--json`, parse stdout as one UTF-8 object. Exit 0 means success, 2 means invalid input, configuration or response, 4 means no coverage, and 130 means a cancelled request. An offline bridge returns success with `provider="offline"` and an optional warning. Show the prompt as an export only. It contains course material and no model response.

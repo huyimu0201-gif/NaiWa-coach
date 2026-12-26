@@ -38,6 +38,9 @@ function QuickSourcePageModal({
   course,
   pageId,
   cite,
+  cardId,
+  quote,
+  region,
   onClose,
   onRunAsyncJob,
   onOpenSettings,
@@ -46,6 +49,9 @@ function QuickSourcePageModal({
   course: string;
   pageId: number;
   cite: string;
+  cardId?: number;
+  quote?: string;
+  region?: import('@/lib/types').StudyBox | null;
   onClose: () => void;
   onRunAsyncJob: <T>(
     task: string,
@@ -66,7 +72,7 @@ function QuickSourcePageModal({
         <SourcePane
           course={course}
           pageId={pageId}
-          highlightCite={cite || null}
+          highlightCite={cite || null} cardId={cardId} quote={quote} region={region}
           onClose={onClose}
           onRunAsyncJob={onRunAsyncJob}
           onOpenSettings={onOpenSettings}
@@ -116,7 +122,7 @@ export function WorkspacePanels(props: PanelProps) {
   const zh = lang === 'zh';
   const close = () => { if (tool === panel.get()) panel.set(null); };
   const finishGuide = () => { markOnboardingDone(); close(); };
-  const showSource = (pageId: number, cite = '') => source.set({ pageId, cite });
+  const showSource = (pageId: number, cite = '', quote?: string) => source.set({ pageId, cite, quote });
   const openMemory = () => panel.set({ kind: 'memory' });
   const openSettings = () => panel.set({ kind: 'settings' });
   const openLan = () => panel.set({ kind: 'lanPairing' });
@@ -194,7 +200,7 @@ export function WorkspacePanels(props: PanelProps) {
     </SelectionOverlay>}
     <Suspense fallback={null}>{activeTool()}</Suspense>
     {page && !courseLocked && <Suspense fallback={null}>
-      <QuickSourcePageModal course={course} pageId={page.pageId} cite={page.cite}
+      <QuickSourcePageModal course={course} pageId={page.pageId} cite={page.cite} cardId={page.cardId} quote={page.quote} region={page.region}
         onClose={() => source.set(null)} onRunAsyncJob={runAsyncJob}
         onOpenSettings={() => { source.set(null); openSettings(); }} lang={lang} />
     </Suspense>}

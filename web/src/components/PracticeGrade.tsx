@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, ChevronDown, FileText, RefreshCw, ShieldCheck } from 'lucide-react';
 import { computeWeightedChecklist, scoreChecklist, splitScoringPoints, type prepareRetest } from '@/lib/antiFakeMastery';
 import { MASTERY_LEVELS, MISTAKE_TAGS } from '@/lib/i18n';
 import { choiceText, displayResponse, displayWording } from '@/lib/studyFlow';
@@ -11,7 +11,7 @@ import { InlineMediaText } from './ui/InlineMediaText';
 import { StreamMarkdown } from './ui/StreamMarkdown';
 import { TraceCapsule } from './ui/TraceCapsule';
 
-export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange, onJumpToConcept, onImage }: {
+export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange, onJumpToConcept, onVerify, onImage }: {
   course: string;
   state: PracticeState;
   retest: ReturnType<typeof prepareRetest>;
@@ -19,6 +19,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
   busy: boolean;
   onGradeChange: (action: 'confidence' | 'tag', params: Record<string, unknown>) => void;
   onJumpToConcept: (id: number) => void;
+  onVerify: () => void;
   onImage: (src: string, alt: string, meta?: string) => void;
 }) {
   const zh = lang === 'zh';
@@ -57,6 +58,17 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
       >
         <Timing data={state.srs} lang={lang} />
       </StudyComparison>
+      {state.page_id && (
+        <div className="study-row">
+          <button type="button" className="study-secondary" disabled={busy} onClick={onVerify}
+            data-testid="practice-verify-source" title={state.cite}>
+            <FileText size={15} aria-hidden />{zh ? '核对原文页' : 'Check source page'}
+          </button>
+          {!state.options && <span className="study-caption">
+            {zh ? '核对公式条件、等价写法与遗漏的得分点。' : 'Verify assumptions, equivalent formulas and omitted points.'}
+          </span>}
+        </div>
+      )}
       {step === 5 && (
         <>
           {state.analysis && (
@@ -124,7 +136,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
                         }
                         className="mt-0.5"
                       />
-                      <span className="flex-1 text-[var(--ink)] leading-snug">{pt.text}</span>
+                      <StreamMarkdown className="min-w-0 flex-1 text-[var(--ink)] leading-snug" content={pt.text} lang={lang} />
                       {pt.core ? (
                         <span className="cc-tier-t0 shrink-0 rounded-full px-1.5 py-0.5 text-xs font-semibold">
                           {lang === 'zh' ? '核心必答' : 'Core'}

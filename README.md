@@ -42,6 +42,27 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 | --- | --- |
 | [![Current prompt and a hint from Tutor](docs/assets/shot-tutor.webp)](docs/assets/shot-tutor.webp) | [![A perimeter question with the submitted answer and source key](docs/assets/shot-practice.webp)](docs/assets/shot-practice.webp) |
 
+## From a missed question to the next review in v6.0
+
+1. Open **Practice → Scratchpad** to work through the steps on blank paper or a question image. Ink and undo history stay in this browser. Drawing leaves your answer and review history unchanged.
+2. Follow a citation such as `[Circuit Notes.pdf p.2]` or check the original page after grading. Select text or drag a rectangle on the PDF to make an excerpt or image card. Reopen the selection from the reviewed card, or pick a linked card on the page.
+3. Under **Due cards → Image occlusion**, paste or choose a PNG/JPEG. Hide all labels and recall one, or hide just the target. Each box has its own FSRS schedule. Enter a label for local answer checking, or leave it blank to self-rate visually. Outside text fields, **Space** reveals and **0–5** rates. An early reveal or failed check cannot count as an independent pass.
+4. In **Knowledge graph → Trace mistakes**, select the missed topic to see the formula, the conditions in the source and related exam questions. Follow a prerequisite or choose a repair set, 3 minutes or 15 minutes. Suggested links are marked separately.
+
+| Check the page and select a passage | Draw masks and preview each target |
+| --- | --- |
+| [![A selection on a voltage-divider handout](docs/assets/shot-pdf.webp)](docs/assets/shot-pdf.webp) | [![Editing two independent recall targets](docs/assets/shot-occlusion-editor.webp)](docs/assets/shot-occlusion-editor.webp) |
+| [![Working through a question on the scratchpad](docs/assets/shot-scratchpad.webp)](docs/assets/shot-scratchpad.webp) | [![Tracing prerequisite conditions to an exam question](docs/assets/shot-graph.webp)](docs/assets/shot-graph.webp) |
+
+**Commute without a connection.** Open **Library → Audio brief** and choose **Course** or **Due now**. A local script asks each question, pauses for recall and explains a common mistake. Aim for 3–5 minutes with enough material. Short queues yield shorter scripts. Download [the script with sources](docs/assets/shot-brief.webp) as Markdown or save plain text for offline reading. Playback matches English and Chinese passages to voices marked local by the browser. Source text stays in its original language. If a required voice is missing, save the script instead. Listening adds no reviews.
+
+```sh
+naiwa-coach audio_brief -c Orbit --source course --lang en -o audio_brief.md
+naiwa-coach audio_brief -c Orbit --source today --lang en --format txt
+```
+
+**Anki** exports one `NaiWa Coach::<course>` deck. Each [image target](docs/assets/shot-occlusion.webp) becomes a standard note with two rendered faces. Sibling masks stay covered on the answer side in hide-all mode. Keep the original course for editable geometry and scheduling history. Treat exported files as private.
+
 ## Bring in your material
 
 Preview a directory with **Import**, review skipped files, then select the course and source tiers. Use T0 for past papers and required content, T1 for lecture notes and T2 for further reading. A question paper and a separate answer document can be split together. Scanned papers require an explicit recognition choice.
@@ -87,6 +108,8 @@ Keep originals for page verification. A matching image such as `notes.p8.png` be
 </table>
 
 **For a cold start without a network**, use `naiwa-coach serve --lan --cert chain.pem --key key.pem` with a certificate trusted by the phone that matches the address. Keep the scheme, host, port and browser profile stable. Load the app online first and check offline readiness. Plain HTTP on a LAN can keep an already open page working through a dropout. It cannot provide a reliable offline relaunch. Plain HTTP traffic is unencrypted. Use a trusted network and TLS for real study material.
+
+Select **Mine** to review due excerpts and image cards. The pack carries rendered faces, up to 48 custom cards and 8 MiB of encoded images per course. Deferred cards remain on the desktop. Neither ink nor editable masks go to a vision service. A disconnected phone learns about an exam lock when it reconnects.
 
 The phone stores the pack and pending progress in IndexedDB. Sync sends the result, confidence, elapsed time and identifiers. Typed answers stay on the phone. Avoid clearing site data, switching browser profiles or restoring the library before syncing. A replacement library can invalidate the old queue. Export any isolated pending records from Pocket before clearing them.
 
@@ -137,7 +160,7 @@ python -m pytest -q
 python tests/audit_release.py
 ```
 
-For browser checks, use a Python environment with Playwright and Chromium. Pass `--python` to select the server interpreter when needed. Run `python tests/browser_wave2.py` and `python tests/browser_pocket.py`. Regenerate these screenshots with `python tests/capture_readme.py --output ./gallery` in a separate output folder. They use the bundled demo, a temporary library and 2× browser rendering. See the [Wave 1 contracts](docs/WAVE1_HANDOFF.md) and [Wave 2 handoff](docs/WAVE2_HANDOFF.md).
+For browser checks, use a Python environment with Playwright and Chromium. Pass `--python` to select the server interpreter when needed. Run `python tests/browser_wave2.py` and `python tests/browser_pocket.py`. Regenerate these screenshots with `python tests/capture_readme.py --output ./gallery` in a separate output folder. They use the bundled demo, a temporary library and 2× browser rendering. Run the [Wave 3 checks](docs/WAVE3_HANDOFF.md) for canvas, PDF, graph, audio and offline recovery. The five `tests/browser_wave3*.py` scripts use temporary synthetic courses. The HTTPS test also needs `cryptography` in the browser test environment. See the [Wave 1 contracts](docs/WAVE1_HANDOFF.md) and [Wave 2 handoff](docs/WAVE2_HANDOFF.md) for earlier workflows.
 
 ## Credits
 

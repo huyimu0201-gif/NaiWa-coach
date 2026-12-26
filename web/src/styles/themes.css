@@ -1,8 +1,16 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "@xyflow/react/dist/style.css";
 @import "react-day-picker/style.css";
 @import "../components/ui/sonner/styles.css";
 @import "./prism-optics.css";
+
+/* Limit class discovery to app sources. A source ZIP may have no Git ignore
+   rules, especially for node_modules and the generated distribution. */
+@source "../**/*.{ts,tsx}";
+@source "../../index.html";
+@source "../../public/markdown.js";
+@source "../../public/theme.js";
+
 
 /* NaiWa Coach · surface, ink and functional pairs. The saved warm key denotes Parchment. */
 :root,

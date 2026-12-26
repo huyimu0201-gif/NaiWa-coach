@@ -1,13 +1,23 @@
 const prefix = 'naiwa-coach-shell-';
 const shell = prefix + 'SHELL_VERSION';
 const files = [
-  '/', '/theme.js', '/markdown.js', '/manifest.webmanifest', '/favicon.ico',
+  '/', '/theme.js', '/manifest.webmanifest', '/favicon.ico',
   '/assets/app-icon.png', '/assets/app-icon-192.png', '/assets/mascot-welcome.webp', /* chunks */
 ];
 
 self.addEventListener('install', event => {
   // Install atomically. Never claim an existing tab until its old build closes.
-  event.waitUntil(caches.open(shell).then(cache => cache.addAll(files)));
+  event.waitUntil((async () => {
+    const cache = await caches.open(shell);
+    try {
+      await cache.addAll(files);
+    } catch (error) {
+      // Incomplete installations cannot activate. Leave the active version's
+      // cache and clients untouched, and allow a later registration to retry.
+      await caches.delete(shell);
+      throw error;
+    }
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -44,7 +54,11 @@ self.addEventListener('fetch', event => {
       status: 204, headers: { 'X-NaiWa-Offline': '1', 'Cache-Control': 'no-store' },
     })));
   } else if (url.pathname === '/' || url.pathname === '/index.html') {
-    event.respondWith(cacheFirst('/'));
+    // A desktop navigation needs the server's current index: desktop chunks
+    // are intentionally not precached. Paired phones always use one complete
+    // shell, even if an update failed or has not taken control yet.
+    const desktop = request.mode === 'navigate' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    event.respondWith(desktop ? fetch(request).catch(() => cacheFirst('/')) : cacheFirst('/'));
   } else if (!url.search && files.includes(url.pathname)) {
     event.respondWith(cacheFirst(url.pathname));
   }

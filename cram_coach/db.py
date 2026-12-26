@@ -64,9 +64,10 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         ).fetchone()
                         or db.execute(
                             """SELECT count(*) FROM sqlite_master
-                               WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts'))
+                               WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes'))
+                                  OR (type='view' AND name='visible_card_anchors')
                                   OR (type='index' AND name='t0_events_by_question')"""
-                        ).fetchone()[0] != 4
+                        ).fetchone()[0] != 7
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")
@@ -181,9 +182,11 @@ def migrate(db):
         from .material_tier import backfill
 
         backfill(db)
-    from . import srs
+    from . import mobile, srs, study_cards
 
     srs.migrate(db)
+    study_cards.migrate(db)
+    mobile.ensure_scopes(db)
     lexical.migrate(db)
     db.execute("""CREATE TABLE IF NOT EXISTS course_trash(
          undo_id TEXT PRIMARY KEY, course TEXT NOT NULL, deleted_at TEXT NOT NULL,

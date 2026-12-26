@@ -36,6 +36,7 @@ export type PocketProgress = {
   date: string;
   completed: Record<string, string>;
   drafts: Record<string, PocketDraft>;
+  studyVersions?: Record<number, string>;
 };
 type Undo = { key: string; date: string; draft: PocketDraft };
 type Local = {
@@ -141,6 +142,11 @@ async function writeSnapshot(snapshot: MobileSnapshot, epoch?: number) {
       state = { course: snapshot.course, date, completed: {}, drafts: {} };
     }
     if (snapshot.scope_id) state.scope_id = snapshot.scope_id;
+    // Keep just a small version index next to progress. A keystroke should
+    // never clone multi-megabyte image faces from the snapshot store.
+    if (snapshot.study_cards?.length) {
+      state.studyVersions = Object.fromEntries(snapshot.study_cards.map(c => [c.card_id, c.card_version]));
+    } else delete state.studyVersions;
     tx.objectStore('progress').put(state);
   });
 }
@@ -259,10 +265,23 @@ async function liveProgress(tx: IDBTransaction, course: string, date: string) {
   return progress(tx, course, date);
 }
 
+function checkStudyCard(state: PocketProgress, key: string, input?: MobileEventInput) {
+  if (!key.startsWith('study:')) {
+    if (input?.kind === 'review' && input.card_version) throw new Error('Review pack changed');
+    return;
+  }
+  const [, id, version] = key.split(':');
+  if (!version || state.studyVersions?.[+id] !== version ||
+      (input && (input.kind !== 'review' || input.card_id !== +id || input.card_version !== version))) {
+    throw new Error('Review pack changed');
+  }
+}
+
 export async function savePocketDraft(course: string, date: string, key: string, draft: PocketDraft, scope?: string) {
   await transaction(['snapshots', 'progress'], 'readwrite', async tx => {
     const state = await liveProgress(tx, course, date);
     if (state.scope_id !== scope) throw new Error('Review pack changed');
+    checkStudyCard(state, key);
     if (state.completed[key] || state.drafts[key]?.evidence) {
       if (draft.evidence) throw new Error('Answer already locked');
       return;
@@ -291,6 +310,7 @@ export async function recordPocketRating(input: MobileEventInput, key: string, d
   await transaction(['snapshots', 'outbox', 'progress'], 'readwrite', async tx => {
     const state = await liveProgress(tx, input.course, date);
     if (state.scope_id !== input.scope_id) throw new Error('Review pack changed');
+    checkStudyCard(state, key, input);
     // A peek or a failed objective check must commit the miss in the same
     // transaction that locks the response, even if the page closes on reveal.
     if (missed && (state.drafts[key]?.evidence || missed.evidence?.score !== 0)) {
@@ -350,7 +370,7 @@ export async function restartPocketRound(course: string, date: string, keys: str
 }
 
 const scoreFields = new Set([
-  'event_id', 'occurred_at', 'course', 'scope_id', 'kind', 'card_id', 'qid', 'concept_id',
+  'event_id', 'occurred_at', 'course', 'scope_id', 'kind', 'card_version', 'card_id', 'qid', 'concept_id',
   'mastery_level', 'recall_score', 'correct', 'confidence', 'duration_ms', 'timezone',
   'closed_book', 'used_hint', 'peeked_answer', 'uncertain',
 ]);
@@ -620,7 +640,10 @@ async function automaticSync() {
   if (offline() || document.hidden) return;
   try {
     const rows = await allRows();
-    const pending = rows.find(row => !row.local?.held);
+    // An unscoped legacy score cannot be submitted. Wait for normal pairing
+    // and directory reconciliation to quarantine it, without an unauthenticated
+    // request on the PIN screen or an attempt to match it by name.
+    const pending = rows.find(row => row.scope_id && !row.local?.held);
     if (!pending && !rows.some(row => row.local?.held === 'absent')) return;
     const wait = (pending?.local?.readyAt ?? 0) - Date.now();
     if (wait > 0) return scheduleRetry(wait);

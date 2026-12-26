@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import json
 import logging
+from ssl import SSLEOFError
 import time
 from datetime import date
 import secrets
@@ -27,6 +28,7 @@ READ_ROUTES = {
     "/api/course/trash": "course_trash",
 }
 WRITE_ROUTES = {
+    "/api/study-cards": "study_cards",
     "/api/course/file-tier": "file_tier",
     "/api/course/status": "course_status",
     "/api/course/evergreen": "evergreen",
@@ -39,6 +41,7 @@ WRITE_ROUTES = {
 TYPES = {
     ".webmanifest": "application/manifest+json",
     ".js": "text/javascript",
+    ".txt": "text/plain",
     ".css": "text/css",
     ".html": "text/html",
     ".svg": "image/svg+xml",
@@ -257,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         self.raw_requestline = b""
         try:
             super().handle_one_request()
-        except ConnectionResetError:
+        except (ConnectionResetError, ConnectionAbortedError, SSLEOFError):
             if self.raw_requestline:
                 raise
             self.close_connection = True
@@ -350,7 +353,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if status != 304:
                 self.wfile.write(body)
-        except ConnectionError:
+        except (ConnectionError, SSLEOFError):
             # Reloading or switching views can abandon an in-flight preview.
             # The peer is gone, so a second response cannot be delivered.
             self.close_connection = True
@@ -479,9 +482,20 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect(self.server.jobs.data)) as db:
                     db.execute("BEGIN")
                     course, mid = unquote(match[1], errors="strict"), int(match[2])
+                    query = parse_qs(self.path.partition("?")[2], keep_blank_values=True)
+                    if "scope" in query or "version" in query:
+                        sprint.guard(db, course, "study_media", {})
+                        if not db.execute(
+                            """SELECT 1 FROM media m JOIN mobile_scopes s ON s.name=m.course
+                               WHERE m.id=? AND m.course=? AND m.digest=? AND s.scope_id=?""",
+                            (mid, course, query.get("version", [""])[0], query.get("scope", [""])[0]),
+                        ).fetchone():
+                            raise LookupError("Media changed")
                     lock = mock_exam.closed_lock(db, course)
                     if lock and not (
-                        media.is_upload(db, course, mid)
+                        (media.is_upload(db, course, mid) and not db.execute(
+                            "SELECT 1 FROM card_anchors WHERE media_id=?", (mid,)
+                        ).fetchone())
                         or mock_exam.can_view_media(db, course, lock["exam_id"], mid)
                     ):
                         raise sprint.ExamLocked(lock)
@@ -544,13 +558,13 @@ class Handler(BaseHTTPRequestHandler):
                         ).encode()
                     )
                     self.wfile.flush()
-            except (ConnectionError, TimeoutError):
+            except (ConnectionError, SSLEOFError, TimeoutError):
                 if not job.indexing:
                     job.stop.set()
             return
         name = "index.html" if path == "/" else path[1:]
         if not re.fullmatch(
-            r"manifest\.webmanifest|favicon\.ico|[\w-]+\.(?:js|html|css|svg)|"
+            r"manifest\.webmanifest|favicon\.ico|canvas-licenses\.txt|[\w-]+\.(?:js|html|css|svg)|"
             r"assets/(?!.*\.\.)[\w.-]+\.(?:js|css|webp|svg|woff2|png)|"
             r"vendor/katex/(?:katex\.min\.(?:css|js)|fonts/[\w-]+\.woff2)",
             name,
@@ -636,7 +650,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reject_post()
         try:
             n = int(self.headers.get("Content-Length", 0))
-            if not 0 < n <= 1000000:
+            # One atomic, scoped write for a 6 MiB image plus the mask list.
+            limit = 9 * 1024**2 if self.path == "/api/study-cards" else 1000000
+            if not 0 < n <= limit:
                 raise ValueError()
             p = json.loads(self.rfile.read(n))
             if not isinstance(p, dict):
@@ -751,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 out = handle(jobs.data, action, **p)
             self.send(out, conditional=conditional)
-        except ConnectionError:
+        except (ConnectionError, SSLEOFError):
             self.close_connection = True
         except sprint.ExamLocked as exc:
             self.locked(exc)

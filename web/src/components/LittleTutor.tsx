@@ -66,7 +66,7 @@ export function LittleTutorOverlay({
     label: string,
     onDone?: (result: T) => void,
   ) => Promise<T | null>;
-  onOpenPage: (pageId: number, cite?: string) => void;
+  onOpenPage: (pageId: number, cite?: string, quote?: string) => void;
   onJumpToConcept?: (conceptId: number) => void;
   onOpenMemory?: () => void;
   lang: Lang;
@@ -525,7 +525,7 @@ export function LittleTutorOverlay({
                                   <button
                                     key={idx}
                                     type="button"
-                                    onClick={() => onOpenPage(src.page_id, src.cite)}
+                                    onClick={() => onOpenPage(src.page_id, src.cite, src.quote)}
                                     title={src.quote}
                                     className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                                   >

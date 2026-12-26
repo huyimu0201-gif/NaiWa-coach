@@ -60,7 +60,7 @@ export interface LensRunnerModalProps {
     onDone?: (result: T) => void,
   ) => Promise<T | null>;
   onCancelJob?: (jobId: string) => void;
-  onOpenPage: (pageId: number, cite?: string) => void;
+  onOpenPage: (pageId: number, cite?: string, quote?: string) => void;
   onJumpToConcept: (conceptId: number) => void;
   onOpenMemory: () => void;
   lang: Lang;
@@ -72,7 +72,7 @@ function SectionCards({
   lang,
 }: {
   sections: LensSection[];
-  onOpenPage: (pageId: number, cite?: string) => void;
+  onOpenPage: (pageId: number, cite?: string, quote?: string) => void;
   lang: Lang;
 }) {
   return (
@@ -536,7 +536,7 @@ export function LensRunnerModal({
                               key={`${src.page_id}-${si}`}
                               type="button"
                               title={src.quote}
-                              onClick={() => onOpenPage(src.page_id, src.cite)}
+                              onClick={() => onOpenPage(src.page_id, src.cite, src.quote)}
                               className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                             >
                               <FileText className="size-2.5" />

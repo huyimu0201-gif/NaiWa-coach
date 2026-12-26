@@ -83,28 +83,28 @@ class Gallery:
         assert not self.errors, self.errors
         if self.preview:
             page.screenshot(path=self.preview / (name + ".png"), scale="css")
-        cdp = page.context.new_cdp_session(page)
-        clip = page.evaluate("""() => ({x: scrollX, y: scrollY, width: innerWidth,
-          height: innerHeight, scale: devicePixelRatio})""")
-        data = cdp.send(
-            "Page.captureScreenshot",
-            {"format": "webp", "quality": 94, "fromSurface": True, "clip": clip},
-        )
-        cdp.detach()
-        image = base64.b64decode(data["data"])
-        assert image[:4] == b"RIFF" and image[8:12] == b"WEBP"
-        (self.directory / (name + ".webp")).write_bytes(image)
-        size = page.evaluate(
+        # Raw CDP clip overrides can reset Chromium's emulated pixel ratio
+        # between captures. Use Playwright's actual device screenshot, then
+        # let the browser encode that bitmap as WebP without rescaling.
+        png = page.screenshot(scale="device", type="png")
+        size, url = page.evaluate(
             """async raw => {
             const bytes = Uint8Array.from(atob(raw), c => c.charCodeAt(0));
-            const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }));
-            const size = [bitmap.width, bitmap.height];
+            const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+            const canvas = document.createElement('canvas');
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            canvas.getContext('2d').drawImage(bitmap, 0, 0);
             bitmap.close();
-            return size;
+            return [[canvas.width, canvas.height], canvas.toDataURL('image/webp', .94)];
         }""",
-            data["data"],
+            base64.b64encode(png).decode("ascii"),
         )
-        assert size == [2 * clip["width"], 2 * clip["height"]], size
+        assert size == page.evaluate("[2 * innerWidth, 2 * innerHeight]"), size
+        image = base64.b64decode(url.split(",", 1)[1])
+        assert image[:4] == b"RIFF" and image[8:12] == b"WEBP"
+        assert not self.errors, self.errors
+        (self.directory / (name + ".webp")).write_bytes(image)
         print(name, size, len(image), flush=True)
 
     def pocket(self):
@@ -123,11 +123,13 @@ class Gallery:
         t("pocket-reveal").tap()
         t("pocket-rate-4").tap()
         t("pocket-choice-C").tap()
+        expect(t("pocket-choice-C")).to_have_attribute("aria-pressed", "true")
         expect(t("pocket-pending")).to_have_text("1")
         self.capture(p, "shot-pocket")
         t("pocket-device").tap()
         p.get_by_label("阅读主题").select_option("obsidian")
         t("pocket-device").tap()
+        expect(t("pocket-choice-C")).to_have_attribute("aria-pressed", "true")
         t("pocket-reveal").tap()
         expect(t("pocket-rate-4")).to_be_in_viewport()
         self.capture(p, "shot-pocket-review")

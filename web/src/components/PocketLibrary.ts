@@ -22,14 +22,18 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
   const displayed = useRef(pack);
   displayed.current = pack;
   const paired = useRef(false);
+  const reconnecting = useRef(false);
   const refresh = useCallback(() => setVersion(value => value + 1), []);
   const pairingComplete = useCallback(() => { paired.current = true; refresh(); }, [refresh]);
 
   useEffect(() => {
     let cancelled = false;
+    let retry: number | undefined;
     const controller = new AbortController();
     function commit(next: Omit<Pack, 'course'>) {
-      if (!cancelled) setPack({ course, ...next });
+      if (cancelled) return;
+      if (next.online) reconnecting.current = false;
+      setPack({ course, ...next });
     }
     async function load() {
       const local = await listOfflineCourses();
@@ -77,6 +81,14 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
           return;
         }
         if (!networkFailure(error)) throw error;
+        // A radio can still be reconnecting when "online" fires. Retry one
+        // failed transport only. A slow snapshot keeps its full time budget.
+        if (reconnecting.current && navigator.onLine) {
+          reconnecting.current = false;
+          retry = window.setTimeout(() => {
+            if (navigator.onLine && !document.hidden) refresh();
+          }, 1000);
+        }
         // Check again: a lock, rename or deletion may have invalidated the
         // snapshot while the connection was dropping.
         const names = await listOfflineCourses();
@@ -91,22 +103,23 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
       }
     }
     void load().catch(() => commit({ status: 'error', directory: [], online: navigator.onLine }));
-    return () => { cancelled = true; controller.abort(); };
-  }, [course, version]);
+    return () => { cancelled = true; controller.abort(); window.clearTimeout(retry); };
+  }, [course, version, refresh]);
 
   useEffect(() => {
     const visible = () => { if (!document.hidden) refresh(); };
+    const reconnect = () => { reconnecting.current = true; refresh(); };
     const stop = watchPocket(change => {
       if (change === 'permission' || change === 'sync' || change === 'library') refresh();
       if (change === 'unreachable') setPack(current => ({ ...current, online: false }));
     });
     document.addEventListener('visibilitychange', visible);
-    window.addEventListener('online', refresh);
+    window.addEventListener('online', reconnect);
     window.addEventListener('offline', refresh);
     return () => {
       stop();
       document.removeEventListener('visibilitychange', visible);
-      window.removeEventListener('online', refresh);
+      window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', refresh);
     };
   }, [refresh]);

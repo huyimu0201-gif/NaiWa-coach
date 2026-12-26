@@ -24,7 +24,9 @@ import type {
 } from '@/lib/types';
 import { LensSelector } from '@/components/LensSelector';
 import { useRecallClock } from '@/components/RecallControls';
+import { CitationScope } from '@/lib/citationScope';
 import { SourcePane } from '@/components/SourcePane';
+import { useSourceLayout } from '@/lib/useSourceLayout';
 import { HandwritingInput, StudySteps } from '@/components/StudyPrimitives';
 import { TeachingBlockView, TutorVisualBar } from '@/components/TutorBlocks';
 import { TutorOutline } from '@/components/TutorOutline';
@@ -155,10 +157,10 @@ export function TutorView({
 
   // Layout panels
   const [outlineMobileOpen, setOutlineMobileOpen] = useState(false);
-  const [sourcePaneOpen, setSourcePaneOpen] = useState(false);
+  const { sourceMode, sourceHost, showSource, closeSource } = useSourceLayout();
   const [activePageId, setActivePageId] = useState<number | null>(null);
+  const [sourceQuote, setSourceQuote] = useState('');
   const [highlightCite, setHighlightCite] = useState<string | null>(null);
-  const [mobileSourceOpen, setMobileSourceOpen] = useState(false);
 
   // Concept edit modal
   const [editMounted, setEditMounted] = useState(false);
@@ -271,30 +273,24 @@ export function TutorView({
         solveClock.reset();
         setConfidence('');
         setSourceSessionId(null);
-        setSourcePaneOpen(false);
-        setMobileSourceOpen(false);
+        closeSource();
         setFollowupOpen(false);
         setReplyText('');
         setVariantPhoto(null);
         setUploadingPhoto(false);
       }
     },
-    [course, onDueCountChange, solveClock, setReplyText],
+    [course, onDueCountChange, solveClock, setReplyText, closeSource],
   );
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
     const sync = () => {
-      if (mq.matches) {
-        setOutlineMobileOpen(false);
-        if (!zenMode) setMobileSourceOpen(false);
-      } else {
-        setSourcePaneOpen(false);
-      }
+      if (mq.matches) setOutlineMobileOpen(false);
     };
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
-  }, [zenMode]);
+  }, []);
 
   // Observe membership rather than the outline object. A progress refresh must
   // not cancel a first load, discard a draft or start a replacement session.
@@ -318,14 +314,13 @@ export function TutorView({
     setUploadingPhoto(false);
     setTutor(null);
     setDetail(null);
-    setSourcePaneOpen(false);
+    closeSource();
     setActivePageId(null);
     setMenuOpen(false);
     setFollowupLensId(null);
     setFollowupCompareTarget('');
     setLoadingTutor(true);
     setSourceSessionId(null);
-    setMobileSourceOpen(false);
     setConfidence('');
     setReplyText('');
     setVariantPhoto(null);
@@ -396,7 +391,7 @@ export function TutorView({
       }
     })();
     return () => { epoch.current++; };
-  }, [course, selectedConceptId, pendingSessionId, valid, reload]);
+  }, [course, selectedConceptId, pendingSessionId, valid, reload, closeSource]);
 
   const lastTurnId = tutor?.turns.length ? tutor.turns[tutor.turns.length - 1].id : undefined;
   const detours = tutor?.detours ?? [];
@@ -416,9 +411,9 @@ export function TutorView({
   const variantOpen = isProblemFirst && problemPhase === 'variant';
   const assistanceRequired = gate.waiting || variantOpen;
   const sourceAvailable = !loadingTutor && !!tutor && (!assistanceRequired || sourceSessionId === tutor.session.id);
-  const sourceVisible = !zenMode && sourceAvailable && sourcePaneOpen;
+  const sourceVisible = !zenMode && sourceAvailable && sourceMode === 'sidebar';
 
-  const handleOpenCitation = async (pageId: number, cite?: string) => {
+  const handleOpenCitation = async (pageId: number, cite?: string, quote = '') => {
     if (submitting || loadingTutor || !tutor) return;
     if (assistanceRequired && !sourceAvailable) {
       if (gate.waiting || (!wasAssisted(tutor) && gate.canHint)) {
@@ -428,8 +423,8 @@ export function TutorView({
     }
     setActivePageId(pageId);
     setHighlightCite(cite ?? null);
-    if (window.innerWidth < 1024 || zenMode) setMobileSourceOpen(true);
-    else setSourcePaneOpen(true);
+    setSourceQuote(quote);
+    showSource(zenMode);
   };
 
   const runTutorWrite = async (
@@ -847,7 +842,7 @@ export function TutorView({
   const openTree = () => {
     if (window.innerWidth < 1024) setOutlineMobileOpen(true);
     else if (sourceVisible) {
-      setSourcePaneOpen(false);
+      closeSource();
       setTreePaneOpen(true);
     } else setTreePaneOpen(open => !open);
   };
@@ -867,6 +862,7 @@ export function TutorView({
               : zh ? '写出命题、依据、适用边界和一个迁移例子…' : 'Give the claim, reasoning, boundary and a new example…';
 
   return (
+    <CitationScope course={course} onOpenPage={handleOpenCitation}>
     <div className="study-space study-tutor" data-zen={zenMode} data-split={sourceVisible}>
       {!zenMode && treePaneOpen && !sourceVisible && (
         <aside className="study-outline" aria-label={zh ? '课程目录' : 'Outline'}>
@@ -874,12 +870,12 @@ export function TutorView({
         </aside>
       )}
       {sourceVisible && (
-        <div className="study-source">
+        <div className="study-source" ref={sourceHost}>
           <SourcePane
             course={course}
             pageId={activePageId}
-            highlightCite={highlightCite}
-            onClose={() => setSourcePaneOpen(false)}
+            highlightCite={highlightCite} quote={sourceQuote}
+            onClose={closeSource}
             onRunAsyncJob={onRunAsyncJob}
             onOpenSettings={onOpenSettings}
             lang={lang}
@@ -1190,7 +1186,7 @@ export function TutorView({
                       <span className="font-semibold text-[var(--ink)]">{topDetour.title}</span>
                       <button
                         type="button"
-                        onClick={() => handleOpenCitation(topDetour.page_id, topDetour.cite)}
+                        onClick={() => handleOpenCitation(topDetour.page_id, topDetour.cite, topDetour.quote)}
                         className="inline-flex items-center gap-1 rounded-full bg-[var(--tint)] px-2 py-0.5 font-mono text-xs text-[var(--accent)] cursor-pointer"
                       >
                         <FileText className="size-2.5" />
@@ -1709,8 +1705,8 @@ export function TutorView({
 
       {/* Mobile Source Bottom Drawer (portaled outside [data-drawer-canvas]) */}
       <VaulDrawerShell
-        open={mobileSourceOpen && sourceAvailable}
-        onClose={() => setMobileSourceOpen(false)}
+        open={sourceMode === 'drawer' && sourceAvailable}
+        onClose={closeSource}
         overlayId="tutor-mobile-source"
         side="bottom"
         panelClassName="p-2"
@@ -1718,8 +1714,8 @@ export function TutorView({
         <SourcePane
           course={course}
           pageId={activePageId}
-          highlightCite={highlightCite}
-          onClose={() => setMobileSourceOpen(false)}
+          highlightCite={highlightCite} quote={sourceQuote}
+          onClose={closeSource}
           onRunAsyncJob={onRunAsyncJob}
           onOpenSettings={onOpenSettings}
           lang={lang}
@@ -1823,5 +1819,6 @@ export function TutorView({
         lang={lang}
       />
     </div>
+    </CitationScope>
   );
 }

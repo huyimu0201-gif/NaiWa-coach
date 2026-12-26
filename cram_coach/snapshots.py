@@ -31,7 +31,7 @@ for parent, children in {
     "pages": "page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id",
     "concepts": "concept_pages:concept_id concept_notes:concept_id concept_messages:concept_id",
     "tutor_sessions": "tutor_turns:session_id",
-    "srs_cards": "review_logs:card_id card_media:card_id",
+    "srs_cards": "review_logs:card_id card_media:card_id card_anchors:card_id",
     "mock_exams": "mock_items:exam_id",
     "little_threads": "little_turns:thread_id",
     "questions": "paper_items:question_id question_images:question_id paper_reveals:question_id",
@@ -349,6 +349,8 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
     additions = {"custom_lenses", "lens_topics", "lens_probes"}
     legacy = tables.isdisjoint(additions)
     expected = set(SCOPE) - additions if legacy else set(SCOPE)
+    if "card_anchors" not in tables:
+        expected.remove("card_anchors")
     pre_lifecycle = "mobile_events" not in tables
     if pre_lifecycle:
         expected.remove("mobile_events")
@@ -460,6 +462,9 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
             from . import srs
 
             srs.refresh_legacy(dest, course)
+        from .study_cards import validate_import
+
+        validate_import(dest, course)
         # FTS is derived from public page text, never from imported executable schema.
         dest.execute(
             """INSERT INTO idx(rowid,title,anchor,body)

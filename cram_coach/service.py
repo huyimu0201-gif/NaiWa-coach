@@ -99,7 +99,7 @@ def _catalog(db, course, action, args):
     if action == "tree":
         return indexing.tree(db, course)
     if action == "graph":
-        return graph(db, course)
+        return graph(db, course, args)
     return outline.overview(
         db, course, action == "panorama", args.get("offset", 0), args=args
     )
@@ -176,7 +176,9 @@ def handle(data, action, course="", *, _pool=None, **args):
                     timezone=args.get("timezone"),
                 )
             lock = mock_exam.closed_lock(db, course)
-            return dict(locked=bool(lock), exam=lock)
+            from .study_cards import scope
+
+            return dict(locked=bool(lock), exam=lock, scope_id=scope(db, course))
         if action in ("tree", "graph", "outline", "panorama"):
             return _catalog(db, course, action, args)
         if course:
@@ -196,7 +198,7 @@ def handle(data, action, course="", *, _pool=None, **args):
                 courses=[
                     dict(r, is_demo=r["name"] in demos)
                     for r in db.execute(
-                        "SELECT name,mode,exam,template,weights,daily_hours,coach_mode,status,term FROM courses ORDER BY name"
+                        "SELECT name,mode,exam,template,weights,daily_hours,coach_mode,status,term,scope_id FROM courses JOIN mobile_scopes USING(name) ORDER BY name"
                     )
                 ]
             )
@@ -244,7 +246,12 @@ def handle(data, action, course="", *, _pool=None, **args):
                 raise LookupError("未覆盖 / No coverage")
             return dict(results=rows)
         if action == "page":
-            return page(db, course, int(args["id"]))
+            from .study_cards import page_context
+
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            pid = int(args["id"])
+            return page(db, course, pid) | page_context(db, course, pid)
         if action == "info":
             anchors = [
                 dict(r)
@@ -272,6 +279,25 @@ def handle(data, action, course="", *, _pool=None, **args):
         from .engine import study
 
         check_course(db, course)
+        if action == "audio_brief":
+            from .audio_brief import generate
+
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            check_course(db, course)
+            return generate(db, course, args)
+        if action in ("source_context", "resolve_citation"):
+            from . import pdf_anchors
+
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            return pdf_anchors.dispatch(db, data, course, action, args)
+        if action == "study_cards":
+            from . import study_cards
+
+            db.execute("BEGIN IMMEDIATE")
+            sprint.guard(db, course, action, args)
+            return study_cards.create(db, course, args)
         if action == "quick_capture":
             from .capture import save_capture
 

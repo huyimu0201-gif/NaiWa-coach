@@ -22,6 +22,7 @@ import {
 import { mistakeTagLabel } from '@/lib/i18n';
 import type { CheatsheetResponse, Lang } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import SourceCitation from '@/components/ui/SourceCitation';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { toast } from '@/components/ui/sonner';
 
@@ -295,7 +296,7 @@ export function CheatsheetDrawer({
                           >
                             <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--mute)]">
                               <span className="font-semibold text-[var(--ink)] truncate">{f.title}</span>
-                              <span className="font-mono shrink-0">{f.cite}</span>
+                              <SourceCitation cite={f.cite} pageId={f.page_id} quote={f.formula} lang={lang} />
                             </div>
                             <StreamMarkdown content={f.formula} lang={lang} className="text-xs font-medium" />
                             {f.media?.length ? (
@@ -368,7 +369,7 @@ export function CheatsheetDrawer({
                               <span className="cc-badge-danger rounded-full px-1.5 py-0.5 text-[9px] font-semibold">
                                 {mistakeTagLabel(pf.tag, lang)} ×{pf.frequency}
                               </span>
-                              <span className="font-mono text-[9px] text-[var(--mute)]">{pf.cite}</span>
+                              <SourceCitation cite={pf.cite} quote={pf.stem} lang={lang} />
                             </div>
                             <div className="font-medium text-[var(--ink)]">{pf.stem}</div>
                             {pf.tip ? (

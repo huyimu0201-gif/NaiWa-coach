@@ -4,41 +4,46 @@ from datetime import UTC, datetime, timedelta
 import json
 import re
 
-from . import digest, engine, exports, mastery, priority, rubric, sprint, srs
+from . import digest, engine, exports, mastery, priority, rubric, sprint, srs, study_cards
 
 
 def ensure_scopes(db):
     """Local course identities survive renames, never a delete/reimport or restore.
 
-    The web server installs this side table once. It is deliberately outside
+    The v6 additive migration installs this side table. It is deliberately outside
     snapshots.SCOPE: SQLite fires the destination triggers inside the existing
     restore transaction, including for a restore from the CLI. No change to
     historical archives, course IDs or the shared database version is needed.
     """
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_scopes'"
+    if db.in_transaction:
+        _install_scopes(db)
+    elif not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='mobile_scopes' AND type='table'"
     ).fetchone():
-        return
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS mobile_scopes(
-               name TEXT PRIMARY KEY,
-               scope_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))))"""
-        )
-        db.execute("INSERT OR IGNORE INTO mobile_scopes(name) SELECT name FROM courses")
-        db.execute(
-            """CREATE TRIGGER IF NOT EXISTS mobile_scope_create AFTER INSERT ON courses
-               BEGIN INSERT INTO mobile_scopes(name) VALUES(new.name); END"""
-        )
-        db.execute(
-            """CREATE TRIGGER IF NOT EXISTS mobile_scope_remove AFTER DELETE ON courses
-               BEGIN DELETE FROM mobile_scopes WHERE name=old.name; END"""
-        )
-        db.execute(
-            """CREATE TRIGGER IF NOT EXISTS mobile_scope_move AFTER UPDATE OF name ON courses
-               BEGIN UPDATE mobile_scopes SET name=new.name WHERE name=old.name; END"""
-        )
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            _install_scopes(db)
+
+
+def _install_scopes(db):
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS mobile_scopes(
+           name TEXT PRIMARY KEY,
+           scope_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))))"""
+    )
+    db.execute("INSERT OR IGNORE INTO mobile_scopes(name) SELECT name FROM courses")
+    db.execute(
+        """CREATE TRIGGER IF NOT EXISTS mobile_scope_create AFTER INSERT ON courses
+           BEGIN INSERT INTO mobile_scopes(name) VALUES(new.name); END"""
+    )
+    db.execute(
+        """CREATE TRIGGER IF NOT EXISTS mobile_scope_remove AFTER DELETE ON courses
+           BEGIN DELETE FROM mobile_scopes WHERE name=old.name; END"""
+    )
+    db.execute(
+        """CREATE TRIGGER IF NOT EXISTS mobile_scope_move AFTER UPDATE OF name ON courses
+           BEGIN UPDATE mobile_scopes SET name=new.name WHERE name=old.name; END"""
+    )
 
 
 def courses(db):
@@ -186,11 +191,15 @@ def snapshot(db, course, *, timezone=None, scoped=False):
             "SELECT id FROM concepts WHERE course=? AND active ORDER BY id", (course,)
         )
     ]
+    selections = []
+    rasters = {}
+    bytes_left, deferred = study_cards.POCKET_LIMIT, 0
+    cutoff = datetime.now(UTC).isoformat()
     clozes = []
     cards = {}
     originals = {q["qid"] for q in questions}
     for row in db.execute(
-        """SELECT c.id,c.front,c.back,c.question_id,c.concept_id,q.answer
+        """SELECT c.id,c.front,c.back,c.question_id,c.concept_id,q.answer,c.card_type,c.due_at
         FROM available_cards c
         LEFT JOIN active_questions q ON q.course=c.course AND q.id=c.question_id
         WHERE c.course=? AND (c.question_id IS NULL OR q.id IS NOT NULL)
@@ -199,7 +208,21 @@ def snapshot(db, course, *, timezone=None, scoped=False):
         ORDER BY c.due_at,c.id""",
         (course,),
     ):
-        cid, front, back, qid, concept, key = row
+        cid, front, back, qid, concept, key, kind, due = row
+        if kind in study_cards.KINDS:
+            # Never feed a masked face to the generic cloze extractor.
+            if not scoped or due > cutoff:
+                continue
+            if bytes_left <= 0 or len(selections) >= 48:
+                deferred += 1
+                continue
+            item = study_cards.pocket_card(db, course, row, rasters=rasters)
+            bytes_left -= sum(map(len, item.get("faces", ())))
+            if bytes_left < 0:
+                deferred += 1
+            else:
+                selections.append(item)
+            continue
         cards[cid] = (qid, concept)
         if qid in originals:
             # The T0 entry below carries the original question identity and
@@ -252,6 +275,8 @@ def snapshot(db, course, *, timezone=None, scoped=False):
         cheatsheet=exports.print_sheet(db, course, reindex=False),
     )
     if scoped:
+        if selections or deferred:
+            snapshot.update(study_cards=selections, study_deferred=deferred)
         snapshot["scope_id"] = db.execute(
             "SELECT scope_id FROM mobile_scopes WHERE name=?", (course,)
         ).fetchone()[0]

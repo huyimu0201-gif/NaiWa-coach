@@ -95,9 +95,14 @@ export function MobilePocketShell({
 
   useEffect(() => {
     if (!snapshot) setProgress(null);
-    void loadState().catch(report);
     return watchPocket(() => { void loadState().catch(report); });
   }, [loadState, report, snapshot]);
+
+  // Ordinary keystrokes stay local to the card. On return from settings or
+  // another deck, re-read its committed draft without broadcasting every edit.
+  useEffect(() => {
+    void loadState().catch(report);
+  }, [loadState, report, snapshot, device, tab, filter]);
 
   useEffect(() => { setPinned(null); }, [course, date, tab, filter]);
   useEffect(() => { scroll.current?.scrollTo(0, 0); }, [course, device, tab, filter, current?.key]);
@@ -134,7 +139,7 @@ export function MobilePocketShell({
           if (key.startsWith('cloze:')) setTab('cloze');
           else {
             setTab('t0');
-            setFilter(snapshot?.t0_questions.some(q => 'q:' + q.qid === key) ? 't0' : 'today');
+            setFilter(key.startsWith('study:') ? 'study' : snapshot?.t0_questions.some(q => 'q:' + q.qid === key) ? 't0' : 'today');
           }
         }
         setPinned(key);
@@ -228,10 +233,15 @@ export function MobilePocketShell({
               ['today', cachedDay ? (zh ? '缓存 ' : 'Saved ') + date.slice(5) : zh ? '今日任务' : 'Today'],
               ['t0', zh ? 'T0 原题' : 'All T0'],
               ['red', (zh ? '红牌 ' : 'Red ') + snapshot.red_cards.length],
-            ] as const).map(([id, title]) =>
+              ['study', (zh ? '自制 ' : 'Mine ') + (snapshot.study_cards?.length ?? 0)],
+            ] as const).filter(([id]) => id !== 'study' || snapshot.study_cards?.length || filter === 'study').map(([id, title]) =>
               <button type="button" key={id} onClick={() => setFilter(id)} data-testid={'pocket-filter-' + id}
                 aria-pressed={filter === id}>{title}</button>)}
           </div>}
+          {deck === 'study' && !!snapshot.study_deferred && <p className="pocket-hint">
+            {zh ? '另有 ' + snapshot.study_deferred + ' 张留在电脑，完成后同步下一批。'
+              : snapshot.study_deferred + ' more on desktop. Sync again after reviewing.'}
+          </p>}
           {state && <div className="pocket-progress">
             <span aria-live="polite" data-testid="pocket-progress">{completed} / {cards.length}</span>
             <progress aria-label={zh ? '本轮完成' : 'Completed'} max={Math.max(1, cards.length)} value={completed} />

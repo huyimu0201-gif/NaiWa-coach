@@ -16,7 +16,7 @@ type Context = {
   lang: Lang;
   lenses: LensMeta[];
   pagesForMd: PageRecord[];
-  handleOpenCitation: (page: number, cite?: string) => void;
+  handleOpenCitation: (page: number, cite?: string, quote?: string) => void;
   onSelectConcept: (id: number) => void;
   onOpenMemory?: () => void;
   setLightbox: (image: { src: string; alt: string; meta?: string }) => void;
@@ -199,7 +199,7 @@ function LessonTurn({ turn, context, archive = false }: {
               key={si}
               type="button"
               title={src.quote}
-              onClick={() => handleOpenCitation(src.page_id, src.cite)}
+              onClick={() => handleOpenCitation(src.page_id, src.cite, src.quote)}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-xs font-medium text-[var(--accent)] cursor-pointer"
             >
               <FileText className="size-2.5" />
@@ -268,7 +268,7 @@ function Problem({ tutor, context, assisted }: { tutor: TutorResponse; context: 
           data-testid="tutor-open-source"
           className="study-quiet"
           title={problem.cite}
-          onClick={() => handleOpenCitation(problem.page_id, problem.cite)}
+          onClick={() => handleOpenCitation(problem.page_id, problem.cite, problem.stem)}
         >
           <FileText size={15} aria-hidden />
           <span className="study-citation">{problem.cite.replace(/^\(|\)$/g, '')}</span>
@@ -302,7 +302,7 @@ function Problem({ tutor, context, assisted }: { tutor: TutorResponse; context: 
           language={problem.snippet.language}
           source={problem.snippet.text}
           cite={problem.snippet.cite}
-          onOpenPage={() => handleOpenCitation(problem.snippet!.page_id, problem.snippet!.cite)}
+          onOpenPage={() => handleOpenCitation(problem.snippet!.page_id, problem.snippet!.cite, problem.snippet!.text)}
           lang={lang}
         />
       )}
@@ -390,6 +390,14 @@ export function TutorTranscript({ tutor, ...context }: Context & { tutor: TutorR
           >
             {grading.mistake_tag && <span className="study-assistance">{mistakeTagLabel(grading.mistake_tag, lang)}</span>}
           </StudyComparison>
+          {tutor.problem?.page_id && (
+            <div className="study-row">
+              <button type="button" data-testid="tutor-verify-source" className="study-secondary"
+                onClick={() => context.handleOpenCitation(tutor.problem!.page_id, tutor.problem!.cite, tutor.problem!.stem)}>
+                <FileText size={15} aria-hidden />{zh ? '核对原文页' : 'Check source page'}
+              </button>
+            </div>
+          )}
           {tutor.transcript && <p className="study-caption">OCR · {tutor.transcript}</p>}
           <LineChecks lines={grading.lines} lang={lang} />
         </section>

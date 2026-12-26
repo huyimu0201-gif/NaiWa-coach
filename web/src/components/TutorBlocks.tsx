@@ -14,6 +14,7 @@ import { apiPost } from '@/lib/api';
 import type { ConceptSummary, Lang, PageRecord, TeachingBlock, TutorResponse } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
+import SourceCitation from '@/components/ui/SourceCitation';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { StrictMermaidDiagram } from '@/components/ui/StrictMermaidDiagram';
 import { toast } from '@/components/ui/sonner';
@@ -28,7 +29,7 @@ function StepsBlock({
   steps: Array<{ number: number; text: string }>;
   cite: string;
   pages?: PageRecord[];
-  onOpenPage?: (pageId: number, cite?: string) => void;
+  onOpenPage?: (pageId: number, cite?: string, quote?: string) => void;
   lang: Lang;
 }) {
   const [revealed, setRevealed] = useState(1);
@@ -45,9 +46,7 @@ function StepsBlock({
           <span>{lang === 'zh' ? '分步推导展开卡' : 'Step-by-Step Derivation'}</span>
         </span>
         {cite ? (
-          <span className="rounded-full bg-[var(--tint)] px-2 py-0.5 font-mono text-[10px] text-[var(--accent)]">
-            {cite}
-          </span>
+          <SourceCitation cite={cite} quote={steps[0]?.text} pages={pages} onOpenPage={onOpenPage} lang={lang} />
         ) : null}
       </div>
 
@@ -121,7 +120,7 @@ export function TeachingBlockView({
 }: {
   block: TeachingBlock;
   pages?: PageRecord[];
-  onOpenPage?: (pageId: number, cite?: string) => void;
+  onOpenPage?: (pageId: number, cite?: string, quote?: string) => void;
   onSelectConcept?: (conceptId: number) => void;
   lang: Lang;
 }) {
@@ -137,9 +136,7 @@ export function TeachingBlockView({
             <span>{lang === 'zh' ? `直觉对照 · ${block.concept}` : `Intuition · ${block.concept}`}</span>
           </span>
           {block.cite ? (
-            <span className="rounded-full bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--accent)]">
-              {block.cite}
-            </span>
+            <SourceCitation cite={block.cite} quote={block.principle} pages={pages} onOpenPage={onOpenPage} lang={lang} />
           ) : null}
         </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
@@ -209,7 +206,7 @@ export function TeachingBlockView({
                 <td className="border border-[var(--line)] px-3 py-2 align-top">
                   <button
                     type="button"
-                    onClick={() => onOpenPage?.(row.page_id, row.cite)}
+                    onClick={() => onOpenPage?.(row.page_id, row.cite, row.cells.join(" "))}
                     className="inline-flex items-center gap-1 rounded-full bg-[var(--tint)] px-2 py-0.5 font-mono text-[10px] text-[var(--accent)] hover:brightness-95 cursor-pointer whitespace-nowrap"
                   >
                     <FileText className="size-2.5" />
@@ -258,7 +255,7 @@ export function TutorVisualBar({
   currentConceptId: number;
   allConcepts: ConceptSummary[];
   pages?: PageRecord[];
-  onOpenPage: (pageId: number, cite?: string) => void;
+  onOpenPage: (pageId: number, cite?: string, quote?: string) => void;
   onSelectConcept: (conceptId: number) => void;
   lang: Lang;
 }) {

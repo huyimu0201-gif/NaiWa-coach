@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive, ArchiveRestore, ArrowUpRight, BookMarked, Check, Clock3, DatabaseBackup, Download,
   FileArchive, FolderPlus, History, LibraryBig, Loader2, Pencil, Plus, RefreshCw, RotateCcw,
-  ShieldAlert, ShieldCheck, Trash2, Undo2,
+  Play, ShieldAlert, ShieldCheck, Trash2, Undo2,
 } from 'lucide-react';
 import { ApiError, downloadCoursePackage, studyApi } from '@/lib/api';
 import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } from '@/lib/types';
@@ -10,6 +10,8 @@ import { validateNewName, type LibraryChange } from '@/lib/libraryState';
 import { useWorkspace } from '@/lib/workspaceStore';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/library.css';
+
+const AudioBrief = lazy(() => import('@/components/AudioBrief'));
 
 type Tab = 'courses' | 'backups' | 'trash';
 type Edit = { action: 'rename' | 'delete'; name: string };
@@ -23,6 +25,7 @@ type Props = {
   onHealth: (health: BackupHealth) => void;
   onChange: (change: LibraryChange) => Promise<void>;
   onStudy: (name: string) => void;
+  onOpenPage?: (pageId: number, cite?: string, quote?: string) => void;
   initialTab?: Tab;
   onTabChange: (tab: Tab) => void;
 };
@@ -80,10 +83,14 @@ function CourseEdit({ edit, names, lang, onCancel, onSave }: {
   );
 }
 
-export function LibraryView({ course, courses, lang, health, onHealth, undoId, onChange, onStudy, initialTab, onTabChange }: Props) {
+export function LibraryView({ course, courses, lang, health, onHealth, undoId, onChange, onStudy, onOpenPage, initialTab, onTabChange }: Props) {
   const zh = lang === 'zh';
   const { panel } = useWorkspace();
   const [tab, setTab] = useState<Tab>(initialTab ?? 'courses');
+  const scope = courses.find(c => c.name === course)?.scope_id;
+  const [briefScope, setBriefScope] = useState<string>();
+  const briefOpen = !!scope && briefScope === scope;
+  useEffect(() => { setBriefScope(undefined); }, [course, scope, tab]);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [selected, setSelected] = useState<LocalSnapshot | null>(null);
   const [trash, setTrash] = useState<Deleted[]>([]);
@@ -203,6 +210,12 @@ export function LibraryView({ course, courses, lang, health, onHealth, undoId, o
           <button className="nw-icon" aria-label={zh ? '刷新列表' : 'Refresh lists'} disabled={loading || busy} onClick={() => void reload()}>
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </button>
+          {scope && tab === 'courses' && (
+            <button className="nw-btn" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
+              onClick={() => setBriefScope(briefOpen ? undefined : scope)}>
+              <Play />{zh ? '通勤速听' : 'Audio brief'}
+            </button>
+          )}
           <button className="nw-btn" onClick={portable} disabled={busy}><FileArchive />{zh ? '便携备份' : 'Backup ZIP'}</button>
           {tab === 'backups' ?
             <button className="nw-btn primary" disabled={busy} data-testid="snapshot-create" onClick={createCheckpoint}>
@@ -239,6 +252,11 @@ export function LibraryView({ course, courses, lang, health, onHealth, undoId, o
           </div>
         )}
         {tab === 'courses' && <>
+          {scope && briefOpen && (
+            <Suspense fallback={<p className="nw-help" role="status">{zh ? '正在打开速听…' : 'Opening audio brief…'}</p>}>
+              <AudioBrief key={scope + lang + course} course={course} scope={scope} lang={lang} onOpenPage={onOpenPage} />
+            </Suspense>
+          )}
           <p className="nw-help">{zh ? '归档会暂停学习和模考，仍可查资料、看图谱或导出。' : 'Archiving pauses study and exams. Search, graphs and export remain available.'}</p>
           <div className="nw-sheet">
             {!courses.length && <p className="nw-blank">{zh ? '还没有课程。可以导入资料，或从时间机器、回收站找回。' : 'Import a course or recover one from backups or trash.'}</p>}

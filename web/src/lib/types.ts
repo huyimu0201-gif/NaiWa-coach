@@ -14,6 +14,7 @@ export type MistakeTag =
   | 'guessed';
 
 export interface CourseInfo {
+  scope_id?: string;
   status?: CourseStatus;
   term?: string;
   name: string;
@@ -161,6 +162,7 @@ export type TraceEvent =
   | { kind: string; [key: string]: unknown };
 
 export interface InlineMediaItem {
+  digest?: string;
   media_id: number;
   kind: 'question' | 'lecture' | 'formula' | 'answer' | 'draft' | string;
   page_id: number | null;
@@ -330,6 +332,7 @@ export type DoctorResult = Record<string, DoctorEntry> & {
 };
 
 export interface MediaItem {
+  digest?: string;
   id: number;
   mime: string;
   width: number;
@@ -720,7 +723,21 @@ export interface PracticeState {
   transcript?: string;
 }
 
+export type StudyBox = { x: number; y: number; w: number; h: number };
+export type CardAnchor = {
+  page_id: number | null;
+  page_version: string;
+  region: StudyBox | null;
+  media_id: number | null;
+  mode: 'one' | 'all' | 'excerpt';
+  digest: string;
+  masks: StudyBox[];
+  target: number;
+  version: string;
+};
 export interface SrsCard {
+  scope_id?: string;
+  anchor?: CardAnchor;
   recall_target?: string | null;
   choice_retest?: Pick<T0Recommendation, 'qid' | 'closed_book_passes' | 'retest_at'> & { options: string };
   post_exam?: boolean;
@@ -1335,10 +1352,12 @@ export type MobileQuestion = DigestQuestion & {
 };
 export type PocketTarget =
   | { kind: 't0_attempt'; qid: number }
-  | { kind: 'review'; card_id: number }
+  | { kind: 'review'; card_id: number; card_version?: string }
   | { kind: 'daily_review'; qid: number; concept_id?: never }
   | { kind: 'daily_review'; concept_id: number; qid?: never };
 export interface MobileSnapshot {
+  study_cards?: { card_id: number; front: string; back: string; card_version: string; target?: string; faces?: [string, string] }[];
+  study_deferred?: number;
   course: string;
   scope_id?: string;
   mode?: 'open' | 'closed';
@@ -1380,6 +1399,8 @@ export type MobileEvent = MobileEventInput & { event_id: string };
 export interface SyncEventsResult { accepted: string[]; duplicates: string[] }
 export type DrillOptions = DrillFilters & StudyMode & { question_id?: number };
 export interface ReviewInput extends AttemptFlags {
+  scope_id?: string;
+  card_version?: string;
   recall_score?: number;
   card_id: number;
   mastery_level: MasteryLevel;

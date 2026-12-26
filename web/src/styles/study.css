@@ -347,7 +347,7 @@
 .study-lines li + li { border-top: 1px solid var(--line); }
 .study-lines .cc-md { font-size: .9375rem; }
 .study-reason, .study-mark { color: var(--danger); }
-.study-reason { text-align: end; }
+.study-lines .study-reason { min-width: 0; text-align: end; color: var(--danger); font-size: .875rem; }
 .study-mark { white-space: nowrap; font-weight: 650; }
 .study-lines li[data-correct="true"] :is(.study-mark,.study-reason) { color: var(--good); }
 
@@ -627,7 +627,7 @@
 @container lesson (min-width:610px) {
   .study-choices[data-brief="true"] { grid-template-columns: repeat(4,minmax(0,1fr)); }
 }
-.study-choices > button {
+.study-choices > button, .study-choices > .study-choice-rich {
   background: var(--card);
   border-color: var(--line-strong);
   transition: background-color var(--motion-short) ease, border-color var(--motion-short) ease;
@@ -635,6 +635,12 @@
 .study-choices > :is(button,div) > span { font-size: .9rem; font-weight: 640; color: var(--mute); }
 .study-choices > button[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); }
 .study-choices > button[aria-pressed="true"] > span { color: var(--accent); }
+.study-choice-rich { position: relative; isolation: isolate; }
+.study-choice-rich > button { color: var(--mute); font-size: .9rem; font-weight: 640; }
+.study-choice-rich > button::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.study-choice-rich .cc-md :is(button, select) { position: relative; z-index: 1; }
+.study-choice-rich:has(> button[aria-pressed="true"]) { border-color: var(--accent); background: var(--tint); }
+.study-choice-rich > button[aria-pressed="true"] { color: var(--accent); }
 .study-choices .cc-md { font-size: var(--reading-size); line-height: 1.5; }
 .study-practice .study-keywords { margin-bottom: var(--row-gap); }
 .study-intuition input[type="text"] { flex: 1; min-height: 44px; padding-inline: 14px; font-size: 1rem; }
@@ -780,6 +786,15 @@
 }
 @media (max-width:1023px) {
   .study-outline { display: none; }
+  /* Keep an already-open source and its unsaved editor in the same DOM. */
+  .study-space[data-split="true"] { display: block; }
+  .study-source {
+    position: static;
+    width: 100%;
+    height: min(78dvh, 920px);
+    margin-bottom: var(--study-gap);
+    scroll-margin-top: calc(var(--bar-height) + 12px);
+  }
 }
 @media (max-width:740px) {
   .study-space, :root[data-density="compact"] .study-space {

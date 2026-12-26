@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { CitationContext } from '@/lib/citationScope';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Brain,
@@ -51,7 +52,7 @@ export interface TraceCapsuleProps {
 export function TraceCapsule({
   trace,
   lang = 'zh',
-  onOpenPage,
+  onOpenPage: open,
   onJumpToConcept,
   onOpenMemory,
   onOpenMedia,
@@ -60,6 +61,8 @@ export function TraceCapsule({
 }: TraceCapsuleProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [prefs] = usePrismPrefs();
+  const scope = useContext(CitationContext);
+  const onOpenPage = scope?.course === '' ? undefined : open ?? scope?.onOpenPage;
 
   const items = (trace ?? []).filter(
     (ev): ev is TraceEvent => Boolean(ev && typeof ev.kind === 'string' && KNOWN_KINDS.has(ev.kind)),

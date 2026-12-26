@@ -144,6 +144,7 @@ def pictures(db, course, kind, pid, qid=None, *, after_line=0, media_id=None):
     return [
         dict(
             media_id=pic["id"],
+            digest=pic["digest"],
             page_id=pid,
             kind=kind,
             after_line=after_line,

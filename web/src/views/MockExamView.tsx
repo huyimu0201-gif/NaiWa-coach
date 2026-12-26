@@ -46,6 +46,7 @@ import type {
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
+import type { OpenSource } from '@/lib/citationScope';
 import { DropzoneField } from '@/components/ui/DropzoneField';
 import { DataTable } from '@/components/ui/DataTable';
 import { PrismImageLightbox, PrismProgressBar } from '@/components/ui/PrismPrimitives';
@@ -70,7 +71,7 @@ export interface MockExamViewProps {
     onDone?: (result: T) => void,
   ) => Promise<T | null>;
   onExamStateChanged: (exam: MockExam | null) => void;
-  onOpenPage: (pageId: number, cite?: string) => void;
+  onOpenPage: OpenSource;
   onJumpToConcept: (conceptId: number) => void;
   onJumpToFsrs: () => void;
   onRunLens?: (lensId: string, opts?: { questionId?: number | null; conceptId?: number | null }) => void;
@@ -941,7 +942,7 @@ export function MockExamView({
                               {row.page_id !== null && row.cite ? (
                                 <button
                                   type="button"
-                                  onClick={() => onOpenPage(row.page_id!, row.cite)}
+                                  onClick={() => onOpenPage(row.page_id!, row.cite, row.evidence)}
                                   className="inline-flex items-center gap-1 rounded-full bg-[var(--tint)] px-2 py-0.5 font-mono text-xs text-[var(--accent)] hover:brightness-95 cursor-pointer whitespace-nowrap"
                                 >
                                   <FileText className="size-2.5" />
@@ -1072,9 +1073,16 @@ export function MockExamView({
                   <div className="mb-1 font-semibold text-[var(--good)]">
                     {lang === 'zh' ? '参考答案' : 'Reference Answer'}
                   </div>
-                  <div className="whitespace-pre-wrap text-[var(--ink)]">{item.answer || '—'}</div>
+                  <StreamMarkdown content={item.answer || '—'} className="text-[var(--ink)]" lang={lang} />
                 </div>
               </div>
+
+              {item.page_id && (
+                <button type="button" className="nw-btn" data-testid="mock-verify-source"
+                  title={item.cite} onClick={() => onOpenPage(item.page_id!, item.cite, item.stem)}>
+                  <FileText aria-hidden />{lang === 'zh' ? '核对原文页' : 'Check source page'}
+                </button>
+              )}
 
               {item.cross_grade ? (
                 <CrossGradeDiffCard

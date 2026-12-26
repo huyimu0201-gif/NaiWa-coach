@@ -91,9 +91,10 @@ it('keeps the shell offline with no second stale copy of private data in the wor
       return Response.json({ course: 'Atlas' }, { status });
     },
   });
-  const dispatch = (path, method = 'GET') => {
+  const dispatch = (path, method = 'GET', mode = 'cors') => {
     let result;
-    listeners.get('fetch')({ request: new Request(origin + path, { method }), respondWith: p => { result = p; } });
+    const request = { url: origin + path, method, mode };
+    listeners.get('fetch')({ request, respondWith: p => { result = p; } });
     return result;
   };
   expect(dispatch('/api/lan/info')).toBeUndefined();
@@ -117,6 +118,13 @@ it('keeps the shell offline with no second stale copy of private data in the wor
   expect((await dispatch('/index.html?pocket=1')).ok).toBe(true);
   expect(dispatch(path)).toBeUndefined();
   expect(reads).toBe(4);
+  // A desktop reload needs the current index, but a broken connection can
+  // still boot the cached pocket shell. The worker must never overwrite it.
+  expect((await dispatch('/', 'GET', 'navigate')).ok).toBe(true);
+  status = 200;
+  expect((await dispatch('/', 'GET', 'navigate')).ok).toBe(true);
+  expect(reads).toBe(6);
+  expect([...cache.keys()]).toEqual(['/']);
 });
 
 it('falls back only on network failure and removes locked snapshots', async () => {
@@ -541,4 +549,29 @@ it('keeps digest reads separate from explicit summarization and clears on course
   ]);
   study.clearCourse();
   expect(study.nodeDigest.get()).toBeNull();
+});
+
+it('fences stale image drafts and syncs only the matching version and recall metadata', async () => {
+  memoryDB();
+  const card = { card_id: 5, card_version: 'rev1', front: 'prompt', back: 'hidden',
+    faces: ['private-front', 'private-back'] };
+  const oldKey = 'study:5:rev1';
+  const newKey = 'study:5:rev2';
+  await saveSnapshot({ ...snapshot, scope_id: scopeA, study_cards: [card] });
+  await savePocketDraft(course, date, oldKey, draft, scopeA);
+  const event = { ...rating, kind: 'review', scope_id: scopeA, card_id: 5, card_version: 'rev1' };
+  await saveSnapshot({ ...snapshot, scope_id: scopeA, study_cards: [{ ...card, card_version: 'rev2' }] });
+  await expect(savePocketDraft(course, date, oldKey, draft, scopeA)).rejects.toThrow('pack changed');
+  await expect(recordPocketRating(event, oldKey, date)).rejects.toThrow('pack changed');
+  expect(await pendingEvents()).toEqual([]);
+  await savePocketDraft(course, date, newKey, draft, scopeA);
+  await expect(recordPocketRating(event, newKey, date)).rejects.toThrow('pack changed');
+  const accepted = await recordPocketRating({ ...event, card_version: 'rev2' }, newKey, date);
+  const [row] = await pendingEvents();
+  expect(row.card_version).toBe('rev2');
+  expect(row.event_id).toBe(accepted.event_id);
+  expect(JSON.stringify(row)).not.toMatch(/hidden|private-|private attempt|undo|faces|stroke|masks/);
+  await clearOfflineLibrary();
+  expect(await pendingEvents()).toEqual([]);
+  expect((await heldEvents())[0].event_id).toBe(accepted.event_id);
 });

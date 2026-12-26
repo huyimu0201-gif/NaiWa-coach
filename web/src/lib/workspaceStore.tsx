@@ -267,7 +267,7 @@ function createWorkspace() {
     jobs: createStore<Record<string, ActiveJobState>>({}),
     completion: createStore<{ kind?: 'set'; id: string; label: string; tone: 'good' | 'warn'; at: number } | null>(null),
     panel: createStore<WorkspacePanel | null>(null),
-    source: createStore<{ pageId: number; cite: string } | null>(null),
+    source: createStore<{ pageId: number; cite: string; quote?: string; cardId?: number; region?: import("./types").StudyBox | null } | null>(null),
     zenMode: createStore(false),
     mobileDesktopOverride: createStore(false),
   };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   FileText,
@@ -9,22 +9,26 @@ import {
   ScanText,
   X,
 } from 'lucide-react';
-import { apiPost, fetchPagePreview, getMediaUrl } from '@/lib/api';
+import { apiPost, getMediaUrl } from '@/lib/api';
 import { VISION_ERROR_META } from '@/lib/i18n';
 import { emitLightboxOpen } from '@/lib/overlayStack';
-import type { Lang, MediaItem, PageRecognizeResult, PageRecord } from '@/lib/types';
+import type { Lang, MediaItem, PageRecognizeResult, StudyBox } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
 import { registerLittleSourceText } from '@/lib/littleSource';
-import { parseSourceBodySegments } from '@/lib/codeHighlight';
-import { CodeSnippetCard } from '@/components/ui/CodeSnippetCard';
+import type { SourcePage } from './SourceReader';
 import { PrismImageLightbox } from '@/components/ui/PrismPrimitives';
 import { toast } from '@/components/ui/sonner';
+
+const SourceReader = lazy(() => import('./SourceReader'));
 
 export interface SourcePaneProps {
   course: string;
   pageId: number | null;
   highlightCite?: string | null;
+  quote?: string;
+  region?: StudyBox | null;
+  cardId?: number;
   onClose?: () => void;
   onRunAsyncJob?: <T>(
     task: string,
@@ -38,10 +42,27 @@ export interface SourcePaneProps {
   className?: string;
 }
 
-export function SourcePane({
+type SourceReply = SourcePage & { image: { mime: string; data: string } | null };
+
+function bitmapUrl({ data, mime }: NonNullable<SourceReply['image']>) {
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
+
+export function SourcePane(props: SourcePaneProps) {
+  const { course, pageId, quote, region, cardId } = props;
+  return <SourceSession key={JSON.stringify([course, pageId, quote, region, cardId])} {...props} />;
+}
+
+function SourceSession({
   course,
-  pageId,
+  pageId: origin,
   highlightCite,
+  quote,
+  region,
+  cardId,
   onClose,
   onRunAsyncJob,
   onOpenSettings,
@@ -49,16 +70,17 @@ export function SourcePane({
   mode = 'sidebar',
   className,
 }: SourcePaneProps) {
+  const [pageId, setPageId] = useState(origin);
   const pageKey = `${course}\0${pageId ?? ''}`;
   const [pageEntry, setPageEntry] = useState<{
     key: string;
     course: string;
-    record: PageRecord;
+    record: SourcePage;
   } | null>(null);
   const page = pageEntry && pageEntry.key === pageKey ? pageEntry.record : null;
   const pageCourse = pageEntry && pageEntry.key === pageKey ? pageEntry.course : '';
   const [imgUrl, setImgUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!pageId);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -78,67 +100,41 @@ export function SourcePane({
       return;
     }
 
-    const controller = new AbortController();
+    let active = true;
     let createdBlobUrl: string | null = null;
     setLoading(true);
     setError(null);
     setOcrError(null);
     setPageEntry((prev) => (prev && prev.key === pageKey ? prev : null));
 
-    // P1-10: Use Promise.allSettled so a rejected `page` request never leaks
-    // an object URL already allocated by `preview`.
-    Promise.allSettled([
-      apiPost<PageRecord>('page', { course, id: pageId }),
-      fetchPagePreview(course, pageId, controller.signal),
-    ])
-      .then(([pageResult, previewResult]) => {
-        const previewBlob =
-          previewResult.status === 'fulfilled' && previewResult.value.kind === 'image'
-            ? previewResult.value.blobUrl
-            : null;
-
-        if (controller.signal.aborted || pageResult.status === 'rejected') {
-          if (previewBlob) URL.revokeObjectURL(previewBlob);
-          if (!controller.signal.aborted && pageResult.status === 'rejected') {
-            const err = pageResult.reason;
-            setError(err instanceof Error ? err.message : String(err));
-            setPageEntry(null);
-            setImgUrl(null);
-          }
-          return;
-        }
-
-        const pageData = pageResult.value;
+    // One read snapshot binds the bitmap, glyph positions, page version and
+    // reverse links. Keeping the previous image would risk a cross-page crop.
+    apiPost<SourceReply>('source_context', { course, id: pageId })
+      .then(({ image, ...pageData }) => {
+        if (!active) return;
+        if (image) createdBlobUrl = bitmapUrl(image);
+        setImgUrl(createdBlobUrl);
         setPageEntry({ key: pageKey, course, record: pageData });
         setSelectedMediaId(null);
-        // Register exact backend text for Little Tutor verification
         if (pageData.current !== false) {
-          const rawCombined = `${pageData.title || ''}\n${pageData.anchor || ''}\n${pageData.body || ''}`;
-          registerLittleSourceText('page', pageData.id, rawCombined);
-        }
-        if (previewBlob) {
-          createdBlobUrl = previewBlob;
-          setImgUrl(previewBlob);
-        } else {
-          setImgUrl(null);
+          registerLittleSourceText('page', pageData.id, [pageData.title, pageData.anchor, pageData.body].join('\n'));
         }
       })
+      .catch(err => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setPageEntry(null);
+        setImgUrl(null);
+      })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (active) setLoading(false);
       });
 
     return () => {
-      controller.abort();
-      if (createdBlobUrl) {
-        URL.revokeObjectURL(createdBlobUrl);
-      }
+      active = false;
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
   }, [course, pageId, pageKey, reloadTick]);
-
-  const bodySegments = useMemo(
-    () => (page?.body ? parseSourceBodySegments(page.body) : []),
-    [page?.body],
-  );
 
   const handleRecognizePage = async () => {
     if (!page || !onRunAsyncJob || ocrBusy) return;
@@ -193,11 +189,15 @@ export function SourcePane({
   }
 
   const mediaList: MediaItem[] = page?.media ?? [];
+  const checkLink = origin === pageId && cardId != null;
+  const verified = checkLink ? page?.linked_cards?.find(link => link.card_id === cardId) : undefined;
+  const showContext = origin === pageId && (!checkLink || !!verified);
 
   return (
     <>
       <aside
         data-testid="source-pane"
+        data-keep-desktop
         className={cn(
           'surface-card flex flex-col overflow-hidden rounded-2xl',
           mode === 'drawer' && 'max-h-[78vh] w-full',
@@ -236,15 +236,15 @@ export function SourcePane({
           ) : null}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {highlightCite ? (
+        <div className="source-scroll flex-1 overflow-y-auto p-4 space-y-3">
+          {highlightCite && origin === pageId && !imgUrl ? (
             <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--tint)]/70 px-3 py-1.5 text-xs font-medium text-[var(--accent)]">
               {lang === 'zh' ? `已定位引用 ${highlightCite}` : `Focused citation ${highlightCite}`}
             </div>
           ) : null}
 
           {/* On-demand OCR banner for scanned/low-text pages */}
-          {page?.ocr === 1 ? (
+          {page?.ocr === 1 && page.can_edit ? (
             <div
               data-testid="source-ocr-banner"
               className="rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-tint)]/75 p-3 space-y-2 text-xs"
@@ -321,26 +321,30 @@ export function SourcePane({
             </div>
           ) : (
             <>
-              {imgUrl ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    emitLightboxOpen();
-                    setLightbox({
-                      src: imgUrl,
-                      alt: page ? `${page.filename} p.${page.num}` : 'Source page',
-                    });
+              {page && checkLink && !verified && (
+                <p className="nw-notice" role="status">
+                  {lang === 'zh' ? '此卡的出处已更新或不可用，未叠加旧选区。'
+                    : 'The source has changed or is unavailable. The previous selection is hidden.'}
+                </p>
+              )}
+              {page && <Suspense fallback={<Loader2 className="size-5 animate-spin" />}>
+                <SourceReader
+                  key={pageKey + ':' + reloadTick}
+                  course={course} page={page} image={imgUrl} lang={lang}
+                  origin={origin!} region={showContext ? (checkLink ? verified?.region : region) : null}
+                  quote={showContext ? quote : undefined}
+                  onNavigate={id => {
+                    if (ocrBusy) return;
+                    setLoading(true);
+                    setPageId(id);
                   }}
-                  className="block w-full overflow-hidden rounded-xl border border-[var(--line)] bg-black/5 hover:border-[var(--accent)] transition-colors cursor-zoom-in"
-                >
-                  <img
-                    decoding="async"
-                    src={imgUrl}
-                    alt={page ? `${page.filename} p.${page.num}` : 'Source page'}
-                    className="w-full h-auto object-contain"
-                  />
-                </button>
-              ) : null}
+                  onInspect={() => {
+                    if (!imgUrl) return;
+                    emitLightboxOpen();
+                    setLightbox({ src: imgUrl, alt: page.filename + ' p.' + page.num });
+                  }}
+                />
+              </Suspense>}
 
               {/* Courseware Embedded Media Gallery */}
               {mediaList.length > 0 ? (
@@ -387,43 +391,6 @@ export function SourcePane({
                 </div>
               ) : null}
 
-              {page ? (
-                <div className="space-y-2">
-                  {page.title ? (
-                    <h4 className="text-sm font-semibold text-[var(--ink)]">{page.title}</h4>
-                  ) : null}
-                  <div
-                    data-testid="source-page-body"
-                    data-little-source={page.current !== false ? 'page' : undefined}
-                    data-little-id={page.current !== false ? page.id : undefined}
-                    className="cc-reading-prose rounded-xl border border-[var(--line)] bg-[var(--paper)]/80 p-3.5 text-base leading-relaxed text-[var(--ink)] space-y-2.5"
-                  >
-                    {bodySegments.length === 0 ? (
-                      <div className="text-[var(--mute)]">
-                        {lang === 'zh' ? '（本页无文本内容）' : '(No extracted text)'}
-                      </div>
-                    ) : (
-                      bodySegments.map((seg, idx) =>
-                        seg.kind === 'code' ? (
-                          <CodeSnippetCard
-                            key={`code-${idx}`}
-                            language={seg.language}
-                            source={seg.source}
-                            lang={lang}
-                          />
-                        ) : (
-                          <div
-                            key={`txt-${idx}`}
-                            className="whitespace-pre-wrap text-base leading-relaxed text-[var(--ink)]"
-                          >
-                            {seg.text}
-                          </div>
-                        ),
-                      )
-                    )}
-                  </div>
-                </div>
-              ) : null}
             </>
           )}
         </div>

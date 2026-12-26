@@ -94,7 +94,7 @@ export function AICitationsBar({
   className,
 }: {
   sources: Array<Pick<LittleSourceRef, 'page_id' | 'cite'> & { quote?: string }>;
-  onOpenPage?: (pageId: number, cite?: string) => void;
+  onOpenPage?: (pageId: number, cite?: string, quote?: string) => void;
   lang?: Lang;
   className?: string;
 }) {
@@ -123,7 +123,7 @@ export function AICitationsBar({
             onClick={() => {
               setHoveredIdx(null);
               emitLightboxOpen();
-              onOpenPage?.(src.page_id, src.cite);
+              onOpenPage?.(src.page_id, src.cite, src.quote);
             }}
             className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)]/80 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] transition-colors cursor-pointer"
           >

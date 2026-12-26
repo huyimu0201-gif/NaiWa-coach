@@ -10,6 +10,18 @@ from . import media
 from .documents import PDF_LOCK
 
 
+def public_page(row):
+    """Legacy manually imported records can contain a path instead of a name."""
+    doc = dict(row)
+    name = doc.get("filename") or ""
+    doc["filename"] = name.replace("\\", "/").rsplit("/", 1)[-1]
+    if name != doc["filename"]:
+        for field in ("title", "anchor"):
+            if doc.get(field) == name:
+                doc[field] = doc["filename"]
+    return doc
+
+
 def search(db, course, query, limit=20):
     from .retrieval import rank, window
 
@@ -31,11 +43,11 @@ def search(db, course, query, limit=20):
     )
     results = []
     for row in rows:
-        doc = dict(row)
+        doc = public_page(row)
         body = doc.pop("body") or ""
         doc.update(
             excerpt=window(body, terms, 200, offset=passages.get(row["id"], 0)),
-            cite=f"({row['filename']} p.{row['num']})",
+            cite=f"({doc['filename']} p.{row['num']})",
         )
         results.append(doc)
     return results
@@ -47,6 +59,7 @@ def page(db, course, pid):
     ).fetchone()
     if not r:
         raise LookupError("Unknown page")
+    r = public_page(r)
     if db.execute(
         "SELECT 1 FROM paper_sealed WHERE page_id=? AND hidden", (pid,)
     ).fetchone():
@@ -73,7 +86,12 @@ def regular(root, path):
     )
 
 
-def preview(db, data, course, pid):
+def preview(db, data, course, pid, *, pdf_reader=None):
+    """Check the same origin and disclosure rules for a bitmap and its text layer.
+
+    An optional reader renders the verified PDF bytes and positional text in one
+    pass. Do not mix a cached image, an unrelated sidecar and a new PDF layout.
+    """
     from . import ingest, papers
 
     p = page(db, course, pid)
@@ -118,11 +136,11 @@ def preview(db, data, course, pid):
             return None
         if not regular(root, src):
             return None
-        if (
-            len(f["hash"]) == 64
-            and hashlib.sha256(src.read_bytes()).hexdigest() != f["hash"]
-        ):
+        original = src.read_bytes()
+        if len(f["hash"]) == 64 and hashlib.sha256(original).hexdigest() != f["hash"]:
             return None
+        if pdf_reader and src.suffix.lower() == ".pdf":
+            return pdf_reader(original, n)
         for pic in (src.with_suffix(f".p{n}.png"), src.with_suffix(f".p{n}.jpg")):
             if pic.exists() and regular(root, pic):
                 raw = pic.read_bytes()
@@ -143,7 +161,7 @@ def preview(db, data, course, pid):
             return "image/png", media._normalize(cached.read_bytes(), "image/png")[0]
         import pypdfium2 as pdfium
 
-        with PDF_LOCK, pdfium.PdfDocument(str(pdf)) as doc:
+        with PDF_LOCK, pdfium.PdfDocument(original if pdf == src else str(pdf)) as doc:
             if not 1 <= n <= len(doc):
                 return None
             sheet = doc[n - 1]

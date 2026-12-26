@@ -25,7 +25,7 @@ export interface CommandPaletteProps {
   onSelectView: (v: MainView) => void;
   onSelectConcept: (conceptId: number) => void;
   onRunLens: (lensId: string) => void;
-  onJumpToPage: (pageId: number, cite: string) => void;
+  onJumpToPage: (pageId: number, cite: string, quote?: string) => void;
   onOpenCheatsheet: () => void;
   onOpenMemory: () => void;
   onOpenImport: () => void;
@@ -160,7 +160,7 @@ export function CommandPalette(p: CommandPaletteProps) {
               const cite = hit.cite ?? hit.filename + ' p.' + hit.num;
               return <Command.Item key={hit.id + '-' + i} value={'page-' + hit.id} data-testid="search-result" onSelect={() => run(() => {
                 if (hit.course && hit.course !== course) p.onSelectCourse(hit.course);
-                p.onJumpToPage(hit.id, cite);
+                p.onJumpToPage(hit.id, cite, q);
               })}>
                 <FileText /><span><b>{[hit.course || course, hit.tier, hit.anchor || hit.title || hit.filename].filter(Boolean).join(' · ')}</b>
                   <span>{(hit.excerpt || hit.body || '').slice(0, 220)}</span></span>
@@ -183,7 +183,7 @@ export function CommandPalette(p: CommandPaletteProps) {
           })))}
           {!result?.hits.length && !commandsOnly && group(zh ? '原页索引' : 'Page index', anchors.map(a => ({
             id: 'anchor-' + a.id, icon: FileText, text: a.anchor, hint: a.filename + ' p.' + a.num,
-            run: () => p.onJumpToPage(a.id, a.filename + ' p.' + a.num),
+            run: () => p.onJumpToPage(a.id, a.filename + ' p.' + a.num, a.anchor),
           })), 10)}
         </Command.List>
         <footer><span>{zh ? '↑ ↓ 移动　↵ 打开　Esc 关闭' : '↑ ↓ Move　↵ Open　Esc Close'}</span>

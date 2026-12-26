@@ -1,5 +1,6 @@
 import { memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { apiPost, studyApi, clearStudyCache, setExamLockedHandler } from '@/lib/api';
+import { CitationScope } from '@/lib/citationScope';
 import { MotionConfig } from 'motion/react';
 import { usePrismPrefs } from '@/lib/prismMotion';
 import { playSound } from '@/lib/prismSound';
@@ -44,6 +45,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [undoId, setUndoId] = useState(() => sessionStorage.getItem(UNDO_SNAPSHOT_KEY));
   const [libraryTab, setLibraryTab] = useState<'courses' | 'backups' | 'trash'>('courses');
   const [plan, setPlan] = useState<PriorityItem[]>([]);
+  const [sourceCard, setSourceCard] = useState<{ id: number; visit: number } | null>(null);
+  const [trace, setTrace] = useState<{ id: number; questionId: number }>();
   const [openingPlan, setOpeningPlan] = useState(false);
   const [initialMedia, setInitialMedia] = useState<MediaItem | null>(null);
   const [bootError, setBootError] = useState(false);
@@ -90,7 +93,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const activeLockedExam = lockedExamMap[course] ?? null;
   const courseLocked = Boolean(activeLockedExam) || Boolean(dashboard?.locked);
 
-  const archived = courses.some(c => c.name === course && c.status === 'archived');
+  const selected = courses.find(c => c.name === course);
+  const archived = selected?.status === 'archived';
   const inWorkspace = !showWelcome && (courses.length > 0 || view === 'library');
   const loadHealth = useCallback(async () => {
     try { setHealth(await studyApi.backupHealth()); }
@@ -122,6 +126,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     ui.panel.set(null);
     ui.source.set(null);
     setPlan([]);
+    setTrace(undefined);
     setInitialMedia(null);
     setDueCount(0);
     try {
@@ -275,7 +280,9 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setSelectedConceptId(null);
     setPendingSessionId(null);
     setPendingExamId(null);
+    setSourceCard(null);
     setPlan([]);
+    setTrace(undefined);
     setInitialMedia(null);
     setPracticeSubTab('drill');
     if (!keepImporter || ui.panel.get()?.kind !== 'importer') ui.panel.set(null);
@@ -303,9 +310,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     if (courseLocked && next !== 'mock' && next !== 'dashboard') return;
     if (!course && next !== 'library') return;
     if (archived && !['dashboard', 'library', 'graph'].includes(next)) return;
+    setTrace(undefined);
     if (next === 'library') setLibraryTab(tab);
     if (next !== 'vision') setInitialMedia(null);
-    if (next !== 'practice') { setPlan([]); setPracticeSubTab('drill'); }
+    if (next !== 'practice') { setSourceCard(null); setPlan([]); setPracticeSubTab('drill'); }
     else if (view !== 'practice') setPlan([]);
     if (next === 'dashboard' && course) void loadCourseContext(course);
     setShowWelcome(false);
@@ -425,11 +433,15 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setView('library');
     setCourse(requested);
     activeCourse.current = requested;
+    const priorScope = courses.find(c => c.name === affectedCourse(change))?.scope_id;
+    const storage = !remote && (full || (priorScope && ['delete', 'restore'].includes(change.kind)))
+      ? import('@/lib/drawingStore').then(m => m.forgetDrawings(full ? undefined : priorScope)).catch(() => false)
+      : undefined;
     const { incomplete } = await reconcileLibrary(change, remote);
-    if (incomplete) toast.warning(zh ? '学习库已更新，但本浏览器未能完全更新本地存储。请检查离线数据。'
+    if (incomplete || await storage === false) toast.warning(zh ? '学习库已更新，但本浏览器未能完全更新本地存储。请检查离线数据。'
       : 'Library updated. Browser storage was not fully updated. Check offline data.');
     await Promise.all([bootstrap(requested), loadHealth()]);
-  }, [ui, zh, bootstrap, loadHealth, loadCoursesOnly, loadOverview, resetCourseScopedState, resetJobs]);
+  }, [ui, zh, bootstrap, courses, loadHealth, loadCoursesOnly, loadOverview, resetCourseScopedState, resetJobs]);
 
   useEffect(() => onLibraryChange(change => { void changeLibrary(change, true); }), [changeLibrary]);
 
@@ -477,10 +489,43 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setShowWelcome(false);
   }, []);
 
+  // An exam opened in another tab must also cover a visible canvas or reader.
+  // Re-read the server decision rather than trusting a broadcast as authority.
+  useEffect(() => {
+    if (!course || !selected) return;
+    let live = true;
+    const check = async () => {
+      if (document.hidden && !bus) return;
+      try {
+        const result = await apiPost<{ exam: ExamLockInfo | null; scope_id: string }>('exam_lock', { course });
+        if (!live || activeCourse.current !== course) return;
+        if (result.scope_id !== selected.scope_id) {
+          await changeLibrary({ kind: 'restore', course }, true);
+        } else if (result.exam && !courseLocked) {
+          clearStudyCache(course);
+          applyExamLock(course, result.exam);
+        } else if (!result.exam && courseLocked) void loadCourseContext(course);
+      } catch { /* The next request also enforces the server gate. */ }
+    };
+    const bus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('naiwa-exam') : null;
+    if (bus) bus.onmessage = event => { if (event.data === course) void check(); };
+    window.addEventListener('focus', check);
+    return () => {
+      live = false;
+      bus?.close();
+      window.removeEventListener('focus', check);
+    };
+  }, [course, selected, courseLocked, applyExamLock, loadCourseContext, changeLibrary]);
+
   const handleExamStateChanged = useCallback(
     (exam: MockExam | null) => {
       if (!exam || exam.course !== activeCourse.current) return;
       ui.clock.sync(exam.status === 'active' ? exam : null);
+      if (exam.mode === 'closed' && typeof BroadcastChannel !== 'undefined') {
+        const bus = new BroadcastChannel('naiwa-exam');
+        bus.postMessage(exam.course);
+        bus.close();
+      }
       if (exam.status === 'active' && exam.mode === 'closed') {
         concealCourse(exam.course, {
           exam_id: exam.exam_id,
@@ -522,6 +567,18 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setView('practice');
     setShowWelcome(false);
   }, [courseLocked, archived]);
+  useEffect(() => {
+    function reviewSource(event: Event) {
+      const detail = (event as CustomEvent<{ course: string; cardId: number; scopeId: string }>).detail;
+      if (courseLocked || archived || detail.course !== course || detail.scopeId !== selected?.scope_id || !Number.isSafeInteger(detail.cardId)) return;
+      ui.source.set(null);
+      ui.panel.set(null);
+      setSourceCard(prev => ({ id: detail.cardId, visit: (prev?.visit ?? 0) + 1 }));
+      openReview();
+    }
+    document.addEventListener('naiwa:review-card', reviewSource);
+    return () => document.removeEventListener('naiwa:review-card', reviewSource);
+  }, [course, selected, archived, courseLocked, ui, openReview]);
   const openTutor = useCallback(() => setView('tutor'), []);
   const openMock = useCallback(() => setView('mock'), []);
   const consumeSession = useCallback(() => setPendingSessionId(null), []);
@@ -530,7 +587,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const openMemory = useCallback(() => ui.panel.set({ kind: 'memory' }), [ui]);
   const openBridge = useCallback((prompt: string, title: string) => ui.panel.set({ kind: 'bridge', prompt, title }), [ui]);
   const openSettings = useCallback(() => ui.panel.set({ kind: 'settings' }), [ui]);
-  const showPage = useCallback((pageId: number, cite = '') => ui.source.set({ pageId, cite }), [ui]);
+  const showPage = useCallback((pageId: number, cite = '', quote?: string) => ui.source.set({ pageId, cite, quote }), [ui]);
   const { runAsyncJob, runIndexJob, completeSet } = jobs;
 
   const openPlan = useCallback(async (queue: PriorityItem[]) => {
@@ -581,6 +638,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const dashboardLocked = courseLocked && view !== 'dashboard' && view !== 'mock';
   const visible = inWorkspace && !bootError;
   return (
+    <CitationScope course={courseLocked ? '' : course} onOpenPage={showPage}>
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
       onHome={handleGoHome} view={view} onChangeCoachMode={handleChangeCoachMode}
@@ -611,7 +669,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onReplayOnboarding={() => ui.panel.set({ kind: 'onboarding' })}
                     onLibrary={() => navigate('library')} onContinue={course ? () => navigate('dashboard') : undefined} />
                 ) : view === 'library' ? (
-                  <LibraryView courses={courses} course={course} health={health} onHealth={setHealth}
+                  <LibraryView onOpenPage={showPage} courses={courses} course={course} health={health} onHealth={setHealth}
                     undoId={undoId} onStudy={handleSelectCourse} onChange={changeLibrary} initialTab={libraryTab} onTabChange={setLibraryTab} lang={lang} />
                 ) : view === 'dashboard' ? (
                   <DashboardView course={course} courses={courses} overview={overview} dashboard={dashboard}
@@ -651,12 +709,21 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   />
                 ) : view === 'practice' ? (
                   <PracticeView
-                    key={course + ':' + (focus?.question_id ?? ('card-' + (focus?.card_id ?? 0)))}
+                    key={course + ':' + (focus?.question_id ?? ('card-' + (focus?.card_id ?? sourceCard?.id ?? 0) + ':' + (sourceCard?.visit ?? 0)))}
+                    scopeId={selected?.scope_id ?? ''}
+                    initialCardId={sourceCard?.id}
+                    onTrace={(id, questionId) => {
+                      setTrace({ id, questionId });
+                      setSourceCard(null);
+                      setPlan([]);
+                      setView('graph');
+                      window.scrollTo({ top: 0, behavior: 'instant' });
+                    }}
                     cardPlan={focus && !focus.question_id && focus.card_id ? {
                       id: focus.card_id, firstStepOnly: focus.first_step_only, minutes: focus.minutes, remaining: plan.length - 1,
                     } : undefined}
                     planBusy={openingPlan}
-                    closedBook={courses.find(c => c.name === course)?.mode === 'closed'}
+                    closedBook={selected?.mode === 'closed'}
                     onProgress={dataChanged}
                     focusPlan={focus?.question_id ? { questionId: focus.question_id, firstStepOnly: focus.first_step_only, minutes: focus.minutes, remaining: plan.length - 1 } : null}
                     onPlanNext={() => void openPlan(plan.slice(1))}
@@ -682,7 +749,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     lang={lang}
                   />
                 ) : view === 'graph' ? (
-                  <GraphView archived={archived}
+                  <GraphView initialTraceId={trace?.id} initialTraceQuestionId={trace?.questionId}
+                    archived={archived} onPlan={openPlan} openingPlan={openingPlan}
                     course={course}
                     dataVersion={dataVersion}
                     onSelectConceptForTutor={handleJumpToConcept}
@@ -725,5 +793,6 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         onRefresh={() => { void refreshDashboard(); void loadCoursesOnly(); }}
         onVision={media => { setInitialMedia(media); navigate('vision'); }} />
     </WorkspaceFrame>
+    </CitationScope>
   );
 }

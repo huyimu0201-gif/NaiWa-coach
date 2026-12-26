@@ -5,19 +5,21 @@ import { highlightCode, type CodeLine } from '@/lib/codeHighlight';
 import remend from '@/lib/remend';
 import type { Lang, PageRecord } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { Check, Copy, FileText } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
+import { CitationContext, type OpenSource } from '@/lib/citationScope';
 import { toast } from '@/components/ui/sonner';
 
 // Pure React virtual DOM Markdown + KaTeX renderer.
 // Never uses innerHTML or dangerouslySetInnerHTML. KaTeX runs with trust: false.
 
 const INLINE_TOKEN =
-  /\\[\\`*$_~|]|`[^`\n]+`|\$\$(?:\\[\s\S]|[^\\$])+\$\$|\$(?:\\[^\n]|[^\\$\n])+\$|\((?:[^()\n]|\([^()\n]*\)){1,512} p\.\d+\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|🟡|⚠️?/gu;
+  /\\[\\`*$_~|]|`[^`\n]+`|\$\$(?:\\[\s\S]|[^\\$])+\$\$|\$(?:\\[^\n]|[^\\$\n])+\$|\((?:[^()\n]|\([^()\n]*\)){1,512}\s[pP]\.\d{1,9}\)|\[[^\]\n]{1,512}\s[pP]\.\d{1,9}\]|（[^（）\n]{1,512}\s[pP]\.\d{1,9}）|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|🟡|⚠️?/gu;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*(.*)$/;
 const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+)$/;
 const ITEM_RE = /^(\s*)([-+*]|\d{1,9}[.)])\s+(.+)$/;
 const QUOTE_RE = /^ {0,3}>\s?/;
 const DELIM_RE = /^:?-{3,}:?$/;
+export const hasCitation = (text: string) => /\s[pP]\.\d+[\])）]/.test(text);
 
 const formulas = createRenderCache<HTMLSpanElement>(96, 16000);
 const markdown = createRenderCache<React.ReactNode[]>(160);
@@ -129,9 +131,17 @@ export interface StreamMarkdownProps {
   content: string;
   streaming?: boolean;
   pages?: PageRecord[];
-  onOpenPage?: (pageId: number, cite?: string) => void;
+  onOpenPage?: OpenSource;
   lang?: Lang;
   className?: string;
+}
+
+const SourceCitation = React.lazy(() => import('./SourceCitation'));
+function Citation(props: React.ComponentProps<typeof SourceCitation>) {
+  const scope = React.useContext(CitationContext);
+  // Pocket is a separate, paired surface with no permission to read sources.
+  if (!scope && !props.onOpenPage) return <span>{props.cite}</span>;
+  return <React.Suspense fallback={props.cite}><SourceCitation {...props} /></React.Suspense>;
 }
 
 const noPages: PageRecord[] = [];
@@ -174,17 +184,6 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     }
   }, [content, streaming]);
 
-  const sourceMap = useMemo(() => {
-    const map = new Map<string, PageRecord[]>();
-    for (const p of pages) {
-      const cite = `(${p.filename} p.${p.num})`;
-      const arr = map.get(cite) ?? [];
-      arr.push(p);
-      map.set(cite, arr);
-    }
-    return map;
-  }, [pages]);
-
   const renderInline = (value: string, depth = 0, keyPrefix = 'in'): React.ReactNode[] => {
     const nodes: React.ReactNode[] = [];
     let start = 0;
@@ -206,36 +205,9 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
         nodes.push(<MathFormula key={k} tex={token.slice(2, -2)} displayMode />);
       } else if (token.startsWith('$')) {
         nodes.push(<MathFormula key={k} tex={token.slice(1, -1)} displayMode={false} />);
-      } else if (token.startsWith('(')) {
-        const matches = sourceMap.get(token);
-        if (matches && matches.length > 0 && onOpenPage) {
-          nodes.push(
-            <button
-              key={k}
-              type="button"
-              onClick={() => onOpenPage(matches[0].id, token)}
-              title={lang === 'zh' ? '点击定位原页' : 'Open source page'}
-              className="mx-0.5 inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)] transition-colors align-baseline cursor-pointer"
-            >
-              <FileText className="size-3 shrink-0" />
-              <span>{token.slice(1, -1)}</span>
-            </button>,
-          );
-        } else {
-          nodes.push(
-            <span
-              key={k}
-              className={cn(
-                'mx-0.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium align-baseline',
-                matches
-                  ? 'bg-[var(--tint)] text-[var(--accent)]'
-                  : 'bg-[var(--side)] text-[var(--mute)]',
-              )}
-            >
-              {token.slice(1, -1)}
-            </span>,
-          );
-        }
+      } else if ('([（'.includes(token[0])) {
+        const quote = value.slice(Math.max(0, matchIdx - 200), matchIdx).trim() || value.slice(start, start + 200).trim();
+        nodes.push(<Citation key={k} cite={token} quote={quote} pages={pages} onOpenPage={onOpenPage} lang={lang} />);
       } else if (token === '🟡' || token.startsWith('⚠')) {
         const isExtra = token === '🟡';
         const title = isExtra
@@ -444,8 +416,8 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
   };
   const blocks = useMemo(() => {
     // Never retain callbacks or cross-course citation bindings in the global LRU.
-    if (streaming || / p\.\d+\)/.test(prepared)) return parse();
+    if (streaming || hasCitation(prepared)) return parse();
     return markdown.read(`${lang}:${prepared}`, parse);
-  }, [prepared, streaming, sourceMap, lang, onOpenPage]);
+  }, [prepared, streaming, pages, lang, onOpenPage]);
   return <>{blocks}</>;
 });

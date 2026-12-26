@@ -65,7 +65,7 @@ const conditionalReads = new Set([
   'exam_readiness', 'priority_queue',
 ]);
 const zonedRequests = new Set([
-  't0_attempt', 't0_mastery', 'practice', 'practice_reveal', 'status', 'next',
+  'audio_brief', 't0_attempt', 't0_mastery', 'practice', 'practice_reveal', 'status', 'next',
   'review', 'grade', 'review_queue', 'flashcards', 'submit-intuition', 'confidence', 'drill',
   'dashboard', 'home_summary', 'overview', 'panorama', 'priority_queue', 'exam_readiness',
   'lesson_start', 'tutor_start', 'tutor_state', 'tutor_next', 'tutor_reply', 'explain',
@@ -91,8 +91,9 @@ async function request<T>(
     ? getLocalTimezone() : undefined;
   const body = JSON.stringify({ action, ...params, ...(timezone && { timezone }) });
   const epoch = validatorEpoch;
-  const prior = validators.get(body);
-  const res = await fetch('/api', {
+  const timedPlan = action === 'graph' && !!params.plan;
+  const prior = timedPlan ? undefined : validators.get(body);
+  const res = await fetch(action === 'study_cards' ? '/api/study-cards' : '/api', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -120,7 +121,7 @@ async function request<T>(
     throw new ApiError(msg, res.status, data);
   }
   const etag = res.headers.get('etag');
-  if (etag && conditionalReads.has(action) && epoch === validatorEpoch) {
+  if (etag && !timedPlan && conditionalReads.has(action) && epoch === validatorEpoch) {
     validators.delete(body);
     if (validators.size >= 32) validators.delete(validators.keys().next().value!);
     validators.set(body, {
@@ -135,7 +136,7 @@ async function request<T>(
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
-  'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
+  'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
   'folders', 'issues', 'paper_sources', 'ingest_preview', 'mock_get', 'mock_disputes',
   'file_tiers', 't0_mastery', 'search_evidence', 'home_summary', 'lens_export',
   'exam_readiness', 'priority_queue', 'panorama', 'backup_health', 'snapshot_list', 'course_trash',
@@ -173,6 +174,7 @@ export async function apiPost<T = unknown>(
   onRefresh?: (data: T) => void,
 ): Promise<T> {
   const course = typeof params.course === 'string' ? params.course : undefined;
+  if (action === 'graph' && params.plan) return request<T>(action, params);
   if (navigation.has(action) && course) {
     const key = navKey(action, course, params);
     const epoch = generation;
@@ -183,8 +185,10 @@ export async function apiPost<T = unknown>(
       // A second tab may have started a closed exam since hover.
       if (navigationCache.peek(key)) {
         const lock = await permissions.load(prefix(course), () =>
-          request<{ locked: boolean; exam: ExamLockInfo | null }>('exam_lock', { course }, false));
+          request<{ locked: boolean; exam: ExamLockInfo | null; scope_id?: string }>('exam_lock', { course }, false));
         if (lock.locked) throw new ApiError('exam_locked', 423, lock);
+        const prior = navigationCache.peek<{ scope_id?: string }>(key)?.data.scope_id;
+        if (prior && prior !== lock.scope_id) clearStudyCache(course);
       }
       const data = await navigationCache.swr(key, () => request<T>(action, params, false), onRefresh, notify);
       return epoch === generation ? data : request<T>(action, params);
@@ -634,7 +638,7 @@ export class MockSaveQueue {
   }
 }
 
-function triggerBlobDownload(blob: Blob, filename: string) {
+export function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

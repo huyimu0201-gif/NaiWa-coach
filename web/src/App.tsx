@@ -35,7 +35,8 @@ function useIsMobileViewport(): boolean {
     const mq = window.matchMedia('(max-width: 767.98px)');
     const onChange = (e: MediaQueryListEvent) => {
       // A resize must not silently leave a timed paper or discard an open form.
-      const keepDesk = e.matches && (ui.clock.remaining.get() !== null || !!ui.panel.get());
+      const keepDesk = e.matches && (ui.clock.remaining.get() !== null || !!ui.panel.get() ||
+        !!ui.source.get() || !!document.querySelector('[data-keep-desktop]'));
       ui.mobileDesktopOverride.set(keepDesk);
       setIsMobile(e.matches);
     };

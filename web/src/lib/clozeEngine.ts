@@ -88,6 +88,7 @@ export function buildClozeDeck(cards: readonly ClozeCard[], courseTemplate = '',
   const deck: ClozeItem[] = [];
   for (const card of [...cards].sort((a, b) => priority(b) - priority(a))) {
     if (deck.length >= limit) break;
+    if (card.card_type === 'occlusion' || card.card_type === 'excerpt') continue;
     const item: ClozeItem = { cardId: card.id, prompt: card.front, fragments: [], answers: [] };
     if (card.question_id != null || card.card_type === 'question') {
       // A question back contains both reference and explanation. Never let

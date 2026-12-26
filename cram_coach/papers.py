@@ -78,21 +78,23 @@ def reveal(db, course, question_id):
     )
 
 
+# Shared with the SQL view that gates image cards, including all exports.
+READABLE_MEDIA = """
+    NOT EXISTS (SELECT 1 FROM paper_originals o WHERE o.media_id=m.id AND NOT EXISTS(
+        SELECT 1 FROM question_images i WHERE i.media_id=m.id AND i.kind='answer'))
+    AND NOT EXISTS (SELECT 1 FROM question_images i JOIN questions q ON q.id=i.question_id
+        WHERE i.media_id=m.id AND i.kind='answer' AND q.course=m.course
+        AND NOT EXISTS (SELECT 1 FROM paper_reveals r WHERE r.question_id=q.id)
+        AND NOT EXISTS (SELECT 1 FROM attempts t WHERE t.course=m.course AND t.qid=q.id))
+"""
+
+
 def can_read(db, course, media_id):
     """Authorization also applies to direct ID reads and vision inputs."""
-    if db.execute(
-        """SELECT 1 FROM paper_originals WHERE media_id=? AND NOT EXISTS(
-        SELECT 1 FROM question_images WHERE media_id=? AND kind='answer')""",
-        (media_id, media_id),
-    ).fetchone():
-        return False
-    return not db.execute(
-        """SELECT 1 FROM question_images i JOIN questions q ON q.id=i.question_id
-        WHERE i.media_id=? AND q.course=? AND i.kind='answer'
-        AND NOT EXISTS (SELECT 1 FROM paper_reveals r WHERE r.question_id=q.id)
-        AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.course=q.course AND a.qid=q.id)""",
+    return bool(db.execute(
+        f"SELECT 1 FROM media m WHERE m.id=? AND m.course=? AND {READABLE_MEDIA}",
         (media_id, course),
-    ).fetchone()
+    ).fetchone())
 
 
 def question_media(db, course, question_id, reveal=False):

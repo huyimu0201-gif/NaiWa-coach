@@ -17,7 +17,7 @@ CREATE TABLE card_media(
 MAX_BYTES = 6 * 1024**2
 MAX_PIXELS = 24_000_000
 MIMES = {"PNG": "image/png", "JPEG": "image/jpeg"}
-FIELDS = "m.id,m.mime,m.width,m.height"
+FIELDS = "m.id,m.mime,m.width,m.height,m.digest"
 
 
 class PillowUnavailable(ImportError):
@@ -140,7 +140,11 @@ def read(db, course, media_id):
 
     if type(media_id) is not int or not 0 < media_id < 2**63:
         raise ValueError("Invalid media id")
-    if not papers.can_read(db, course, media_id):
+    if not papers.can_read(db, course, media_id) or db.execute(
+        """SELECT 1 FROM card_anchors a WHERE a.media_id=? AND NOT EXISTS(
+            SELECT 1 FROM visible_card_anchors v WHERE v.media_id=a.media_id)""",
+        (media_id,),
+    ).fetchone():
         raise LookupError("Hidden media")
     image = db.execute(
         "SELECT mime,content FROM media WHERE course=? AND id=?", (course, media_id)
@@ -185,7 +189,7 @@ def for_card(db, course, card_id):
                 c.source_ref='('||p.filename||' p.'||p.num||')'
             )
             SELECT {FIELDS} FROM media m WHERE m.course=? AND m.id IN (
-                SELECT media_id FROM card_media x JOIN card c ON c.id=x.card_id
+                SELECT media_id FROM card_media x JOIN card c ON c.id=x.card_id AND c.card_type!='occlusion'
                 UNION
                 SELECT media_id FROM page_media x JOIN sources s ON s.page_id=x.page_id
                 UNION

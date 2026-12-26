@@ -71,10 +71,11 @@ def _weaknesses(db, course):
         (course,),
     ):
         counts[cid]["t0_red"] = n
+    # Use the page index before resolving active topics, just as in _radar.
     for cid, lapses, red in db.execute(
         f"""WITH unresolved AS (
             SELECT coalesce(s.concept_id,q.concept_id,(
-                SELECT min(c.id) FROM concept_pages cp JOIN concepts c ON c.id=cp.concept_id
+                SELECT min(c.id) FROM concept_pages cp CROSS JOIN concepts c ON c.id=cp.concept_id
                 WHERE cp.page_id=q.page_id AND c.course=s.course AND c.active
                 HAVING count(*)=1
             )) cid, s.lapses, {drill_filters.RED} red
@@ -161,10 +162,18 @@ def weak_chains(db, course, rows=None, topology=None, *, counts=None):
     return ranked
 
 
-def graph(db, course):
+def graph(db, course, args=None):
+    from .graph_trace import mistake_topics, trace
+    from .study_cards import scope
+
+    args = args or {}
     rows = _rows(db, course)
     topology = _dependencies(rows)
     counts = _weaknesses(db, course)
+    scope_id = scope(db, course)
+    if mastery.flag(args, "trace"):
+        return trace(db, course, args, scope_id, rows, topology, counts)
+    missed = set(mistake_topics(db, course))
     deps, _ = topology
     sessions = {
         cid: (step, bool(completed))
@@ -197,7 +206,7 @@ def graph(db, course):
             level = (0, 1, 3, 4)[row["mastery"]]
         status = "learning"
         signals = counts.get(cid, {})
-        if signals.get("t0_red") or signals.get("review_red"):
+        if cid in missed or signals.get("t0_red") or signals.get("review_red"):
             status = "weak"
         elif level >= 4 and (completed or not step):
             status = "mastered"
@@ -232,6 +241,7 @@ def graph(db, course):
         mind.append("## " + markdown(chapter))
         mind.extend("### " + markdown(t) for t in titles)
     return dict(
+        scope_id=scope_id,
         nodes=nodes,
         edges=edges,
         mermaid="\n".join(lines),

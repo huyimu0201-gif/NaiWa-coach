@@ -15,7 +15,7 @@ import sqlite3
 from zipfile import ZIP_DEFLATED, ZipFile
 from fsrs import Card, Rating, Scheduler, State
 
-from . import drill_filters, engine, mastery, media, memory, outline
+from . import drill_filters, engine, mastery, media, memory, outline, study_cards
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,8 @@ def _public_card(db, course, row, *, post_exam=None):
     card["post_exam"] = post_exam
     card["evergreen"] = card["manual_evergreen"] or post_exam
     card["desired_retention"] = _scheduler(card).desired_retention
+    if row["card_type"] in study_cards.KINDS:
+        study_cards.attach(db, course, card)
     return card
 
 
@@ -481,7 +483,7 @@ def _ensure(db, course, concept, question, kind, front, back, source, *, zone=No
         AND (card_type!='check' OR front=?)""",
         (course, concept or 0, question or 0, kind, front),
     ).fetchone()
-    if existing and kind != "vision":
+    if existing and kind not in ("vision", *study_cards.KINDS):
         db.execute(
             "UPDATE srs_cards SET front=?,back=?,source_ref=? WHERE id=?",
             (front, back, source, existing[0]),
@@ -901,13 +903,14 @@ def _flashcards(db, course, *, timezone=None):
 def _radar(db, course):
     # Legacy errors have no FSRS logs. Include them in the overview without
     # inventing review timestamps or mutating the original attempt history.
+    # Look up the page first. Otherwise SQLite may scan all topics per miss.
     rows = db.execute(
         """
       WITH errors AS (
         SELECT s.concept_id,l.mistake_tag FROM review_logs l JOIN srs_cards s ON s.id=l.card_id
         WHERE s.course=? AND l.mistake_tag IS NOT NULL
         UNION ALL
-        SELECT coalesce(q.concept_id,(SELECT min(c.id) FROM concept_pages m JOIN concepts c
+        SELECT coalesce(q.concept_id,(SELECT min(c.id) FROM concept_pages m CROSS JOIN concepts c
           ON c.id=m.concept_id WHERE m.page_id=q.page_id AND c.active AND c.course=q.course
           HAVING count(*)=1)),
           CASE WHEN a.score=100 THEN 'guessed' WHEN a.mistake_tag='calculation' THEN 'calc_error'
@@ -1039,6 +1042,14 @@ def review(db, course, data, *, when=None):
     """Apply the same self-rating and assistance rules online and offline."""
     row = _get(db, course, data.get("card_id"), visible=True)
     level = data.get("mastery_level")
+    if row["card_type"] in study_cards.KINDS:
+        study_cards.check_scope(db, course, data)
+        if not row.get("anchor") or data.get("card_version") != row["anchor"]["version"]:
+            raise LookupError("Study card changed")
+        closed = db.execute("SELECT mode='closed' FROM courses WHERE name=?", (course,)).fetchone()[0]
+        data = dict(data, closed_book=mastery.flag(data, "closed_book") and bool(closed))
+        if row.get("recall_target") and data.get("recall_score") is None:
+            raise ValueError("Check the recalled label first")
     effective = mastery.conservative_level(level, data)
     accuracy = data.get("recall_score")
     if accuracy is not None:
@@ -1076,7 +1087,10 @@ def review(db, course, data, *, when=None):
            FROM review_logs WHERE card_id=? ORDER BY id DESC LIMIT 1""",
         (row["id"],),
     ).fetchone()
-    return {"card": card, "metrics": dict(measures)}
+    result = {"card": card, "metrics": dict(measures)}
+    if row["card_type"] in study_cards.KINDS:
+        result["independent"] = effective >= 4 and accuracy == 1
+    return result
 
 
 def _attach_review_keys(db, course, cards, zone):
@@ -1129,15 +1143,16 @@ def dispatch(conn, course, action, data):
             if type(card_id) is not int or not 0 < card_id < 2**63:
                 raise ValueError("Invalid card id")
             row = conn.execute(
-                """SELECT 1 FROM scheduled_cards s JOIN concepts c
+                """SELECT 1 FROM scheduled_cards s LEFT JOIN concepts c
                    ON c.id=s.concept_id AND c.course=s.course AND c.active
-                   WHERE s.course=? AND s.id=? AND s.question_id IS NULL""",
+                   WHERE s.course=? AND s.id=? AND s.question_id IS NULL
+                     AND (c.id IS NOT NULL OR s.card_type IN ('excerpt','occlusion'))""",
                 (course, card_id),
             ).fetchone()
             if not row:
                 raise LookupError("Unknown study-plan card")
             card = _get(conn, course, card_id, visible=True, post_exam=post_exam)
-            return {"cards": [card]}
+            return {"cards": [card], "scope_id": study_cards.scope(conn, course)}
         cards = due_cards(
             conn,
             course,
@@ -1156,7 +1171,7 @@ def dispatch(conn, course, action, data):
             for r in cards
         ]
         _attach_review_keys(conn, course, public, zone)
-        return {"cards": public}
+        return {"cards": public, "scope_id": study_cards.scope(conn, course)}
     if action == "review":
         return review(conn, course, data)
     if action == "mistake_radar":
@@ -1167,6 +1182,7 @@ def dispatch(conn, course, action, data):
 def export_anki(conn, course):
     """One stable deck and note type per course. Card edits preserve the GUID."""
     import genanki
+    from zipfile import ZIP_STORED
 
     def stable_id(kind):
         # Keep v5 identifiers: importing a rebranded deck updates existing notes.
@@ -1185,34 +1201,9 @@ def export_anki(conn, course):
             )
         ],
     )
-    deck = genanki.Deck(stable_id("deck"), f"NaiWa Coach::{course}")
-    pictures = {}
-    for row in conn.execute(
-        "SELECT id,front,back,source_ref FROM available_cards WHERE course=? ORDER BY id",
-        (course,),
-    ):
-        fields = [escape(x).replace("\x1f", " ").replace("\n", "<br>") for x in row[1:]]
-        question_image = conn.execute(
-            "SELECT media_id FROM vision_solutions WHERE course=? AND card_id=?",
-            (course, row[0]),
-        ).fetchone()
-        for item in media.for_card(conn, course, row[0]):
-            mid = item["id"]
-            if mid not in pictures:
-                mime, raw = media.read(conn, course, mid)
-                suffix = "png" if mime == "image/png" else "jpg"
-                pictures[mid] = f"coach-{sha256(raw).hexdigest()}.{suffix}"
-            original = conn.execute(
-                """SELECT 1 FROM question_images x JOIN srs_cards s
-                ON s.question_id=x.question_id WHERE s.id=? AND x.media_id=? AND x.kind='question'""",
-                (row[0], mid),
-            ).fetchone()
-            side = 0 if original or (question_image and question_image[0] == mid) else 1
-            fields[side] += f'<br><img src="{pictures[mid]}">'
-        guid = genanki.guid_for("cram-coach", course, str(row[0]))
-        deck.add_note(genanki.Note(model=model, fields=fields, guid=guid))
-    if not deck.notes:
-        raise LookupError("No cards. Run flashcards first")
+    # A colon pair in a course name must not create extra Anki subdecks.
+    label = course.strip().replace("::", "：")
+    deck = genanki.Deck(stable_id("deck"), f"NaiWa Coach::{label}")
     # Keep private study material out of temporary disk files.
     output = BytesIO()
     timestamp = datetime.now(UTC).timestamp()
@@ -1220,14 +1211,70 @@ def export_anki(conn, course):
         closing(sqlite3.connect(":memory:")) as db,
         ZipFile(output, "w", ZIP_DEFLATED) as archive,
     ):
+        # Stream large rendered faces into the ZIP, retaining only a digest
+        # index. Two notes with the same face can share its Anki attachment.
+        pictures = {}
+        rasters = {}
+        names = {}
+
+        def image(raw, suffix):
+            name = f"coach-{sha256(raw).hexdigest()}.{suffix}"
+            if name not in names:
+                key = str(len(names))
+                names[name] = key
+                # PNG and JPEG are already compressed.
+                archive.writestr(key, raw, compress_type=ZIP_STORED)
+            return f'<br><img src="{name}">'
+
+        for cid, kind, *text in conn.execute(
+            """SELECT id,card_type,front,back,source_ref FROM available_cards
+               WHERE course=? ORDER BY id""",
+            (course,),
+        ):
+            if kind in study_cards.KINDS:
+                try:
+                    anchor = study_cards.get_anchor(conn, course, cid)
+                except LookupError:
+                    continue  # A reclassified paper may now hide this image.
+                if not anchor:
+                    continue
+                pid = anchor["page_id"]
+                if pid is not None and study_cards._source(conn, course, pid)[0] != anchor["page_version"]:
+                    continue
+            fields = [escape(x).replace("\x1f", " ").replace("\n", "<br>") for x in text]
+            if kind == "occlusion":
+                # Portable standard Recall notes. Never include the original
+                # unmasked image or sibling labels as a fallback attachment.
+                faces = study_cards.rendered_pair(conn, course, cid, rasters=rasters)
+                fields[0] += image(faces[0], "png")
+                fields[1] += image(faces[1], "png")
+                del faces
+            else:
+                question_image = conn.execute(
+                    "SELECT media_id FROM vision_solutions WHERE course=? AND card_id=?",
+                    (course, cid),
+                ).fetchone()
+                for item in media.for_card(conn, course, cid):
+                    mid = item["id"]
+                    if mid not in pictures:
+                        mime, raw = media.read(conn, course, mid)
+                        pictures[mid] = image(raw, "png" if mime == "image/png" else "jpg")
+                    original = conn.execute(
+                        """SELECT 1 FROM question_images x JOIN srs_cards s
+                        ON s.question_id=x.question_id WHERE s.id=? AND x.media_id=? AND x.kind='question'""",
+                        (cid, mid),
+                    ).fetchone()
+                    side = 0 if original or (question_image and question_image[0] == mid) else 1
+                    fields[side] += pictures[mid]
+            guid = genanki.guid_for("cram-coach", course, str(cid))
+            deck.add_note(genanki.Note(model=model, fields=fields, guid=guid))
+        if not deck.notes:
+            raise LookupError("No cards. Run flashcards first")
         genanki.Package(deck).write_to_db(
             db.cursor(), timestamp, count(int(timestamp * 1000))
         )
         db.commit()
         archive.writestr("collection.anki2", db.serialize())
-        manifest = {}
-        for i, (mid, name) in enumerate(pictures.items()):
-            manifest[str(i)] = name
-            archive.writestr(str(i), media.read(conn, course, mid)[1])
+        manifest = {key: name for name, key in names.items()}
         archive.writestr("media", json.dumps(manifest))
     return output.getvalue()

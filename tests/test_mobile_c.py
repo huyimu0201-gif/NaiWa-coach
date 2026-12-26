@@ -56,6 +56,12 @@ def atlas(tmp_path, monkeypatch):
             thread.join()
 
 
+def test_canvas_notice_is_readable_without_exposing_other_text_files(atlas):
+    status, body, _ = atlas("/canvas-licenses.txt")
+    assert status == 200 and b"MIT License" in body and b"react-konva" in body
+    assert atlas("/notes.txt")[0] == 404
+
+
 def test_idle_disconnect_is_quiet_but_inflight_reset_is_not(monkeypatch):
     handler = object.__new__(web.Handler)
 

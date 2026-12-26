@@ -106,6 +106,14 @@ def exercise(url):
             tid("tutor-open-source").click()
             tid("source-pane").wait_for()
             assert requests("tutor_hint")[-1]["peeked_answer"]
+            viewport = page.viewport_size
+            hints = len(requests("tutor_hint"))
+            for width in (1023, 390, viewport["width"]):
+                page.set_viewport_size(dict(width=width, height=viewport["height"]))
+                page.wait_for_timeout(180)
+                expect(tid("source-pane")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert len(requests("tutor_hint")) == hints
             tid("source-pane").get_by_label("收起原页").click()
             tid("tutor-hint-btn").click()
             expect(tid("tutor-hint-btn")).to_contain_text("2/2")

@@ -48,6 +48,27 @@ naiwa-coach serve --demo
 | --- | --- |
 | [![只显示当前提示的分步精讲](docs/assets/shot-tutor.webp)](docs/assets/shot-tutor.webp) | [![周长题中自己的作答、参考答案与校准偏差](docs/assets/shot-practice.webp)](docs/assets/shot-practice.webp) |
 
+## v6.0 从一道错题回到讲义
+
+1. 在「分步练习」打开**演草纸**，可以在白纸上推导，也可以沿题图批注。笔迹与撤销记录仅存当前浏览器，画多少笔都不会提交作答或改动排期。
+2. 点 `[Circuit Notes.pdf p.2]` 这样的引用，或在判分后点**核对原文页**。框选 PDF 的公式、插图或一段正文，做成摘录卡或图像遮挡卡。复习后能跳回选区，从原页也能打开关联卡片。
+3. 打开「到期闪卡 → 图像遮挡制卡」，可直接粘贴或选择 PNG/JPEG。选**全遮猜一**或**遮一猜一**，每个框单独进 FSRS。填了答案的区域会核对输入，留空的区域由你看图自评。离开输入框后按 **空格** 翻面、**0–5** 评分。直接揭晓或核对失败不会记成独立答对。
+4. 在「知识图谱 → 错题溯源」选择薄弱点，对照公式、适用条件、真题与失误。沿先修分支切换章节，直接开始**补链练习**、**3 分钟救急**或**15 分钟巩固**。推测的关联单独标为「参照」。
+
+| 在原页框选分压公式 | 为每个遮挡区域设定答案 |
+| --- | --- |
+| [![电路讲义的 PDF 原页和选区](docs/assets/shot-pdf.webp)](docs/assets/shot-pdf.webp) | [![预览遮挡位置和独立核对标签](docs/assets/shot-occlusion-editor.webp)](docs/assets/shot-occlusion-editor.webp) |
+| [![练习题下方的演草纸](docs/assets/shot-scratchpad.webp)](docs/assets/shot-scratchpad.webp) | [![错题背后的公式、条件与相关真题](docs/assets/shot-graph.webp)](docs/assets/shot-graph.webp) |
+
+**通勤时先听问题，再给自己几秒回忆。** 在「课程与数据 → [通勤速听](docs/assets/shot-brief.webp)」选当前课程或今日已到期卡片。素材充足时生成约 3–5 分钟的提问、留白、答案与易错提醒，素材少时生成短版。可下载带出处的 Markdown，或把纯文本交给离线朗读器。原文保留资料语言。网页按中英文段落选择浏览器标记为本地的语音，缺少对应语音时可下载脚本。听完不会产生评分。
+
+```sh
+naiwa-coach audio_brief -c Orbit --source course --lang zh -o audio_brief.md
+naiwa-coach audio_brief -c Orbit --source today --lang zh --format txt
+```
+
+**导出到 Anki** 时，牌组统一为 `NaiWa Coach::<课程名>`。每个[遮挡目标](docs/assets/shot-occlusion.webp)对应一条普通笔记，正反面分别附图。全遮模式翻面只揭当前区域。原课程保留制卡坐标和复习历史，导出文件请按私有资料保管。
+
 ## 导入讲义与真题
 
 点击「导入」预览目录，检查遗漏、重复、加密或损坏的文件，再确认课程与优先级。真题和必考范围标为 T0，普通讲义标为 T1，补充阅读标为 T2。题卷和答案卷可以分别选择。封存试卷只有显式选择识别后才交给视觉模型。
@@ -93,6 +114,8 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 </table>
 
 **离线关页后重新打开，需要可信 HTTPS。** 用 `naiwa-coach serve --lan --cert chain.pem --key key.pem` 启动。证书需受手机信任并匹配访问地址。固定协议、地址、端口和浏览器，联网打开一次并检查离线准备状态。普通局域网 HTTP 只能让已打开的页面在断网后继续使用，传输也未加密。
+
+在「自制」里复习已到期的摘录和遮挡卡。每课题包最多收录 48 张自制卡，编码后的图片合计上限 8 MiB。超出的卡留在桌面。手机接收合成卡面。演草笔迹与遮挡层不会发给视觉服务。电脑新开的闭卷锁要等手机重连后才能生效。
 
 题包、作答和待传进度保存在设备浏览器中。同步传送核对结果、时间、把握和关联标识，输入的原文留在手机上。同步前请保留站点数据。整库恢复可能让待传进度失去对应关系，遇到隔离记录可先从手机导出留存。
 
@@ -143,7 +166,7 @@ python -m pytest -q
 python tests/audit_release.py
 ```
 
-在装有 Playwright 和 Chromium 的环境中运行 `python tests/browser_wave2.py`、`python tests/browser_pocket.py`，不同后端解释器可用 `--python` 指定。`python tests/capture_readme.py --output ./gallery` 使用临时学习库和内置示例课生成 2 倍分辨率截图。接口与实测记录见 [Wave 1](docs/WAVE1_HANDOFF.md) 和 [Wave 2](docs/WAVE2_HANDOFF.md)。
+在装有 Playwright 和 Chromium 的环境中运行 `python tests/browser_wave2.py`、`python tests/browser_pocket.py`，不同后端解释器可用 `--python` 指定。`python tests/capture_readme.py --output ./gallery` 使用临时学习库和内置示例课生成 2 倍分辨率截图。新增的 5 个 `tests/browser_wave3*.py` 脚本覆盖画布、PDF、错题溯源、速听和离线恢复，均使用临时合成数据。HTTPS 用例还需要浏览器测试环境中的 `cryptography`。命令、复测数据与限制见 [Wave 3 交接](docs/WAVE3_HANDOFF.md)，历史说明见 [Wave 1](docs/WAVE1_HANDOFF.md) 和 [Wave 2](docs/WAVE2_HANDOFF.md)。
 
 ## 致谢
 

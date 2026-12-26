@@ -800,7 +800,7 @@ const AUTOLINK_END_PATTERN = /[\s<]|\][([]/g;
 const AUTOLINK_END_CJK_PATTERN =
   /[\s<。．，、？！：；（）【】「」『』〈〉《》]|\][([]/g;
 const AUTOLINK_TRAIL = "!\"')*,.:;?_~]";
-const WWW_PREVIOUS = " \t\n\r(*_[]~";
+const WWW_PREVIOUS = "\n\r\t (*_[]~";
 const whitespaceOrPunctuationPattern = /[\s\p{P}\p{S}]/u;
 
 const isAsciiLetter = (char: string | undefined): boolean =>

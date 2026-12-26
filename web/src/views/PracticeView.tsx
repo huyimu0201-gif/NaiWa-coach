@@ -1,3 +1,5 @@
+import { CitationScope } from '@/lib/citationScope';
+import { pocketEvidence } from '@/lib/recallAnswer';
 import { bindShortcuts } from '@/lib/shortcuts';
 import { useOverlayGuard } from '@/lib/overlayStack';
 import { createStore, useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -13,7 +15,7 @@ import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowRightLeft, BookOpenCheck, Brain, CheckCircle2, ChevronDown,
-  Clock3, Eye, FileText, Layers, Loader2, RefreshCw, Sparkles, Star, Tag, Zap,
+  Clock3, Eye, FileText, PenLine, Scan, Layers, Loader2, RefreshCw, Sparkles, Star, Tag, Zap,
 } from 'lucide-react';
 import { apiPost, getMediaUrl } from '@/lib/api';
 import { MASTERY_LEVELS, PRACTICE_STEPS } from '@/lib/i18n';
@@ -34,6 +36,7 @@ import { PracticeGrade } from '@/components/PracticeGrade';
 import { playSound } from '@/lib/prismSound';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { SourcePane } from '@/components/SourcePane';
+import { useSourceLayout } from '@/lib/useSourceLayout';
 
 import { NumberFlow } from '@/components/ui/NumberFlow';
 import { EmptyIllustration } from '@/components/ui/OpticalBadge';
@@ -50,9 +53,32 @@ const tabs = [
 ] as const;
 type PracticeTab = typeof tabs[number]['id'];
 
+const Scratchpad = lazy(() => import('@/components/canvas/Scratchpad'));
+const OcclusionEditor = lazy(() => import('@/components/canvas/OcclusionEditor'));
+const OcclusionReview = lazy(() => import('@/components/canvas/OcclusionReview'));
+
+function WorkingPaper({ scopeId, item, version, lang, image }: {
+  scopeId: string; item: string; version: string; lang: Lang; image?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const zh = lang === 'zh';
+  if (!scopeId || !item) return null;
+  return <div className="study-working">
+    <button type="button" data-testid="scratch-toggle" aria-expanded={open} className="study-quiet"
+      onClick={() => setOpen(!open)}>
+      <PenLine size={16} />{zh ? (open ? '收起演草纸' : '演草纸') : (open ? 'Close scratchpad' : 'Scratchpad')}
+    </button>
+    {open && <Suspense fallback={<small>{zh ? '正在打开演草纸…' : 'Opening scratchpad…'}</small>}>
+      <Scratchpad key={scopeId + ':' + item + ':' + version} {...{ scopeId, item, version, lang, image }} />
+    </Suspense>}
+  </div>;
+}
+
 const PracticeRadar = lazy(() => import('@/components/PracticeRadar'));
 
 export interface PracticeViewProps {
+  scopeId: string;
+  initialCardId?: number | null;
   course: string;
   initialSubTab?: 'drill' | 'fsrs';
   onDueCountChange: (count: number) => void;
@@ -72,10 +98,11 @@ export interface PracticeViewProps {
   planBusy?: boolean;
   closedBook?: boolean;
   onProgress?: () => void;
+  onTrace?: (id: number, questionId: number) => void;
 }
 
 export function PracticeView({
-  course,
+  course, scopeId, initialCardId,
   initialSubTab = 'drill',
   onDueCountChange,
   onJumpToConcept,
@@ -88,10 +115,10 @@ export function PracticeView({
   onPlanNext,
   planBusy = false,
   closedBook = true,
-  onProgress,
+  onProgress, onTrace,
 }: PracticeViewProps) {
   const zh = lang === 'zh';
-  const { study } = useWorkspace();
+  const { study, source } = useWorkspace();
   const drillFilters = useStore(study.filters);
   const [subTab, setSubTab] = useState<PracticeTab>(initialSubTab);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -120,39 +147,40 @@ export function PracticeView({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [confidence, setConfidence] = useState<number | null>(null);
   const [usedSource, setUsedSource] = useState(false);
-  const [sourceOpen, setSourceOpen] = useState(false);
-  const [mobileSourceOpen, setMobileSourceOpen] = useState(false);
+  const { sourceMode, sourceHost, showSource, closeSource } = useSourceLayout();
   const step = state?.step ?? 0;
+  const origin = state?.trace?.find(item => item.kind === 'concept');
+  const traceId = origin?.kind === 'concept' && typeof origin.concept_id === 'number' ? origin.concept_id : state?.practice_concept;
   const solving = step >= 1 && step <= 4;
   const drillClock = useRecallClock(subTab === 'drill' && solving && !busyPractice && !loadingPractice);
   const checkpoint = planCheckpoint(focusPlan, state);
   const busy = busyPractice || uploadingPhoto || loadingPractice || planBusy;
   const sourceKey = `cc_practice_hint_${course}`;
-  const openSource = () => {
-    if (busy || !state?.page_id) return;
-    if (solving) {
+  const openCitation = (pageId: number, cite = '', quote?: string) => {
+    if (busy) return;
+    if (solving && subTab === 'drill') {
       setUsedSource(true);
-      try { sessionStorage.setItem(sourceKey, String(state.id)); } catch { /* In-memory evidence remains. */ }
+      try { sessionStorage.setItem(sourceKey, String(state?.id)); } catch { /* In-memory evidence remains. */ }
     }
-    if (window.innerWidth < 1024) setMobileSourceOpen(true);
-    else setSourceOpen(true);
+    if (subTab !== 'drill' || pageId !== state?.page_id || quote) {
+      source.set({ pageId, cite, quote });
+      return;
+    }
+    showSource();
   };
 
-  useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    function closePane() {
-      setMobileSourceOpen(false);
-      setSourceOpen(false);
-    }
-    mq.addEventListener('change', closePane);
-    return () => mq.removeEventListener('change', closePane);
-  }, []);
+  const openSource = () => { if (state?.page_id) openCitation(state.page_id, state.cite); };
 
   // FSRS queue. The mistake report loads separately, only on demand.
   const cardStore = useMemo(() => createStore<SrsCard[]>([]), [course]);
   const cards = useStore(cardStore);
   const planId = subTab === 'fsrs' ? cardPlan?.id : undefined;
   const [reviewedPlanCard, setReviewedPlanCard] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [leading, setLeading] = useState<number[]>(initialCardId ? [initialCardId] : []);
+  const lead = !planId && subTab === 'fsrs' ? leading[0] : undefined;
+  const [imageReady, setImageReady] = useState('');
+  const [checked, setChecked] = useState<number | undefined>();
   const [queueFailed, setQueueFailed] = useState(false);
   const queueVersion = useRef(0);
   const courseVersion = useRef(0);
@@ -215,11 +243,10 @@ export function PracticeView({
       if (!assisted) sessionStorage.removeItem(sourceKey);
     } catch { /* Storage is optional. */ }
     setUsedSource(assisted);
-    setSourceOpen(false);
-    setMobileSourceOpen(false);
+    closeSource();
     drillClock.reset();
     setState(res);
-  }, [drillClock, course, sourceKey, clearDraft]);
+  }, [drillClock, course, sourceKey, clearDraft, closeSource]);
 
   const loadPracticeStatus = useCallback(async () => {
     const version = ++statusVersion.current;
@@ -237,6 +264,8 @@ export function PracticeView({
   const resetReview = useCallback(() => {
     cardClock.reset();
     setFlipped(false);
+    setImageReady('');
+    setChecked(undefined);
     setPeeked(false);
     setReviewConfidence(null);
     setReviewTag('');
@@ -253,18 +282,21 @@ export function PracticeView({
       setLoadingFsrs(false);
       return;
     }
-    const receiveCards = ({ cards: list = [] }: { cards: SrsCard[] }) => {
+    const focus = planId || lead;
+    const receiveCards = ({ cards: list = [], scope_id }: { cards: SrsCard[]; scope_id?: string }) => {
       if (!current()) return;
-      if (planId && (list.length !== 1 || list[0]?.id !== planId)) throw new Error('Missing study-plan card');
-      if (cardStore.get()[0]?.id !== list[0]?.id) resetReview();
+      if (scope_id && scope_id !== scopeId) throw new Error('Course changed');
+      if (focus && (list.length !== 1 || list[0]?.id !== focus)) throw new Error('Missing study-plan card');
+      const prev = cardStore.get()[0];
+      if (prev?.id !== list[0]?.id || prev?.anchor?.version !== list[0]?.anchor?.version) resetReview();
       cardStore.set(list.map(card => reviewPresentation(card)));
       const filters = study.filters.get();
-      if (!planId && !filters.only_mistakes && !filters.min_stars && list.length < 100) onDueCountChange(list.length);
+      if (!focus && !filters.only_mistakes && !filters.min_stars && list.length < 100) onDueCountChange(list.length);
     };
     setLoadingFsrs(true);
     try {
       receiveCards(await apiPost<{ cards: SrsCard[] }>(
-        'review_queue', planId ? { course, focus_card_id: planId } : { course, limit: 100, ...study.drillOptions() }, receiveCards,
+        'review_queue', focus ? { course, focus_card_id: focus } : { course, limit: 100, ...study.drillOptions() }, receiveCards,
       ));
     } catch {
       if (current()) {
@@ -274,7 +306,7 @@ export function PracticeView({
     } finally {
       if (current()) setLoadingFsrs(false);
     }
-  }, [course, cardStore, onDueCountChange, study, resetReview, planId, reviewedPlanCard]);
+  }, [course, cardStore, onDueCountChange, study, resetReview, planId, lead, scopeId, reviewedPlanCard]);
 
   useEffect(() => {
     void loadPracticeStatus();
@@ -397,17 +429,25 @@ export function PracticeView({
   const currentCard = cards[0] ?? null;
   const cardMedia = currentCard?.media ?? [];
   const isVisionCard = currentCard?.card_type === 'vision';
+  const occlusion = currentCard?.card_type === 'occlusion' ? currentCard.anchor : undefined;
+  const waitingForImage = !!occlusion && imageReady !== occlusion.version;
+  const restricted = peeked || !closedBook || checked === 0;
   const manualEvergreen = Boolean(currentCard?.manual_evergreen ?? currentCard?.evergreen);
 
   function flipCard(reveal = false) {
-    if (cardBusy || flipped) return;
+    if (cardBusy || flipped || waitingForImage) return;
+    if (occlusion && currentCard?.recall_target) {
+      const evidence = pocketEvidence(currentCard.recall_target, reveal ? '' : reviewAnswer.get());
+      setChecked(evidence.score);
+      reveal ||= evidence.peeked;
+    }
     setPeeked(reveal);
     setFlipped(true);
     playSound('flip');
   }
 
   const handleReviewCard = async (level: MasteryLevel) => {
-    if (!currentCard || !flipped || cardBusy || writing.current || ((peeked || !closedBook) && level > 1)) return;
+    if (!currentCard || !flipped || cardBusy || writing.current || (restricted && level > 1)) return;
     const version = ++queueVersion.current;
     writing.current = true;
     setSubmittingReview(true);
@@ -416,6 +456,8 @@ export function PracticeView({
       const payload: Record<string, unknown> = {
         course,
         card_id: currentCard.id,
+        ...(currentCard.anchor && { scope_id: scopeId, card_version: currentCard.anchor.version }),
+        ...(checked !== undefined && { recall_score: checked }),
         mastery_level: level,
         closed_book: closedBook && !peeked,
         uncertain: level === 3,
@@ -437,6 +479,7 @@ export function PracticeView({
       setLastReviewedInfo({ due_at: res.card.due_at, metrics: res.metrics });
       playSound(level >= 4 && reviewTag !== 'guessed' ? 'checkPass' : 'checkMiss');
       if (planId) setReviewedPlanCard(true);
+      else if (lead) setLeading(ids => ids.slice(1));
       else await loadFsrs();
     } catch (err) {
       if (version !== queueVersion.current) return;
@@ -450,7 +493,7 @@ export function PracticeView({
 
   const hasOverlay = useOverlayGuard();
   useEffect(() => {
-    if (lightbox || busy || cardBusy) return;
+    if (lightbox || busy || cardBusy || editing) return;
     if (subTab === 'drill') {
       if (step === 3 || step === 4 || !state || (!step && state.total_count <= 0)) return;
       return bindShortcuts({
@@ -476,7 +519,7 @@ export function PracticeView({
       },
       '0': () => rate(0), '1': () => rate(1), '2': () => rate(2), '3': () => rate(3), '4': () => rate(4), '5': () => rate(5),
     });
-  }, [subTab, currentCard, busy, cardBusy, lightbox, flipped, hasOverlay, handleReviewCard, step, state, checkpoint, onPlanNext, callPractice, planId, reviewedPlanCard]);
+  }, [subTab, currentCard, busy, cardBusy, editing, lightbox, flipped, hasOverlay, handleReviewCard, step, state, checkpoint, onPlanNext, callPractice, planId, reviewedPlanCard]);
 
 
   const clozeDeck = useMemo(() => subTab === 'cloze' ? buildClozeDeck(cards, '', 40) : [], [cards, subTab]);
@@ -499,7 +542,7 @@ export function PracticeView({
     }
   };
 
-  const split = subTab === 'drill' && sourceOpen && Boolean(state?.page_id);
+  const split = subTab === 'drill' && sourceMode === 'sidebar' && Boolean(state?.page_id);
   const questionMedia = state?.inline_media?.filter(m => m.kind === 'question') ?? [];
 
   const canNext = step === 1 || step === 2 || step === 5 || step === 6;
@@ -508,6 +551,8 @@ export function PracticeView({
     : currentCard?.card_type === 'transfer' ? zh ? '迁移' : 'Transfer'
     : currentCard?.card_type === 'question' ? zh ? '习题' : 'Question'
     : currentCard?.card_type === 'check' ? zh ? '自检' : 'Check'
+    : currentCard?.card_type === 'excerpt' ? zh ? '原文摘录' : 'Excerpt'
+    : occlusion ? zh ? '图像遮挡' : 'Occlusion'
     : isVisionCard ? zh ? '识图' : 'Image' : currentCard?.card_type;
 
   const planButton = checkpoint?.ready && onPlanNext ? (
@@ -618,6 +663,10 @@ export function PracticeView({
             </div>
           )}
         </article>
+        {state.id && <WorkingPaper key={state.id} scopeId={scopeId} item={'q:' + state.id} lang={lang}
+          version={JSON.stringify([state.page_id, state.stem, state.options, questionMedia.map(m => [m.media_id, m.digest])])}
+          image={questionMedia[0]?.digest ? getMediaUrl(course, questionMedia[0].media_id) +
+            '?' + new URLSearchParams({ scope: scopeId, version: questionMedia[0].digest }) : undefined} />}
         {solving && (!closedBook || usedSource) && (
           <span className="study-assistance" role="status">
             <Eye size={15} />
@@ -720,10 +769,19 @@ export function PracticeView({
               lang={lang}
               retest={retest}
               busy={busyPractice || planBusy}
+              onVerify={openSource}
               onGradeChange={callPractice}
               onJumpToConcept={onJumpToConcept}
               onImage={(src, alt, meta) => setLightbox({ src, alt, meta })}
             />
+            {traceId && state.id && onTrace && state.graded_score != null && state.graded_score < 100 && (
+              <div className="study-row">
+                <button type="button" className="study-secondary" disabled={busyPractice || planBusy}
+                  data-testid="practice-trace" onClick={() => state.id && onTrace(traceId, state.id)}>
+                  {zh ? '追查错因 · 查看前置条件' : 'Trace the mistake · prerequisites'}
+                </button>
+              </div>
+            )}
           </section>
         )}
         <div className="study-between study-flow-actions">
@@ -795,13 +853,27 @@ export function PracticeView({
   }
 
   function renderCards() {
+    if (editing && subTab === 'fsrs') return (
+      <Suspense fallback={<div role="status">{zh ? '正在打开编辑器…' : 'Opening editor…'}</div>}>
+        <OcclusionEditor course={course} scopeId={scopeId} lang={lang} onClose={() => setEditing(false)}
+          onSaved={ids => {
+            setEditing(false);
+            resetReview();
+            cardStore.set([]);
+            setLeading(ids);
+            if (ids[0] === lead) void loadFsrs();
+            notifyProgress();
+            toast.success(zh ? ids.length + ' 张遮挡卡已加入复习' : ids.length + ' occlusion cards ready');
+          }} />
+      </Suspense>
+    );
     const count = subTab === 'cloze' ? clozeDeck.length : cards.length;
     return (
       <section className="study-stack" data-testid={subTab === 'cloze' ? 'cloze-view' : undefined}>
         <header className="study-between study-cards-header">
           <div className="study-row">
             <span className="study-eyebrow">
-              {planId ? zh ? '计划闪卡' : 'Scheduled task' : <><NumberFlow value={count} /> {zh ? '张待复习' : 'due'}</>}
+              {lead ? (zh ? '指定复习 · ' : 'Focused · ') + leading.length : planId ? zh ? '计划闪卡' : 'Scheduled task' : <><NumberFlow value={count} /> {zh ? '张待复习' : 'due'}</>}
             </span>
             {lastReviewedInfo && (
               <div data-testid="fsrs-last-due" role="status" className="study-caption study-row">
@@ -812,6 +884,13 @@ export function PracticeView({
             )}
           </div>
           {!planId && <div className="study-row">
+            {lead && <button type="button" className="study-quiet" disabled={cardBusy} onClick={() => setLeading([])}>
+              {zh ? '返回到期队列' : 'Back to due cards'}
+            </button>}
+            {subTab === 'fsrs' && scopeId && <button type="button" data-testid="occlusion-create"
+              className="study-secondary" disabled={cardBusy} onClick={() => setEditing(true)}>
+              <Scan size={16} />{zh ? '图像遮挡制卡' : 'Image occlusion'}
+            </button>}
             <button
               type="button"
               className="study-quiet"
@@ -928,6 +1007,12 @@ export function PracticeView({
             <div data-testid="fsrs-card-front">
               <StreamMarkdown content={currentCard.front} lang={lang} className="study-question" />
             </div>
+            {occlusion && <Suspense fallback={<small>{zh ? '打开图卡…' : 'Opening image…'}</small>}>
+              <OcclusionReview key={scopeId + ':' + occlusion.version} course={course} scopeId={scopeId} anchor={occlusion} revealed={flipped}
+                onReady={setImageReady} lang={lang} />
+            </Suspense>}
+            <WorkingPaper scopeId={scopeId} item={'card:' + currentCard.id} lang={lang}
+              version={currentCard.anchor?.version ?? JSON.stringify([currentCard.question_id, currentCard.front, cardMedia.map(m => [m.id, m.digest])])} />
             {!flipped ? (
               <div className="study-composer">
                 <div className="study-answer-box">
@@ -936,7 +1021,9 @@ export function PracticeView({
                       <textarea
                         rows={2}
                         value={value}
-                        placeholder={zh ? '先回忆。可写下答案作对照，评分后清空。' : 'Recall first. Type an optional answer to compare. It clears after rating.'}
+                        placeholder={occlusion && currentCard.recall_target
+                          ? (zh ? '输入问号处的答案，留空会记为未答出。' : 'Enter the hidden label. Blank counts as missed.')
+                          : zh ? '先回忆。可写下答案作对照，评分后清空。' : 'Recall first. Type an optional answer to compare. It clears after rating.'}
                         aria-label={zh ? '我的作答（可选）' : 'My answer (optional)'}
                         readOnly={cardBusy}
                         spellCheck={false}
@@ -951,7 +1038,7 @@ export function PracticeView({
                     )}
                   </DraftSlot>
                   <div className="study-between study-answer-footer">
-                    <button type="button" className="study-quiet" disabled={cardBusy} onClick={() => flipCard(true)}>
+                    <button type="button" className="study-quiet" disabled={cardBusy || waitingForImage} onClick={() => flipCard(true)}>
                       <Eye size={15} />{zh ? '忘记了，直接看答案' : 'Forgot · reveal'}
                     </button>
                     <button
@@ -959,7 +1046,7 @@ export function PracticeView({
                       data-testid="fsrs-flip-btn"
                       aria-keyshortcuts="Space"
                       className="study-primary"
-                      disabled={cardBusy}
+                      disabled={cardBusy || waitingForImage}
                       onClick={() => flipCard()}
                     >
                       {zh ? '已作答，核对' : 'Check my answer'}<kbd>{zh ? '空格' : 'Space'}</kbd>
@@ -971,6 +1058,9 @@ export function PracticeView({
               </div>
             ) : (
               <div className="study-stack" data-testid="fsrs-card-back">
+                {checked !== undefined && <strong data-testid="occlusion-verdict" className={checked ? 'study-verified' : 'study-assistance'}>
+                  {checked ? (zh ? '核对一致' : 'Match') : (zh ? '未答出或与标签不符' : 'Missed or different label')}
+                </strong>}
                 <DraftSlot store={reviewAnswer}>
                   {value => value.trim() ? (
                     <StudyComparison response={value} reference={currentCard.back} lang={lang} />
@@ -981,18 +1071,24 @@ export function PracticeView({
                     </div>
                   )}
                 </DraftSlot>
-                {renderMedia(isVisionCard ? cardMedia.slice(1) : cardMedia, false)}
+                {!occlusion && renderMedia(isVisionCard ? cardMedia.slice(1) : cardMedia, false)}
                 <div className="study-between study-options-row">
-                  {currentCard.source_ref && (
-                    <span className="study-row study-caption">
-                      <FileText size={15} />{currentCard.source_ref}
-                    </span>
-                  )}
+                  {currentCard.anchor?.page_id ? (
+                    <button type="button" className="study-quiet" data-testid="card-source" onClick={() => source.set({
+                      pageId: currentCard.anchor!.page_id!, cardId: currentCard.id, cite: currentCard.source_ref,
+                      region: currentCard.anchor?.region, quote: currentCard.card_type === 'excerpt' ? currentCard.back : undefined,
+                    })}>
+                      <FileText size={15} />{zh ? '核对原文页' : 'Verify source'} {currentCard.source_ref}
+                    </button>
+                  ) : currentCard.source_ref && <div className="study-row study-caption">
+                    <FileText size={15} /><StreamMarkdown content={currentCard.source_ref} lang={lang} />
+                  </div>}
                   <ReviewNotes lang={lang} tag={reviewTag} note={reviewNoteDraft} setTag={setReviewTag} setNote={setReviewNote} />
                 </div>
-                {(peeked || !closedBook) && (
+                {restricted && (
                   <span className="study-assistance" role="status">
-                    {zh ? '本次按参阅记录，选择「不会」或「做错」。' : 'Assisted recall. Choose None or Wrong.'}
+                    {checked === 0 ? (zh ? '核对未通过，只能记为未答出。' : 'A failed check counts as missed.')
+                      : zh ? '本次按参阅记录，选择「不会」或「做错」。' : 'Assisted recall. Choose None or Wrong.'}
                   </span>
                 )}
                 <div className="study-ratings" role="group" aria-label={zh ? '自评掌握度' : 'Rate your recall'}>
@@ -1004,7 +1100,7 @@ export function PracticeView({
                       data-tone={row.tone}
                       aria-keyshortcuts={String(row.level)}
                       onClick={() => void handleReviewCard(row.level)}
-                      disabled={cardBusy || ((peeked || !closedBook) && row.level > 1)}
+                      disabled={cardBusy || (restricted && row.level > 1)}
                     >
                       <kbd>{row.level}</kbd>
                       <span>{zh ? row.shortZh : row.shortEn}</span>
@@ -1020,12 +1116,13 @@ export function PracticeView({
   }
 
   return (
+    <CitationScope course={subTab === 'drill' || (subTab === 'fsrs' && flipped) ? course : ''} onOpenPage={openCitation}>
     <div className="study-space study-practice" data-split={split}>
       {split && (
-        <div className="study-source">
+        <div className="study-source" ref={sourceHost}>
           <SourcePane
-            course={course} pageId={state?.page_id ?? null} highlightCite={state?.cite || null}
-            onClose={() => setSourceOpen(false)} onRunAsyncJob={onRunAsyncJob} onOpenSettings={onOpenSettings}
+            course={course} quote={state?.stem} pageId={state?.page_id ?? null} highlightCite={state?.cite || null}
+            onClose={closeSource} onRunAsyncJob={onRunAsyncJob} onOpenSettings={onOpenSettings}
             lang={lang} className="h-full"
           />
         </div>
@@ -1043,7 +1140,7 @@ export function PracticeView({
                 role="tab"
                 aria-selected={subTab === id}
                 aria-controls="practice-content"
-                disabled={busyPractice || planBusy || submittingReview || uploadingPhoto}
+                disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
                 tabIndex={subTab === id ? 0 : -1}
                 onClick={() => setSubTab(id)}
                 onKeyDown={event => {
@@ -1106,7 +1203,7 @@ export function PracticeView({
         >
           {subTab === 'drill' ? renderDrill() : renderCards()}
         </div>
-        {subTab !== 'drill' && (
+        {subTab !== 'drill' && !editing && (
           <details
             className="study-details study-radar"
             data-testid="mistake-radar"
@@ -1126,18 +1223,18 @@ export function PracticeView({
       </section>
 
       <VaulDrawerShell
-        open={mobileSourceOpen}
-        onClose={() => setMobileSourceOpen(false)}
+        open={sourceMode === 'drawer'}
+        onClose={closeSource}
         overlayId="practice-mobile-source"
         side="bottom"
-        containerClassName="lg:hidden"
         panelClassName="p-2"
       >
         <SourcePane
           course={course}
           pageId={state?.page_id ?? null}
+          quote={state?.stem}
           highlightCite={state?.cite || null}
-          onClose={() => setMobileSourceOpen(false)}
+          onClose={closeSource}
           onRunAsyncJob={onRunAsyncJob}
           onOpenSettings={onOpenSettings}
           lang={lang}
@@ -1153,5 +1250,6 @@ export function PracticeView({
         lang={lang}
       />
     </div>
+    </CitationScope>
   );
 }

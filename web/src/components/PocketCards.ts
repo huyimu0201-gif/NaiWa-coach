@@ -2,11 +2,12 @@ import { prepareRetest } from '@/lib/antiFakeMastery';
 import type { PocketDraft } from '@/lib/offlinePwa';
 import type { Lang, MobileQuestion, MobileSnapshot, PocketTarget } from '@/lib/types';
 
-export type PocketDeck = 'today' | 't0' | 'red' | 'cloze';
+export type PocketDeck = 'today' | 't0' | 'red' | 'cloze' | 'study';
 export type PocketCard = {
   key: string;
   target: PocketTarget;
   stem: string;
+  faces?: [string, string];
   answer: string;
   options?: string;
   analysis?: string;
@@ -67,6 +68,12 @@ function cloze(entry: MobileSnapshot['clozes'][number]): PocketCard {
 }
 
 export function buildDeck(snapshot: MobileSnapshot, deck: PocketDeck, lang: Lang, now = Date.now()): PocketCard[] {
+  if (deck === 'study') return (snapshot.study_cards ?? []).map(c => ({
+    key: 'study:' + c.card_id + ':' + c.card_version,
+    target: { kind: 'review', card_id: c.card_id, card_version: c.card_version },
+    stem: c.front, answer: c.back, check: c.target, faces: c.faces,
+    tier: lang === 'zh' ? (c.faces ? '图像遮挡' : '选区摘录') : (c.faces ? 'Occlusion' : 'Excerpt'),
+  }));
   if (deck === 'red') return snapshot.red_cards.map(q => original(q, now));
   if (deck === 't0') return snapshot.t0_questions.map(q => original(q, now));
   const questions = new Map(snapshot.t0_questions.map(q => [q.qid, q]));

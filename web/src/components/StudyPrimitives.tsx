@@ -108,7 +108,8 @@ export function LineChecks({ lines, lang, mapChoice }: {
             content={mapChoice && index === lines.length - 1 ? mapChoice(line.text) : line.text}
             lang={lang}
           />
-          {line.reason && <span className="study-reason">{mapChoice ? mapChoice(line.reason) : line.reason}</span>}
+          {line.reason && <StreamMarkdown className="study-reason"
+            content={mapChoice ? mapChoice(line.reason) : line.reason} lang={lang} />}
         </li>
       ))}
     </ol>

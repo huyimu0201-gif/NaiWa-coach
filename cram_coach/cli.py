@@ -33,7 +33,7 @@ def arguments():
     commands = p.add_subparsers(dest="action", required=True)
     base = (
         "mcp serve demo demo_clear courses setup ingest ingest_preview doctor settings check_update status next submit-intuition "
-        "grade confidence variant tag cheatsheet search info issues ask page graph export-anki "
+        "grade confidence variant tag cheatsheet search info issues ask page graph export-anki audio_brief "
         "sync folders tree index coach_mode overview dashboard exam_lock paper_sources paper_split "
         "practice_reveal drill t0_mastery t0_attempt"
     ).split()
@@ -63,8 +63,13 @@ def arguments():
             q.add_argument("--confirm", required=True, help="Exact course name")
         if name == "course_undo":
             q.add_argument("undo_id")
-        if name == "export-anki":
+        if name in {"export-anki", "audio_brief"}:
             q.add_argument("-o", "--output", type=Path)
+        if name == "audio_brief":
+            q.add_argument("--source", choices=("course", "today"))
+            q.add_argument("--lang", choices=("zh", "en"))
+            q.add_argument("--timezone")
+            q.add_argument("--format", choices=("txt", "md"))
         if name == "ingest_preview":
             q.add_argument("path")
             q.add_argument("--safe", action="store_true")
@@ -100,6 +105,8 @@ def arguments():
         if name == "review":
             q.add_argument("card_id", type=int)
             q.add_argument("--recall-score", type=float)
+            q.add_argument("--scope-id")
+            q.add_argument("--card-version")
         if name == "practice_reveal":
             q.add_argument("id", type=int)
         if name in {"lesson_start", "tutor_next"}:
@@ -377,7 +384,26 @@ def main():
         ):
             a["task"] = action
             action = "ask"
-        if action == "export-anki":
+        if action == "audio_brief":
+            output = a.pop("output", None)
+            fmt = a.pop("format", "md" if output and output.suffix.lower() == ".md" else "txt")
+            result = handle(data, action, course, **a)
+            body = result["markdown" if fmt == "md" else "text"]
+            if output:
+                if not result["items"]:
+                    raise LookupError("No readable material")
+                # Explicit export only. Never replace an existing note or library.
+                try:
+                    with output.open("x", encoding="utf-8", newline="\n") as target:
+                        target.write(body)
+                except FileExistsError:
+                    result, code = {"error": "Output already exists"}, 2
+                else:
+                    result = dict(file=output.name, count=result["count"],
+                                  estimated_seconds=result["estimated_seconds"])
+            elif not machine:
+                result = dict(content=body or ("No readable material." if a.get("lang") == "en" else "暂无可朗读的内容。"))
+        elif action == "export-anki":
             name = re.sub(r"[^\w-]", "_", course)
             output = a.get("output", Path(f"naiwa-coach-{name}.apkg"))
             package = anki_package(data, course)

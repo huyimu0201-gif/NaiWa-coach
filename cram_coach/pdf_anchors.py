@@ -1,0 +1,154 @@
+"""Resolve in-course citations and read a single, permitted source page locally."""
+
+from base64 import b64encode
+from contextlib import closing
+from io import BytesIO
+import re
+
+from . import media, search
+from .documents import PDF_LOCK
+
+
+def _resolve(db, course, args):
+    filename = args.get("filename")
+    number = args.get("num")
+    if (
+        not isinstance(filename, str)
+        or not 0 < len(filename) <= 512
+        or re.search(r"[/\\\x00-\x1f]", filename)
+        or type(number) is not int
+        or not 0 < number < 10**9
+    ):
+        raise ValueError("Invalid page citation")
+    # The same basename can occur in multiple imported folders. Return choices
+    # without filesystem paths. Never silently open another course's namesake.
+    for label in (filename, filename + ".pdf"):
+        rows = db.execute(
+            """SELECT id,filename,num,title,anchor FROM active_pages
+            WHERE course=? AND num=? AND (
+                filename=? COLLATE NOCASE OR
+                substr(replace(filename,char(92),'/'), -length(?)-1) = '/'||? COLLATE NOCASE
+            )
+            ORDER BY id LIMIT 32""",
+            (course, number, label, label, label),
+        ).fetchall()
+        if rows:
+            return {"matches": [search.public_page(r) for r in rows]}
+    return {"matches": []}
+
+
+def _glyphs(page, bitmap, pdfium):
+    """Glyph boxes in top-left image coordinates, including crop and rotation.
+
+    Use PDFium's character indices directly: get_text_range() may skip or insert
+    Unicode characters. Cap work on pathological layers and retain the original
+    raster plus the complete ingested transcript for selection in that case.
+    """
+    pos = bitmap.get_posconv(page)
+    width, height = bitmap.width, bitmap.height
+    glyphs, space = [], ""
+    with closing(page.get_textpage()) as text:
+        count = text.count_chars()
+        if count > 12000:
+            return []
+        for index in range(count):
+            value = pdfium.raw.FPDFText_GetUnicode(text, index)
+            if not 0 < value <= 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+                continue
+            char = chr(value)
+            if char.isspace():
+                space = "\n" if char in "\r\n" else space or " "
+                continue
+            if not char.isprintable():
+                continue
+            left, bottom, right, top = text.get_charbox(index)
+            x1, y1 = pos.to_bitmap(left, bottom)
+            x2, y2 = pos.to_bitmap(right, top)
+            x, y = max(0, min(x1, x2)), max(0, min(y1, y2))
+            w, h = min(width, max(x1, x2)) - x, min(height, max(y1, y2)) - y
+            if w <= 0 or h <= 0:
+                continue
+            glyphs.append(
+                (
+                    space + char,
+                    round(x / width, 6),
+                    round(y / height, 6),
+                    round(w / width, 6),
+                    round(h / height, 6),
+                )
+            )
+            space = ""
+    return glyphs
+
+
+def _render(raw, number, glyphs):
+    import pypdfium2 as pdfium
+
+    with PDF_LOCK, pdfium.PdfDocument(raw) as doc:
+        if not 1 <= number <= len(doc):
+            return None
+        with closing(doc[number - 1]) as page:
+            scale = min(2.5, 2200 / max(page.get_size()))
+            with closing(page.render(scale=scale)) as bitmap:
+                try:
+                    glyphs.extend(_glyphs(page, bitmap, pdfium))
+                except (AttributeError, ValueError, OverflowError, pdfium.PdfiumError):
+                    # Broken text geometry must not prevent checking a scan.
+                    pass
+                buf = BytesIO()
+                bitmap.to_pil().save(buf, format="PNG")
+    if buf.tell() > media.MAX_BYTES:
+        # Bound the reply even on noisy scanned pages. Normalized rectangles
+        # remain valid if the preview needs to be scaled down.
+        return "image/png", media._normalize(buf.getvalue(), None)[0]
+    return "image/png", buf.getvalue()
+
+
+def _neighbor(db, page, forward):
+    op, order = (">", "ASC") if forward else ("<", "DESC")
+    row = db.execute(
+        f"""SELECT id,num FROM active_pages WHERE course=? AND file_id=?
+        AND num {op} ? ORDER BY num {order},id LIMIT 1""",
+        (page["course"], page["file_id"], page["num"]),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def dispatch(db, data, course, action, args):
+    """Called under the service's course/exam guard and a single read snapshot."""
+    if action == "resolve_citation":
+        return _resolve(db, course, args)
+
+    from .study_cards import page_context
+
+    pid = args["id"]
+    if type(pid) is not int or not 0 < pid < 2**63:
+        raise ValueError("Invalid page id")
+    page = search.page(db, course, pid)
+    page.update(image=None, glyphs=[], previous=None, following=None, can_edit=False)
+    if not page["current"]:
+        return page
+    page.update(page_context(db, course, pid))
+    page.update(
+        previous=_neighbor(db, page, False),
+        following=_neighbor(db, page, True),
+        can_edit=bool(
+            page.get("page_version")
+            and db.execute(
+                "SELECT 1 FROM courses WHERE name=? AND status='active'", (course,)
+            ).fetchone()
+        ),
+    )
+    glyphs = []
+    image = search.preview(
+        db,
+        data,
+        course,
+        pid,
+        pdf_reader=lambda raw, number: _render(raw, number, glyphs),
+    )
+    if image:
+        mime, raw = image
+        page["image"] = {"mime": mime, "data": b64encode(raw).decode("ascii")}
+        page["glyphs"] = glyphs
+    return page
