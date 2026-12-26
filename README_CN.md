@@ -10,6 +10,8 @@
 
 ## 先用示例课试一次
 
+**Windows 免安装体验**：直接前往本仓库 **Releases** 页面下载 `NaiWa-Coach.exe`，双击即可启动（无需安装 Python）。
+
 准备 Python 3.11 或更高版本和 Git，建议在虚拟环境中运行。安装包已包含网页、PDF、DOCX 和 PPTX 支持。
 
 ```sh

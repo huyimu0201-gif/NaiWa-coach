@@ -8,6 +8,8 @@
 
 ## Try it with a demo
 
+**Windows standalone (no Python required)**: Download `NaiWa-Coach.exe` from the **Releases** page and double-click to launch.
+
 Use Python 3.11 or later in a virtual environment. The package includes the built web app and PDF, DOCX and PPTX support. Installing from GitHub also requires Git.
 
 ```sh
