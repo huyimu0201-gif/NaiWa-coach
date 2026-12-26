@@ -1,5 +1,6 @@
-import { ArrowRight, BookOpen, CircleHelp, FolderPlus, HardDrive, LibraryBig, ShieldCheck } from 'lucide-react';
-import { getHeroAssetForTheme } from '@/lib/assets';
+import { ArrowRight, FolderPlus, HardDrive } from 'lucide-react';
+import { getHeroAssetForTheme, ONBOARDING_ASSETS } from '@/lib/assets';
+import { CourseCover } from './CourseCover';
 import type { Lang, ThemeName } from '@/lib/types';
 import '@/styles/welcome.css';
 
@@ -45,13 +46,16 @@ export function WelcomeView({
       </div>
     </section>
     <section className="nw-welcome-more" aria-label={zh ? '更多入口' : 'Explore'}>
-      <button onClick={onLibrary}><LibraryBig /><span><strong>{zh ? '课程与数据' : 'Library'}</strong>
+      <button onClick={onLibrary}><CourseCover /><span><strong>{zh ? '课程与数据' : 'Library'}</strong>
         <small>{zh ? '查看课程、找回备份' : 'Courses, backups and recovery'}</small></span><ArrowRight /></button>
       <button onClick={onStartDemo} disabled={loadingDemo} data-testid={onContinue ? 'welcome-demo-btn' : undefined}>
-        <BookOpen /><span><strong>Atlas</strong><small>{zh ? (hasAtlasDemo ? '继续数学示例课' : '数学示例课') : 'Math sample course'}</small></span><ArrowRight /></button>
-      <button onClick={onStartSentinel} disabled={loadingDemo} data-testid="welcome-sentinel-btn"><ShieldCheck />
+        <CourseCover course={{ name: 'Atlas', template: 'stem_formula' }} />
+        <span><strong>Atlas</strong><small>{zh ? (hasAtlasDemo ? '继续数学示例课' : '数学示例课') : 'Math sample course'}</small></span><ArrowRight /></button>
+      <button onClick={onStartSentinel} disabled={loadingDemo} data-testid="welcome-sentinel-btn">
+        <CourseCover course={{ name: 'Sentinel', template: 'cybersec_ops' }} />
         <span><strong>Sentinel</strong><small>{zh ? '信息安全示例课' : 'Security sample course'}</small></span><ArrowRight /></button>
-      <button onClick={onReplayOnboarding} data-testid="welcome-onboarding-btn"><CircleHelp />
+      <button onClick={onReplayOnboarding} data-testid="welcome-onboarding-btn">
+        <img className="nw-cover" src={ONBOARDING_ASSETS[0]} alt="" width="112" height="70" loading="lazy" decoding="async" />
         <span><strong>{zh ? '使用指南' : 'Quick tour'}</strong><small>{zh ? '学习流程与数据去向' : 'Study flow and privacy'}</small></span><ArrowRight /></button>
     </section>
     <p className="nw-welcome-note">{zh ? '学习记录保存在本机。使用外部模型前，请在设置中查看会发送的内容。'

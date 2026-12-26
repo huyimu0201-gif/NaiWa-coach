@@ -36,6 +36,35 @@ def test_task_formats():
             parse_json(malformed)
 
 
+def test_json_with_brief_prose_and_fences():
+    body = '{"data":[{"text":"brace } and ```"}]}'
+    for reply in (
+        f"以下是结果：{body}。请核对",
+        f"⚠️ Result\n```JSON\n{body}\n```\nDone.",
+    ):
+        assert parse_json(reply) == {"data": [{"text": "brace } and ```"}]}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        'Result: {"a":1,"a":2} Done',
+        'Result: {"a":{"nested":1,"nested":2}}',
+        'Result: [{"a":1}]',
+        'Result: {"outer":{"a":1}',
+        'Result: {"a":1} then {"a":2}',
+        '```json\n{"a":1}',
+        '{"a":1}\n```',
+        '{"a":NaN}',
+        '{"a":1} false',
+        "x" * 257 + '{"a":1}',
+    ],
+)
+def test_ambiguous_or_invalid_json_wrappers(reply):
+    with pytest.raises(ValueError):
+        parse_json(reply)
+
+
 def test_card_normalization_and_required_fields():
     card = validate_card(dict(CARD, label="spoof"), PAGES)
     assert set(card) == set(CARD)

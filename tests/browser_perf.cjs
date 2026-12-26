@@ -99,8 +99,8 @@ async function benchmark(browser, port) {
     });
   }
 
-  await id('island-hub-toggle').click();
-  await id('island-model-bindings').waitFor();
+  await id('course-switcher').click();
+  await id('island-coach-strict').waitFor();
   await page.waitForTimeout(600);
   const initial = await id('island-coach-strict').getAttribute('aria-pressed') === 'true' ? 'strict' : 'free';
   const other = initial === 'strict' ? 'free' : 'strict';
@@ -137,6 +137,10 @@ async function benchmark(browser, port) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(500);
   await id('util-home').click();
+  await id('welcome-import-btn').waitFor();
+  const covers = page.locator('.nw-welcome-more img.nw-cover');
+  assert.equal(await covers.count(), 4);
+  await covers.evaluateAll(images => Promise.all(images.map(image => image.decode())));
   await page.waitForTimeout(2500);
   await sample('welcome', async () => {});
   assert.deepEqual(errors, []);

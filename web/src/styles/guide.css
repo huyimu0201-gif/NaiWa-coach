@@ -8,6 +8,10 @@
 .nw-guide > header b { flex: 1; font-size: 17px; font-weight: 640; }
 .nw-guide > .nw-segment { margin-inline: var(--surface-pad); flex-wrap: wrap; }
 .nw-guide article { margin: 10px; padding: 14px calc(var(--surface-pad) - 10px); min-height: 0; overflow: auto; }
+.nw-guide-art {
+  float: right; width: 42%; height: auto; margin: 0 0 12px 20px; border-radius: 14px;
+  background: var(--side); outline: 1px solid var(--line); outline-offset: -1px;
+}
 .nw-guide article h2 { font-size: clamp(21px, 2vw, 25px); font-weight: 650; letter-spacing: -.015em; }
 .nw-guide article p { margin-block: 14px; color: var(--ink); line-height: 1.85; font-size: var(--reading-size); }
 .nw-guide footer { border-top: 1px solid var(--line); }
@@ -16,6 +20,7 @@
 .nw-guide-copy code { grid-column: 1/-1; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
 .nw-guide-copy button { font-size: 13px; }
 @media (max-width: 540px) {
+  .nw-guide-art { float: none; display: block; width: min(100%, 36dvh); margin: 0 auto 16px; }
   .nw-guide > .nw-segment { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .nw-guide > header, .nw-guide footer { padding-block: 8px; }
   .nw-guide footer .nw-btn { font-size: 13px; padding-inline: 8px; }

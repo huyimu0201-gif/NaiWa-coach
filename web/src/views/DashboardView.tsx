@@ -3,6 +3,8 @@ import {
   Archive, ArrowRight, CalendarDays, ChevronDown, ChevronRight, Flame, Lock, Play, RefreshCw,
 } from 'lucide-react';
 import { apiPost, studyApi } from '@/lib/api';
+import { Slot, useWorkspace } from '@/lib/workspaceStore';
+import { CourseCover } from '@/components/CourseCover';
 import { ForecastPanel } from '@/components/today/ForecastPanel';
 import { FocusPlan } from '@/components/today/FocusPlan';
 import { StudyProgress } from '@/components/today/StudyProgress';
@@ -110,6 +112,7 @@ export function DashboardView(props: DashboardProps) {
     onPlan, openingPlan, onResumeExam, onResumeStudy, onManage, lang } = props;
   const zh = lang === 'zh';
   const info = courses.find(c => c.name === course);
+  const { study } = useWorkspace();
   const archived = info?.status === 'archived';
   const ready = !!dashboard && dashboard.course === course && !dashboard.locked && !archived;
   const [stats, setStats] = useState<ExamReadiness>();
@@ -135,7 +138,10 @@ export function DashboardView(props: DashboardProps) {
     : days < 0 ? (zh ? '考后复习' : 'After exam') : zh ? '距考试 ' + days + ' 天' : days + (days === 1 ? ' day left' : ' days left');
   return <div className="nw-page nw-today" data-testid="dashboard-view">
     <header className="nw-heading nw-today-heading">
-      <div><h1>{zh ? '今日学习' : 'Today'}</h1><time>{date}</time></div>
+      <div>
+        <Slot store={study.cram24h}>{sprint => <CourseCover course={info} sprint={sprint && !archived} />}</Slot>
+        <div><h1>{zh ? '今日学习' : 'Today'}</h1><time>{date}</time></div>
+      </div>
       {ready && <div className="nw-actions">
         {!!stats?.review_streak && <span className="nw-streak">
           <Flame />{zh ? '连续复习' : 'Streak'} <NumberFlow value={stats.review_streak} /> {zh ? '天' : stats.review_streak === 1 ? 'day' : 'days'}

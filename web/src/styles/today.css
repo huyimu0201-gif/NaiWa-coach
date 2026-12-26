@@ -2,7 +2,8 @@
 .nw-today :where(h1,h2,h3,b,strong) { overflow-wrap: anywhere; }
 .nw-today svg:not(.nw-landscape, .nw-dial svg) { width: 17px; height: 17px; flex-shrink: 0; stroke-width: 1.8; }
 .nw-today-heading { margin-block: 0 var(--space-section); }
-.nw-today-heading > div:first-child { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.nw-today-heading > div:first-child { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.nw-today-heading .nw-cover { width: clamp(80px, 7vw, 96px); }
 .nw-today time, .nw-streak { color: var(--mute); font-size: 14px; }
 .nw-today .nw-streak { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
 .nw-streak svg { color: var(--warn); margin-right: 2px; }

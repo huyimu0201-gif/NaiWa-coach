@@ -33,10 +33,10 @@ export function getCourseCover(
   if (/(med|bio|chem|anat|pharma|医|生|药|解剖|病理|基因|化学)/.test(name)) {
     return COVER_ASSETS.medBio;
   }
-  if (/(harbor|law|econ|fin|acct|bus|policy|法|律|经济|金融|会计|商|政)/.test(name)) {
+  if (/(harbor|law|econ|fin|acct|bus|policy|(?<!算)法|律|经济|金融|会计|商|政)/.test(name)) {
     return COVER_ASSETS.lawEcon;
   }
-  if (/(cs|code|algo|os|net|computer|db|compiler|算法|计组|操作系统|网络|程序|数据|编译)/.test(name)) {
+  if (/(?:\bcs|code|algo|os|net|computer|db|compiler|算法|计组|操作系统|网络|程序|数据|编译)/.test(name)) {
     return COVER_ASSETS.cs;
   }
   if (/(atlas|orbit|math|phys|calc|alg|mech|elec|stat|prob|数学|高数|线代|概率|微积分|物理|力学|电磁)/.test(name)) {

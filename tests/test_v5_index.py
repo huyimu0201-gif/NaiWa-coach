@@ -2,10 +2,16 @@
 
 from contextlib import closing
 import json
+from threading import Event, Thread
 
 import pytest
 from cram_coach import ai_index, indexing, providers, service
 from cram_coach.db import connect
+
+
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr(ai_index, "RETRY_DELAYS", (0, 0))
 
 
 def source(tmp_path, n):
@@ -55,13 +61,14 @@ def test_ai_reuses_map_and_reduce_after_failure_and_restart(tmp_path, monkeypatc
         assert task == "index"
         assert str(tmp_path) not in str(material)
         calls.append((material["stage"], material["pages"][0]["id"]))
-        if len(calls) == 6:
+        if 6 <= len(calls) <= 8:
             raise TimeoutError("SECRET")
         return result(material)
 
     monkeypatch.setattr(providers, "run", run)
     first = service.handle(data, "index", "C", index_mode="ai")
     assert first["index"]["mode"] == "auto" and first["warning"]
+    assert "超时" in first["warning"]
     assert "SECRET" not in str(first)
     with closing(connect(data)) as db:
         assert db.execute("SELECT count(*) FROM ai_batches").fetchone()[0] == 5
@@ -78,12 +85,169 @@ def test_ai_reuses_map_and_reduce_after_failure_and_restart(tmp_path, monkeypatc
         ("reduce", 1),
         ("reduce", 5),
         ("reduce", 5),
+        ("reduce", 5),
+        ("reduce", 5),
     ]
     nodes = service.handle(data, "outline", "C")["concepts"]
     assert {n["title"] for n in nodes} == {"Do not replace", "Dynamics"}
     assert second["trace"] and str(tmp_path) not in str(second)
     third = service.handle(data, "index", "C", index_mode="ai")
-    assert third["index"]["new_batches"] == 0 and len(calls) == 7
+    assert third["index"]["new_batches"] == 0 and len(calls) == 9
+
+
+@pytest.mark.parametrize(
+    "failure", ["HTTP 429", "CLI timeout", "Network error", "bad JSON"]
+)
+def test_transient_first_attempt_recovers(tmp_path, monkeypatch, failure):
+    data = tmp_path / "study"
+    service.handle(data, "ingest", "C", path=source(tmp_path, 2))
+    calls = []
+
+    def run(d, t, payload, cancel, **kw):
+        calls.append(payload["stage"])
+        if len(calls) == 1:
+            if failure == "bad JSON":
+                return dict(provider="cli", text="{")
+            return dict(provider="offline", warning=failure)
+        return result(payload)
+
+    monkeypatch.setattr(providers, "run", run)
+    report = service.run_index(data, "C", "index", index_mode="ai")
+    assert report["index"]["mode"] == "ai" and not report["warning"]
+    assert calls == ["map", "map", "reduce"]
+
+
+def test_cancel_during_retry_does_not_fall_back(tmp_path, monkeypatch):
+    data = tmp_path / "study"
+    service.handle(data, "ingest", "C", path=source(tmp_path, 2))
+    monkeypatch.setattr(ai_index, "RETRY_DELAYS", (30, 60))
+    entered = Event()
+    calls = []
+
+    class Cancel(Event):
+        def wait(self, timeout=None):
+            entered.set()
+            return super().wait(timeout)
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        raise ConnectionResetError()
+
+    cancel = Cancel()
+    monkeypatch.setattr(providers, "run", run)
+
+    def work():
+        try:
+            service.run_index(data, "C", "index", index_mode="ai", cancel=cancel)
+        except ValueError as exc:
+            calls.append(str(exc))
+
+    worker = Thread(target=work, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(5)
+    finally:
+        cancel.set()
+        worker.join(2)
+    assert not worker.is_alive() and calls == [1, "Cancelled"]
+
+
+def test_split_both_stages_and_reuse_partial_tree(tmp_path, monkeypatch):
+    data = tmp_path / "study"
+    service.handle(data, "ingest", "C", path=source(tmp_path, 16))
+    calls = []
+
+    def run(d, t, payload, cancel, **kw):
+        ids = [p["id"] for p in payload["pages"]]
+        stage = payload["stage"]
+        calls.append((stage, len(ids), ids[0]))
+        if len(ids) > 4:
+            if stage == "map":
+                return dict(provider="cli", text='{"concepts":[')
+            return result(dict(payload, pages=payload["pages"][:-1]))
+        if stage == "map" and ids[0] == 5 and calls.count(("map", 4, 5)) == 1:
+            return dict(provider="offline", warning="HTTP 401")
+        reply = result(payload)
+        if stage == "map":
+            # Distinct topics keep the four reduce inputs from sharing a digest.
+            reply["text"] = reply["text"].replace("Forces", f"Forces {ids[0]}")
+        return reply
+
+    monkeypatch.setattr(providers, "run", run)
+
+    def build():
+        return service.run_index(data, "C", "index", index_mode="ai")["index"]
+
+    first = build()
+    assert "认证" in first["warning"] and first["new_batches"] == 1
+    resumed = build()
+    assert resumed["mode"] == "ai" and resumed["reused_batches"] == 1
+    assert resumed["new_batches"] == 7
+    assert calls.count(("map", 16, 1)) == calls.count(("map", 8, 1)) == 3
+    assert calls.count(("map", 4, 1)) == 1
+    assert calls.count(("reduce", 16, 1)) == 3
+    before = calls.copy()
+    assert build()["reused_batches"] == 8 and calls == before
+    with closing(connect(data)) as db:
+        assert db.execute("SELECT count(*) FROM ai_batches").fetchone()[0] == 8
+        assert (
+            db.execute("""SELECT count(DISTINCT cp.page_id) FROM concept_pages cp
+            JOIN concepts c ON c.id=cp.concept_id WHERE c.active AND c.title='Dynamics'""").fetchone()[
+                0
+            ]
+            == 16
+        )
+
+
+@pytest.mark.parametrize(
+    ("response", "reason", "attempts"),
+    [
+        (dict(provider="offline", warning="CLI authentication required"), "认证", 1),
+        (dict(provider="offline", warning="HTTP 429"), "限流", 3),
+        (dict(provider="offline", warning="Network error"), "网络", 3),
+        (
+            dict(
+                provider="offline",
+                warning="⚠️ Suspicious instructions detected. Automatic transmission blocked.",
+            ),
+            "阻止",
+            1,
+        ),
+        (dict(provider="cli", text="SECRET /path"), "JSON", 3),
+        (
+            dict(
+                provider="cli",
+                text='{"concepts":[{"title":"a","chapter":"b","stars":1,"pages":[1],"prereqs":[]}]}',
+            ),
+            "覆盖不全",
+            3,
+        ),
+        (
+            dict(
+                provider="cli",
+                text='{"concepts":[{"title":"a","chapter":"b","stars":1,"pages":[1,2],"prereqs":["a"]}]}',
+            ),
+            "循环",
+            3,
+        ),
+    ],
+)
+def test_fallback_reasons_are_fixed_and_safe(
+    tmp_path, monkeypatch, response, reason, attempts
+):
+    data = tmp_path / "study"
+    service.handle(data, "ingest", "C", path=source(tmp_path, 2))
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        return response
+
+    monkeypatch.setattr(providers, "run", run)
+    report = service.run_index(data, "C", "index", index_mode="ai")
+    assert len(calls) == attempts and report["index"]["mode"] == "auto"
+    assert reason in report["warning"]
+    assert "SECRET" not in str(report) and "/path" not in str(report)
 
 
 def test_pause_after_map_commits_without_retaining_writer_lock(tmp_path, monkeypatch):

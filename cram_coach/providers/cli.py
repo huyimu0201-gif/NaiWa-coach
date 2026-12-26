@@ -493,7 +493,10 @@ def _account_command(backend, args, cancel):
                 cancel,
                 account=True,
             )
-    return ANSI.sub("", output).strip()
+    output = ANSI.sub("", output)
+    if name == "doubao":
+        output = _DoubaoOutput().clean(output)
+    return output.strip()
 
 
 def _account_models(name, text, info):
@@ -837,10 +840,75 @@ def invoke(
             out = err
         if proc.returncode:
             # Classify stderr without forwarding any of it (may contain keys, prompts, paths).
-            if re.search(rb"login|unauth|authenticat|401|sign in", err, re.I):
+            diagnostic = err.decode("utf8", "replace")
+            if _SIGN_IN.search(diagnostic) or re.search(
+                r"authenticat|\b403\b|认证失败|登录过期", diagnostic, re.I
+            ):
                 raise Failed("CLI authentication required")
+            if re.search(
+                r"\b429\b|rate[ _-]?limit|too many requests|限流|请求过于频繁",
+                diagnostic,
+                re.I,
+            ):
+                raise Failed("CLI rate limited")
+            if re.search(r"timed?\s*out|超时", diagnostic, re.I):
+                raise Failed("CLI timeout")
+            if re.search(
+                r"network error|econnreset|connection (?:reset|refused)|网络异常|网络错误",
+                diagnostic,
+                re.I,
+            ):
+                raise Failed("CLI network error")
             raise Failed(f"CLI failed (exit {proc.returncode})")
         return (out + (err if probe else b"")).decode("utf-8", "replace")
+
+
+_DOUBAO_LOG = re.compile(
+    r"init modules take times\s*:\s*\d+(?:\.\d+)?\s*(?:milliseconds?|ms)"
+    r"|\[\d+:\d+:\d+/\d+(?:\.\d+)?:(?:ERROR|WARNING|INFO|FATAL):[^\]]+\].*"
+    r"|\(null\)",
+    re.I,
+)
+
+
+def _doubao_session(line):
+    if not line.startswith("{") or '"session_id"' not in line:
+        return False
+    try:
+        pairs = json.loads(line, object_pairs_hook=list)
+    except (ValueError, RecursionError):
+        return False
+    # A duplicate field or any additional payload disqualifies a protocol header.
+    if len(pairs) != 2:
+        return False
+    event = dict(pairs)
+    return (
+        event.keys() == {"type", "session_id"}
+        and event["type"] == "session"
+        and type(event["session_id"]) in (str, int)
+    )
+
+
+class _DoubaoOutput:
+    """Strip only the text-mode preamble. All lines after it belong to the reply."""
+
+    def __init__(self):
+        self.started = False
+
+    def clean(self, text):
+        # invoke() emits complete stdout lines, including the last unterminated one.
+        start = 0
+        while start < len(text) and not self.started:
+            end = text.find("\n", start)
+            end = len(text) if end == -1 else end + 1
+            line = text[start:end].lstrip("\ufeff").strip()
+            if not line or _DOUBAO_LOG.fullmatch(line):
+                start = end
+                continue
+            self.started = True
+            if _doubao_session(line):
+                start = end
+        return text[start:]
 
 
 def _agy_response(text):
@@ -1037,10 +1105,14 @@ class CliSubprocessProvider:
                             if sys.platform == "darwin":
                                 env["HOME"] = str(home)
                 command = [*command, *args]
+                doubao = self.name == "doubao" and probe_args is None
+                stream = _DoubaoOutput() if doubao and on_delta else None
 
                 def publish(line):
                     if cfg.get("strip_ansi", True):
                         line = ANSI.sub("", line)
+                    if stream:
+                        line = stream.clean(line)
                     if line:
                         on_delta(line)
 
@@ -1070,7 +1142,13 @@ class CliSubprocessProvider:
                     text = _agy_response(text)
                     if on_delta and not cancel.is_set():
                         publish(text)
-                return ANSI.sub("", text) if cfg.get("strip_ansi", True) else text
+                if cfg.get("strip_ansi", True):
+                    text = ANSI.sub("", text)
+                if doubao:
+                    text = _DoubaoOutput().clean(text)
+                    if not text.strip():
+                        raise Failed("Invalid CLI response")
+                return text
         finally:
             if probe_args is None:
                 SERIAL.release()

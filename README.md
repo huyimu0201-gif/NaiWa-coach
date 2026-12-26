@@ -4,7 +4,7 @@
 
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
-![NaiWa Coach in Alabaster with the 15-minute set, timed reviews and an exam forecast](docs/assets/shot-today-en.webp)
+![NaiWa the frog at the research desk](docs/assets/github-hero.webp)
 
 ## Try it with a demo
 
@@ -24,6 +24,8 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 - **`naiwa-coach` is the primary command.** `cram-coach` remains a compatible alias. Both use `cram_coach.cli:main`. Reinstall the package to refresh the launchers. The module entry point remains `python -m cram_coach`.
 
 ## A study session
+
+![NaiWa Coach in Alabaster with the 15-minute set, timed reviews and an exam forecast](docs/assets/shot-today-en.webp)
 
 | What you need | Where to start |
 | --- | --- |

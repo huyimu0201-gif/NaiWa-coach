@@ -27,60 +27,183 @@ pages 标明本批每页的主题。全部 id 必须覆盖，禁止增添其他 
 )
 
 
+RETRY_DELAYS = (1, 3)
+MIN_BATCH = 4
+
+
 class Unavailable(Exception):
-    """A model call or its validated result was unavailable."""
+    """Only fixed, safe messages may reach the UI."""
+
+    def __init__(self, reason, *, retry=False, split=False):
+        super().__init__(reason)
+        self.retry = retry or split
+        self.split = split
 
 
-def _batch(db, data, course, stage, pages, catalog, cancel, counts):
-    payload = dict(stage=stage, pages=pages)
-    if stage == "reduce":
-        payload["catalog"] = catalog
-    instruction = MAP if stage == "map" else REDUCE
-    # A single-course snapshot restored beside another library may translate
-    # every page id. Cache by ordered content and translate cited ids on reuse.
-    fingerprint = dict(payload, pages=[dict(p, id=i) for i, p in enumerate(pages)])
-    try:
-        fingerprint["model_profile"] = providers.generation_profile(data, "index")
-    except (ValueError, TypeError, OSError) as exc:
-        raise Unavailable("索引模型配置不可用") from exc
-    digest = sha256(
-        (
-            instruction + json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
-        ).encode()
-    ).hexdigest()
-    key = course, stage, digest
-    saved = db.execute(
-        "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?", key
-    ).fetchone()
-    if saved:
-        nodes = json.loads(saved[0])
-        prior = sorted({pid for n in nodes for pid in n["pages"]})
-        aliases = dict(zip(prior, (p["id"] for p in pages), strict=True))
-        for n in nodes:
-            n["pages"] = [aliases[pid] for pid in n["pages"]]
-        counts["reused_batches"] += 1
-        return nodes
-    error = "索引模型调用失败"
+def _provider_error(warning):
+    # Never include provider output, paths, endpoint URLs or exception details.
+    if not warning:
+        return Unavailable("索引模型处于 offline 模式")
+    if warning in (
+        "API key missing",
+        "CLI authentication required",
+        "HTTP 401",
+        "HTTP 403",
+    ):
+        return Unavailable("索引模型认证失败或无访问权限，请检查登录状态或密钥")
+    if "blocked" in warning:
+        return Unavailable("资料含疑似指令，已阻止自动发送")
+    if warning in (
+        "CLI executable unavailable",
+        "Invalid CLI path",
+        "Invalid CLI filename",
+    ):
+        return Unavailable("找不到索引模型命令行程序，请检查安装和路径设置")
+    if warning == "Invalid CLI model":
+        return Unavailable("索引模型名称无效，请检查模型设置")
+    if warning in ("CLI timeout", "Request timeout", "HTTP 408", "HTTP 504"):
+        return Unavailable("索引模型请求超时", retry=True)
+    if warning in ("HTTP 429", "CLI rate limited"):
+        return Unavailable("索引模型请求被限流，请稍后再试", retry=True)
+    if warning in ("Network error", "CLI network error"):
+        return Unavailable("索引模型网络连接失败", retry=True)
+    if warning in (
+        "Response too large",
+        "CLI response too large",
+        "Response truncated",
+    ):
+        return Unavailable("索引模型输出过长或被截断", split=True)
+    if warning in ("HTTP 413", "Context length exceeded"):
+        return Unavailable("索引模型输入过长", split=True)
+    if warning in ("Empty response", "Invalid response", "Invalid CLI response"):
+        return Unavailable("索引模型返回空内容或格式无效", split=True)
+    if warning.startswith("HTTP 5"):
+        return Unavailable("索引模型服务暂时不可用", retry=True)
+    if warning.startswith("HTTP 4"):
+        return Unavailable("索引模型拒绝请求，请检查模型和参数")
+    if warning.startswith("CLI failed"):
+        return Unavailable("索引模型命令行程序异常退出", retry=True)
+    return Unavailable("索引模型不可用，请检查服务和配置")
+
+
+def _generate(data, payload, cancel, instruction):
     try:
         response = providers.run(
             data, "index", payload, cancel, instruction=instruction
         )
-        if response["provider"] == "offline":
-            if not response.get("warning"):
-                error = "索引模型处于 offline 模式"
-            raise Unavailable
-        error = "索引模型返回的章节或页码无效"
-        nodes = validate_batch(
-            cards.parse_json(response["text"]).get("concepts"), pages
-        )
-        encoded = json.dumps(nodes, ensure_ascii=False)
-        encoded.encode()
+    except TimeoutError as exc:
+        raise _provider_error("Request timeout") from exc
+    except ConnectionError as exc:
+        raise _provider_error("Network error") from exc
+    except providers.Failed as exc:
+        raise _provider_error(str(exc)) from exc
     except Exception as exc:
-        raise Unavailable(error) from exc
-    db.execute("INSERT OR IGNORE INTO ai_batches VALUES(?,?,?,?)", (*key, encoded))
-    db.commit()
-    counts["new_batches"] += 1
-    return nodes
+        raise Unavailable("索引模型不可用，请检查服务和配置") from exc
+    if response["provider"] == "offline":
+        raise _provider_error(response.get("warning"))
+    try:
+        obj = cards.parse_json(response.get("text"))
+    except ValueError as exc:
+        raise Unavailable("索引模型返回的 JSON 格式无效或被截断", split=True) from exc
+    return _validated(obj.get("concepts"), payload["pages"])
+
+
+def _validated(nodes, pages):
+    try:
+        return validate_batch(nodes, pages)
+    except ValueError as exc:
+        reason = {
+            "Incomplete page coverage": "索引模型返回的页码覆盖不全",
+            "Unknown prerequisite": "索引模型引用了不存在的先修考点",
+            "Circular prerequisites": "索引模型返回的先修关系存在循环",
+        }.get(str(exc), "索引模型返回的章节结构或页码无效")
+        raise Unavailable(reason, split=True) from exc
+
+
+def _batch(db, data, course, stage, pages, catalog, cancel, counts):
+    instruction = MAP if stage == "map" else REDUCE
+    payload = dict(stage=stage)
+    if stage == "reduce":
+        payload["catalog"] = catalog
+    try:
+        profile = providers.generation_profile(data, "index")
+    except (ValueError, TypeError, OSError) as exc:
+        raise Unavailable("索引模型配置不可用") from exc
+
+    def key_for(part):
+        # Snapshot restore can translate every page id. Keep the original cache
+        # identity for unsplit batches and use the same rule for smaller ones.
+        fingerprint = dict(
+            payload,
+            pages=[dict(p, id=i) for i, p in enumerate(part)],
+            model_profile=profile,
+        )
+        raw = instruction + json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
+        return course, stage, sha256(raw.encode()).hexdigest()
+
+    def saved(key):
+        return db.execute(
+            "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?", key
+        ).fetchone()
+
+    def started_split(part):
+        # A leftmost child is always committed first. On restart, skip every
+        # failed ancestor even when the right half was interrupted.
+        while len(part) >= MIN_BATCH * 2:
+            part = part[: len(part) // 2]
+            if saved(key_for(part)):
+                return True
+        return False
+
+    def process(part):
+        if cancel.is_set():
+            raise ValueError("Cancelled")
+        key = key_for(part)
+        if row := saved(key):
+            nodes = json.loads(row[0])
+            prior = sorted({pid for n in nodes for pid in n["pages"]})
+            aliases = dict(zip(prior, (p["id"] for p in part), strict=True))
+            for n in nodes:
+                n["pages"] = [aliases[pid] for pid in n["pages"]]
+            counts["reused_batches"] += 1
+            return _validated(nodes, part)
+
+        if not started_split(part):
+            for attempt in range(len(RETRY_DELAYS) + 1):
+                if cancel.is_set():
+                    raise ValueError("Cancelled")
+                try:
+                    nodes = _generate(
+                        data, dict(payload, pages=part), cancel, instruction
+                    )
+                except Unavailable as exc:
+                    if cancel.is_set():
+                        raise ValueError("Cancelled") from None
+                    if exc.retry and attempt < len(RETRY_DELAYS):
+                        if cancel.wait(RETRY_DELAYS[attempt]):
+                            raise ValueError("Cancelled") from None
+                        continue
+                    if exc.split and len(part) >= MIN_BATCH * 2:
+                        break
+                    raise
+                if cancel.is_set():
+                    raise ValueError("Cancelled")
+                encoded = json.dumps(nodes, ensure_ascii=False)
+                db.execute(
+                    "INSERT OR IGNORE INTO ai_batches VALUES(?,?,?,?)", (*key, encoded)
+                )
+                db.commit()
+                counts["new_batches"] += 1
+                return nodes
+
+        mid = len(part) // 2
+        merged = {}
+        for half in (part[:mid], part[mid:]):
+            indexing._combine(merged, process(half), {p["id"] for p in half})
+        # Identical titles across halves may introduce a cycle after merging.
+        return _validated(list(merged.values()), part)
+
+    return process(pages)
 
 
 def validate_batch(nodes, pages):
@@ -93,6 +216,10 @@ def validate_batch(nodes, pages):
         raise ValueError("Excessive graph")
     if {p for n in nodes for p in n["pages"]} != allowed:
         raise ValueError("Incomplete page coverage")
+    # JSON escape sequences can produce lone surrogates that SQLite cannot store.
+    for node in nodes:
+        for key in ("title", "chapter", "section"):
+            node.get(key, "").encode("utf8")
     names = {n["title"] for n in nodes}
     if any(set(n["prereqs"]) - names for n in nodes):
         raise ValueError("Unknown prerequisite")

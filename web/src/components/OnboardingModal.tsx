@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Copy, FolderPlus, Settings2, X } from 'lucide-react';
 import type { Lang } from '@/lib/types';
+import { ONBOARDING_ASSETS } from '@/lib/assets';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { toast } from '@/components/ui/sonner';
@@ -80,6 +81,8 @@ export function OnboardingModal(p: OnboardingModalProps) {
           data-testid={'onboarding-tab-' + (i + 1)} onClick={() => move(i)}>{zh ? cn : en}</button>)}
       </div>
       <article ref={body} data-testid={'onboarding-step-' + (step + 1)} tabIndex={0}>
+        {ONBOARDING_ASSETS[step] && <img className="nw-guide-art" src={ONBOARDING_ASSETS[step]}
+          width="1280" height="800" alt="" decoding="async" />}
         <h2 aria-live="polite">{title}</h2>
         {paragraphs.map(line => <p key={line}>{line}</p>)}
         {step === 0 && <div className="nw-actions">

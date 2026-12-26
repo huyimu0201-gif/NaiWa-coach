@@ -633,7 +633,14 @@ def _chunks(response):
         body = response.read(MAX_RESPONSE + 1)
         if len(body) > MAX_RESPONSE:
             raise Failed("Response too large")
-        yield json.loads(body)["choices"][0]["message"]["content"]
+        try:
+            choice = json.loads(body)["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+            raise Failed("Invalid response") from None
+        if choice.get("finish_reason") == "length":
+            raise Failed("Response truncated")
+        yield content
         return
     remaining = MAX_RESPONSE
     event = []
@@ -759,6 +766,7 @@ class OpenAIProvider:
             # HTTP/1.0 detaches the socket when getresponse() returns.
             active = getattr(conn, "sock", None) or active
             response = conn.getresponse()
+            error = None
             if self.effort and response.status in (400, 422):
                 # Retry only a rejected effort parameter, never a partial completion.
                 error = response.read(8192).lower()
@@ -778,7 +786,13 @@ class OpenAIProvider:
                     )
                     active = getattr(conn, "sock", None)
                     response = conn.getresponse()
+                    error = None
             if response.status != 200:
+                if response.status in (400, 422):
+                    if error is None:
+                        error = response.read(8192).lower()
+                    if b"context_length_exceeded" in error:
+                        raise Failed("Context length exceeded")
                 raise Failed(f"HTTP {response.status}")
             pieces = []
             for chunk in _redacted(_chunks(response), self.key):
@@ -1014,6 +1028,9 @@ def _request(
             }
         ):
             target = _cache_target(conf, values, route)
+            if route == "doubao":
+                # Older text replies may contain runtime logs and session headers.
+                target = ("clean-stdout-v1", target)
             identity = response_cache.key(
                 task, route, model, material, policy, target, effort, image
             )
@@ -1037,5 +1054,7 @@ def _request(
         return bridge.fallback(str(exc))
     except TimeoutError:
         return bridge.fallback("Request timeout")
+    except (ConnectionError, socket.gaierror, http.client.HTTPException):
+        return bridge.fallback("Network error")
     except Exception:
         return bridge.fallback("Provider unavailable. Check configuration.")

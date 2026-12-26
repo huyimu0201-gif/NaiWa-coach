@@ -215,6 +215,23 @@ def test_transport_levels(remote, effort, expected):
         assert "reasoning_effort" not in payload
 
 
+@pytest.mark.parametrize("effort", ["", "high"])
+def test_transport_detects_length_limits_without_echoing_content(remote, effort):
+    server, calls = remote
+    backend = p.OpenAIProvider(URL, TOKEN, "gpt-5", 3, effort=effort)
+    server.status = 400
+    server.body = {"error": {"code": "context_length_exceeded", "message": TOKEN}}
+    with pytest.raises(p.Failed, match="^Context length exceeded$"):
+        backend.complete("hi", Event())
+    server.status = 200
+    server.body = {
+        "choices": [{"message": {"content": TOKEN}, "finish_reason": "length"}]
+    }
+    with pytest.raises(p.Failed, match="^Response truncated$"):
+        backend.complete("hi", Event())
+    assert len(calls) == 2
+
+
 def test_rejected_effort_retries_once(remote, monkeypatch):
     server, calls = remote
 

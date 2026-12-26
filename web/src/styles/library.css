@@ -28,6 +28,8 @@
 .nw-notice.undo code { user-select: all; font-size: 12px; }
 @media (max-width: 640px) {
   .nw-library-line { gap: 12px; }
+  .nw-library-line .nw-cover { width: 80px; }
+  .nw-library-line .nw-cover + .nw-library-name { flex-basis: 130px; }
   .nw-library .nw-tabs button span, .nw-library-line > svg, .nw-library .nw-tabs svg { display: none; }
   .nw-library :is(.nw-notice, .nw-backup-summary) { flex-wrap: wrap; }
   .nw-library-line .nw-actions { gap: 2px; }

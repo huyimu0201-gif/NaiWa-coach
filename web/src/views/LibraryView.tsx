@@ -1,13 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowUpRight, BookMarked, Check, Clock3, DatabaseBackup, Download,
+  Archive, ArchiveRestore, ArrowUpRight, Check, Clock3, DatabaseBackup, Download,
   FileArchive, FolderPlus, History, LibraryBig, Loader2, Pencil, Plus, RefreshCw, RotateCcw,
   Play, ShieldAlert, ShieldCheck, Trash2, Undo2,
 } from 'lucide-react';
 import { ApiError, downloadCoursePackage, studyApi } from '@/lib/api';
 import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } from '@/lib/types';
 import { validateNewName, type LibraryChange } from '@/lib/libraryState';
-import { useWorkspace } from '@/lib/workspaceStore';
+import { useStore, useWorkspace } from '@/lib/workspaceStore';
+import { CourseCover } from '@/components/CourseCover';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/library.css';
 
@@ -85,7 +86,8 @@ function CourseEdit({ edit, names, lang, onCancel, onSave }: {
 
 export function LibraryView({ course, courses, lang, health, onHealth, undoId, onChange, onStudy, onOpenPage, initialTab, onTabChange }: Props) {
   const zh = lang === 'zh';
-  const { panel } = useWorkspace();
+  const { panel, study } = useWorkspace();
+  const sprint = useStore(study.cram24h);
   const [tab, setTab] = useState<Tab>(initialTab ?? 'courses');
   const scope = courses.find(c => c.name === course)?.scope_id;
   const [briefScope, setBriefScope] = useState<string>();
@@ -262,10 +264,9 @@ export function LibraryView({ course, courses, lang, health, onHealth, undoId, o
             {!courses.length && <p className="nw-blank">{zh ? '还没有课程。可以导入资料，或从时间机器、回收站找回。' : 'Import a course or recover one from backups or trash.'}</p>}
             {courses.map(c => {
               const archived = c.status === 'archived';
-              const StatusIcon = archived ? Archive : BookMarked;
               return <article className="nw-library-item" key={c.name} data-testid="library-course">
                 <div className="nw-library-line">
-                  <StatusIcon aria-hidden="true" />
+                  <CourseCover course={c} sprint={sprint && course === c.name && !archived} />
                   <div className="nw-library-name">
                     <strong>{c.name}</strong>
                     {course === c.name && <span className="nw-chip">{zh ? '当前' : 'Current'}</span>}

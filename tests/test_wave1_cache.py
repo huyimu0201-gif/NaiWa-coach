@@ -162,6 +162,8 @@ def test_generation_cache_and_durable_index_agree_on_model_and_validity(
 ):
     from cram_coach import ai_index
 
+    monkeypatch.setattr(ai_index, "RETRY_DELAYS", (0, 0))
+
     course = "Optics"
     source = tmp_path / "notes"
     source.mkdir()
@@ -183,8 +185,9 @@ def test_generation_cache_and_durable_index_agree_on_model_and_validity(
     def build():
         return service.handle(data, "index", course, index_mode="ai")["index"]
 
-    assert build()["mode"] == "auto"
-    assert build()["new_batches"] == 2
+    # An invalid first reply must not poison the automatic retry or the cache.
+    recovered = build()
+    assert recovered["mode"] == "ai" and recovered["new_batches"] == 2
     assert build()["reused_batches"] == 2
     assert len(completions) == 3
     monkeypatch.setenv("NAIWA_COACH_INDEX_MODEL", "second-model")

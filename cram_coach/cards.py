@@ -67,15 +67,42 @@ def _unique_object(pairs):
     return result
 
 
+def _invalid_number(_):
+    raise ValueError("Invalid JSON number")
+
+
+_DECODER = json.JSONDecoder(
+    object_pairs_hook=_unique_object, parse_constant=_invalid_number
+)
+
+
+def _comment(text):
+    """Only short prose, never a second JSON value or a fragment of a wrapper."""
+    if not text:
+        return True
+    return (
+        len(text) <= 256
+        and not re.search(r'[][{}"`\x00]', text)
+        and any(ch.isalpha() for ch in text)
+        and text not in {"true", "false", "null", "NaN", "Infinity"}
+    )
+
+
 def parse_json(text):
-    """Accept the provider warning prefix and a single optional Markdown fence."""
+    """Decode one complete object, optionally fenced and surrounded by brief prose."""
     if not isinstance(text, str):
         raise ValueError("Expected a JSON reply")
     raw = re.sub(r"^⚠\ufe0f?\s*", "", text.strip())
-    if raw.startswith("```") and raw.endswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw[:-3], flags=re.I)
     try:
-        value = json.loads(raw, object_pairs_hook=_unique_object)
+        # Never search past a broken outer object for a valid nested one.
+        start = raw.index("{")
+        value, end = _DECODER.raw_decode(raw, start)
+        before, after = raw[:start].strip(), raw[end:].strip()
+        fence = re.search(r"```(?:json)?$", before, re.I)
+        if fence and after.startswith("```"):
+            before, after = before[: fence.start()].strip(), after[3:].strip()
+        if not _comment(before) or not _comment(after):
+            raise ValueError("Unexpected JSON wrapper")
     except (ValueError, RecursionError) as exc:
         raise ValueError("请重试，回复应为完整 JSON / Invalid JSON reply") from exc
     if not isinstance(value, dict):

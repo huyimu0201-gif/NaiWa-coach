@@ -6,7 +6,7 @@
 
 不需要注册账号。导入、全文检索、基础判分、排程和备份都能在本机完成。
 
-![NaiWa Coach 浅色工作台，展示 Orbit 示例课的 15 分钟必胜包、考前留存率和作答耗时](docs/assets/shot-cockpit.webp)
+![奶蛙在科研工作台前](docs/assets/github-hero.webp)
 
 ## 先用示例课试一次
 
@@ -26,6 +26,8 @@ naiwa-coach serve --demo
 - 主命令为 **`naiwa-coach`**，保留 `cram-coach` 兼容别名。原有脚本仍可调用 `python -m cram_coach`。重新安装后两个命令都指向同一套程序。
 
 ## 从今天的第一题开始
+
+![NaiWa Coach 浅色工作台，展示 Orbit 示例课的 15 分钟必胜包、考前留存率和作答耗时](docs/assets/shot-cockpit.webp)
 
 | 想做什么 | 打开哪里 |
 | --- | --- |

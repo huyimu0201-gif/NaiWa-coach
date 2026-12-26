@@ -22,6 +22,10 @@ describe('v5.0 Flagship Design Assets & Helpers', () => {
     expect(getCourseCover({ name: 'Harbor', template: 'domain_anchor' })).toBe(COVER_ASSETS.lawEcon);
     expect(getCourseCover({ name: 'Biology 101', template: 'stem_formula' })).toBe(COVER_ASSETS.medBio);
     expect(getCourseCover({ name: 'Algorithms', template: 'stem_formula' })).toBe(COVER_ASSETS.cs);
+    expect(getCourseCover({ name: '算法', template: 'stem_formula' })).toBe(COVER_ASSETS.cs);
+    expect(getCourseCover({ name: 'CS101', template: 'stem_formula' })).toBe(COVER_ASSETS.cs);
+    expect(getCourseCover({ name: 'Physics', template: 'stem_formula' })).toBe(COVER_ASSETS.mathPhys);
+    expect(getCourseCover({ name: 'Mathematics', template: 'stem_formula' })).toBe(COVER_ASSETS.mathPhys);
     expect(getCourseCover({ name: 'World History', template: 'domain_anchor' })).toBe(COVER_ASSETS.humanities);
     expect(getCourseCover({ name: 'General Lab', template: 'stem_formula' })).toBe(COVER_ASSETS.stem);
     expect(getCourseCover({ name: 'Atlas', template: 'stem_formula' }, true)).toBe(COVER_ASSETS.sprint);
