@@ -10,6 +10,7 @@ import unicodedata
 
 from . import cards, learn, material_tier, outline, providers
 from .db import connect
+from .ingest import OCR_LABEL
 
 BATCH = 16
 SIGNAL = re.compile(
@@ -89,7 +90,9 @@ def _evidence(body):
 def map_page(row, directory=False):
     path = PurePosixPath(row["path"] or row["filename"])
     title = row["title"] or path.stem
-    body = "" if directory else row["body"] or ""
+    # Keep legacy OCR searchable without promoting it to a concept title,
+    # summary, prerequisite or a model's source for a subsequent lesson.
+    body = "" if directory else (row["body"] or "").partition(OCR_LABEL)[0]
     if row["quiz"]:
         body = material_tier.public_text(body)
     labels = title.split(" / ")

@@ -13,6 +13,7 @@ from . import (
     providers,
     retrieval,
     sprint,
+    verification,
 )
 from .db import connect
 from .engine import study, required, GENERATED
@@ -64,6 +65,7 @@ def questions(
 
 def detail(db, data, node, selected=None):
     cid = node["id"]
+    pool = verification.enrich(db, node["course"], [node])
     budget = providers.settings(data)["context_limit"]
     pages = [
         dict(r)
@@ -90,6 +92,7 @@ def detail(db, data, node, selected=None):
         truncated |= p["partial"]
         p["body"] = p["body"][:budget]
         budget -= len(p["body"])
+    pool.sanitize(db, pages)
     saved = db.execute(
         "SELECT * FROM concept_notes WHERE concept_id=?", (cid,)
     ).fetchone()
@@ -241,6 +244,7 @@ def prepare(db, data, course, task, args):
         template=settings["template"],
         pages=pages,
         memory=memory.context(db, course),
+        **verification.teaching_context(db, node),
     )
     if not material["pages"]:
         raise LookupError("No text")
@@ -304,7 +308,12 @@ def request(data, course, task, cancel, on_delta=None, **args):
 
     with closing(connect(data)) as db:
         material = prepare(db, data, course, task, args)
-    options = dict(instruction=INSTRUCTIONS[task], offline=bool(args.get("offline")))
+    method = material["strategy"]
+    options = dict(
+        instruction=INSTRUCTIONS[task] + "\n" + method["teaching"] + method["probe"]
+        + "针对 error_profile 中的错因安排讲解。",
+        offline=bool(args.get("offline")),
+    )
     if on_delta:
         options["on_delta"] = on_delta
     result = providers.run(data, task, material, cancel, **options)

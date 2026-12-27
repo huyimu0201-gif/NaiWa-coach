@@ -12,70 +12,81 @@
 @source "../../public/theme.js";
 
 
-/* NaiWa Coach · surface, ink and functional pairs. The saved warm key denotes Parchment. */
+/* NaiWa's study desk uses warm light near the learner and mint around the work. */
 :root,
 [data-theme="alabaster"] {
   color-scheme: light;
-  --paper: #f7f8f6;
-  --side: #eef1ef;
-  --card: #ffffff;
+  --window-surface: #f1f3ec;
+  --paper: #f4f3eb;
+  --side: #e9eee7;
+  --card: #fffefa;
   --elevated: #ffffff;
-  --ink: #192821;
-  --mute: #55675f;
-  --line: #dfe5e1;
-  --line-strong: #a7b6af;
-  --accent: #086653;
-  --solid: #0b6956;
+  --ink: #1c2420;
+  --mute: #4e5d54;
+  --line: #e4e4de;
+  --line-strong: #b6bcb5;
+  --accent: #0f6253;
+  --solid: #116657;
   --solid-ink: #ffffff;
-  --tint: #dff1e9;
-  --good: #116344;
-  --good-tint: #e2f4e9;
-  --warn: #8a470d;
-  --warn-tint: #fff1da;
-  --danger: #a32b3c;
-  --danger-tint: #fbe8eb;
-  --focus: #006a59;
-  --sun: #efb466;
-  --ridge: #c7ded1;
-  --shadow-card: 0 1px 2px #132e2105;
-  --shadow-island: 0 12px 36px #182b401c;
+  --tint: #e6f2ee;
+  --good: #166346;
+  --good-tint: #e6f4ec;
+  --warn: #8c4d14;
+  --warn-tint: #fbf1e2;
+  --danger: #9f2d3d;
+  --danger-tint: #faeaec;
+  --focus: #0c6556;
+  --sun: #e8b36b;
+  --ridge: #cde0d8;
+  --shadow-card: 0 16px 40px -24px #304a3650, 0 2px 4px #263e280b;
+  --shadow-island: 0 16px 36px -13px #273e3555, 0 2px 5px #24302717;
+  --desk-mint: #a9d7c4;
+  --desk-amber: #eed599;
+  --specular-rim: #fffffff0;
+  --desk-hero: url('/assets/hero-light.webp');
 }
 
 [data-theme="obsidian"] {
   color-scheme: dark;
-  --paper: #111517;
-  --side: #151b1e;
-  --card: #1b2125;
-  --elevated: #222a2e;
-  --ink: #edf3f2;
-  --mute: #adbdc0;
-  --line: #303b40;
-  --line-strong: #5a6e74;
-  --accent: #81dec8;
-  --solid: #8ae2cb;
-  --solid-ink: #102f28;
-  --tint: #203e39;
-  --good: #8be4b3;
-  --good-tint: #1b3c2f;
-  --warn: #f3c384;
-  --warn-tint: #43331f;
-  --danger: #ffabb3;
-  --danger-tint: #48282f;
-  --focus: #89ecd9;
-  --sun: #ffd69b;
-  --ridge: #294441;
-  --shadow-card: 0 1px 2px #0000000f;
-  --shadow-island: 0 14px 42px #0006;
+  --window-surface: #181f20;
+  --paper: #151b1d;
+  --side: #1b2626;
+  --card: #222c2d;
+  --elevated: #283536;
+  --ink: #ebefee;
+  --mute: #afbec0;
+  --line: #394647;
+  --line-strong: #4e5d66;
+  --accent: #7ed4c0;
+  --solid: #84dac6;
+  --solid-ink: #102a24;
+  --tint: #1f3734;
+  --good: #87dca9;
+  --good-tint: #1a352a;
+  --warn: #edc083;
+  --warn-tint: #3d301e;
+  --danger: #f5a6ae;
+  --danger-tint: #42262c;
+  --focus: #86e2cf;
+  --sun: #f5ce93;
+  --ridge: #2a403e;
+  --shadow-card: 0 18px 36px -23px #000c, 0 2px 6px #0002;
+  --shadow-island: 0 14px 38px -11px #000c, 0 2px 6px #0005;
+  --desk-mint: #3d796f;
+  --desk-amber: #a97c49;
+  --specular-rim: #e8fff12b;
+  --desk-hero: url('/assets/hero-dark.webp');
 }
 
 [data-theme="crystal"] {
   color-scheme: light;
-  --paper: #f3f6fc;
+  --window-surface: #edf2fb;
+  --paper: #f1f4fb;
   --side: #eaf0f9;
   --card: #ffffff;
   --elevated: #ffffff;
   --ink: #192641;
-  --mute: #506380;
+  --mute: #475a78;
   --line: #dce3f0;
   --line-strong: #a9bad4;
   --accent: #315ba9;
@@ -91,18 +102,23 @@
   --focus: #174ea9;
   --sun: #efaf71;
   --ridge: #ccdafa;
-  --shadow-card: 0 1px 2px #132e2105;
-  --shadow-island: 0 12px 36px #182b401c;
+  --shadow-card: 0 16px 42px -23px #5169a142, 0 2px 4px #152e420b;
+  --shadow-island: 0 16px 36px -12px #3a54815a, 0 2px 5px #243c6b17;
+  --desk-mint: #b8d3f0;
+  --desk-amber: #f0d9a2;
+  --specular-rim: #fffffff5;
+  --desk-hero: url('/assets/mascot-thinking.webp');
 }
 
 [data-theme="warm"] {
   color-scheme: dark;
-  --paper: #201d19;
+  --window-surface: #27231e;
+  --paper: #25211c;
   --side: #26221d;
   --card: #2c2822;
   --elevated: #37312a;
   --ink: #f6ecdb;
-  --mute: #c7b9a4;
+  --mute: #d0c1ae;
   --line: #463e35;
   --line-strong: #756556;
   --accent: #f1c17d;
@@ -118,8 +134,12 @@
   --focus: #ffd792;
   --sun: #ffce7d;
   --ridge: #524638;
-  --shadow-card: 0 1px 2px #0000000f;
-  --shadow-island: 0 14px 42px #0006;
+  --shadow-card: 0 18px 38px -24px #000c, 0 2px 6px #0002;
+  --shadow-island: 0 14px 38px -11px #000c, 0 2px 6px #0005;
+  --desk-mint: #709389;
+  --desk-amber: #af7950;
+  --specular-rim: #fff5e12d;
+  --desk-hero: url('/assets/empty-desk.webp');
 }
 
 :root {
@@ -138,6 +158,8 @@
   --glass-strong: var(--card);
   --glass-border: var(--line);
   --glass-rim: transparent;
+  --desk-glass: color-mix(in srgb, var(--card) 79%, transparent);
+  --desk-glass-raised: color-mix(in srgb, var(--elevated) 92%, transparent);
   --fluted-stripe: color-mix(in srgb, var(--ink) 3%, transparent);
   --badge-good-bg: var(--good-tint);
   --badge-good-fg: var(--good);
@@ -148,15 +170,16 @@
   --badge-accent-bg: var(--tint);
   --badge-accent-fg: var(--accent);
 
-  --bar-height: 60px;
-  --space-page: clamp(18px, 3.35vw, 60px);
+  --bar-height: 64px;
+  --space-page: clamp(20px, 3.4vw, 56px);
   --space-section: 22px;
-  --surface-pad: clamp(18px, 1.9vw, 30px);
-  --control-h: 40px;
-  --row-gap: 16px;
-  --rail: 212px;
-  --reading-size: 1.0625rem;
-  --reading-leading: 1.83;
+  --surface-pad: clamp(18px, 1.9vw, 28px);
+  --control-h: 38px;
+  --row-gap: 15px;
+  --rail: 192px;
+  --reading-size: 1.09375rem;
+  --reading-leading: 1.75;
+  --reading-measure: 720px;
   --ease-out: cubic-bezier(.23,1,.32,1);
   --motion-short: 140ms;
 }
@@ -177,7 +200,7 @@
   }
 }
 @media (max-width: 1179px) { :root { --rail: 68px; } }
-@media (max-width: 899px) { :root { --rail: 0px; } }
+@media (max-width: 699px) { :root { --rail: 0px; } }
 @media (max-width: 560px) {
   :root, :root[data-density] { --space-page: 14px; --space-section: 14px; --surface-pad: 16px; --bar-height: 54px; }
 }

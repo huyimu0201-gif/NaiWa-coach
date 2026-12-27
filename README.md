@@ -6,14 +6,28 @@
 
 ![NaiWa the frog at the research desk](docs/assets/github-hero.webp)
 
-## Try it with a demo
+## What's new in v6.2.0
 
-**Windows standalone (no Python required)**: Download `NaiWa-Coach.exe` from the **Releases** page and double-click to launch.
+**Today**, **Courses** and **Review** are the three places to start. Today separates what you've studied from what you can solve independently.
 
-Use Python 3.11 or later in a virtual environment. The package includes the built web app and PDF, DOCX and PPTX support. Installing from GitHub also requires Git.
+- **Check a topic before spending a whole session on it.** Choose **Test me directly** for an unseen question held out of regular practice, or a locally verifiable variant when available. In a cross-chapter **Blind test**, explain how you'd start before solving. Chapter labels stay hidden until the end.
+- **Come back to a missed step.** A short-term queue brings back missed or deferred topics separately from spaced review. Correct any of seven error labels, from a missing prerequisite to a misread English term.
+- **Share one course.** The three layers of a `.naiwa` file hold course structure, verification material and optional personal progress. Shared files include questions, answers and source references. Progress is off by default. Updating a course keeps the recipient's review schedule.
+- **Study in a native Windows window.** The Windows 11 title bar blends into the workspace and supports dragging and Snap. Use the modern folder picker to import notes. The top island shows live lesson and model status, even with settings open. Alabaster, Obsidian, Crystal and Parchment each have their own NaiWa scene and frosted panels.
+- **Choose a model when needed.** Settings offers presets for OpenAI, DeepSeek, Claude, Doubao, Qwen, Gemini, OpenRouter and Groq. Provider detection runs locally. Check the destination and model before saving.
+
+![NaiWa Coach v6.2.0 on Windows 11 with the built-in Atlas course, Alabaster theme and separate review and verification counts](docs/assets/today-v62-en.jpg)
+
+## Download and try the demo
+
+[**Windows x64 desktop**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/NaiWa-Coach.exe) · [**Python wheel**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/naiwa_coach-6.2.0-py3-none-any.whl) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v6.2.0) · [中文升级指南](docs/V6_2_RELEASE.md)
+
+**Windows desktop.** Double-click `NaiWa-Coach.exe` to launch the WebView2 app. It includes Python. To try the bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and close the old window before upgrading.
+
+**Python 3.11 or later.** From the folder containing the downloaded wheel, use a virtual environment and run the following commands. The wheel includes the web app and uses your browser. The native Windows host ships with the EXE.
 
 ```sh
-python -m pip install "git+https://github.com/huyimu0201-gif/NaiWa-coach.git"
+python -m pip install ./naiwa_coach-6.2.0-py3-none-any.whl
 naiwa-coach serve --demo
 ```
 
@@ -23,27 +37,23 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 - From a checkout, install with `python -m pip install .`. Upgrade a Git installation with `python -m pip install --upgrade "git+https://github.com/huyimu0201-gif/NaiWa-coach.git"` after saving a separate copy of the library.
 - **`naiwa-coach` is the primary command.** `cram-coach` remains a compatible alias. Both use `cram_coach.cli:main`. Reinstall the package to refresh the launchers. The module entry point remains `python -m cram_coach`.
 
-## v6.1 · Live tutor and course compiler
+## Live tutor and course compiler
 
 1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
 2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.
-3. Read the local handout and jump to its sources. **Start AI lesson** shares this lesson's excerpts, linked questions, recent errors and conversation with the selected reasoning provider. Stop, ask a question or request a different example. Saved turns survive a reload.
-4. Complete the checks to release core, pitfall and original-question cards. Free listening lets you postpone checks. Return to them later for credit. Open **Problem lab** for guided problem solving.
+3. Read the local handout and jump to its sources. **AI explanation** shares this lesson's excerpts, linked questions, recent errors and conversation with the selected provider. Stop, ask a question or request a different example. Saved turns survive a reload.
+4. Complete the lesson checks or pass independent verification to unlock eligible cards. Opening a full source page uses up the unseen status of questions on that page.
 
 ## A study session
 
-![NaiWa Coach in Alabaster with the 15-minute set, timed reviews and an exam forecast](docs/assets/shot-today-en.webp)
-
 | What you need | Where to start |
 | --- | --- |
-| Three minutes before class | **Today → 3 min rescue** selects work that fits. A one-step task asks only for the opening move. Expand the deferred list to see what needs more time or a longer interval. |
+| A short break before class | Choose **10 min** on **Today** to prioritize a missed topic or due review. Longer sessions offer 30, 60 and 120 minutes. |
 | A plan for the week | Set an exam date and daily hours. Inspect the calendar and the course breakdown. Priority reflects source importance, frequency, points, recurrence and forgetting risk. Moving an item in the current set keeps related tasks together. |
-| Help without the answer | **Tutor → Problem lab** asks for intuition, setup and a solution in sequence. Request a hint for the current step, then test transfer with a variant. Speedrun is available on the local exam day and the day before. |
+| Help without the answer | **Review → Practice** walks you through the given information, keywords, intuition and derivation before grading. |
 | Honest feedback | **Practice** records your prediction before grading. Check your answer beside the reference, open the cited page and label the mistake. A guess, an open book or an early reveal counts against independent recall. |
 | A realistic rehearsal | **Mock exam** can lock access to study aids during a closed paper. Resume autosaved answers after a refresh, flag items and reopen the graded report. The default submission grades text locally. Photo transcription and model assistance are separate choices. |
 | A prerequisite you keep missing | **Knowledge graph** connects weak topics, red cards and FSRS lapses. Follow a path back to the original page. Use the study sheet for a printable index or a targeted review. |
-
-![Obsidian theme showing a three-minute queue and reasons for postponement](docs/assets/shot-obsidian.webp)
 
 **Read the forecast with its coverage.** Current and projected retention cover reviewed cards. The exam forecast assumes no more reviews before the exam. Readiness also includes unseen cards in its denominator. An unavailable estimate is shown as a dash. A positive calibration gap means confidence ran higher than observed accuracy. Local FSRS fitting uses eligible reviews from this course and applies changes only after both training and held-out performance improve.
 
@@ -147,7 +157,7 @@ Use `naiwa-coach doctor` to inspect available commands. A connection test can co
 
 ## Keyboard and appearance
 
-Use **Ctrl+K** for cross-course search and commands, `> ` for commands alone, **Alt+1–6** for workspaces, **Esc** to close the current layer and **Ctrl+Enter** to submit supported editors. In practice, **Space** advances the current step or flips a card. Use **0–5** after reveal to rate. Choose Alabaster, Obsidian, Crystal or Parchment, comfortable or compact density, sound and motion in Appearance.
+Use **Ctrl+K** for cross-course search and commands, `> ` for commands alone, **Alt+1**, **Alt+2** and **Alt+3** for Today, Courses and Review, **Esc** to close the current layer and **Ctrl+Enter** to submit supported editors. In practice, **Space** advances the current step or flips a card. Use **0–5** after reveal to rate. Choose Alabaster, Obsidian, Crystal or Parchment, comfortable or compact density, sound and motion in Appearance.
 
 ## MCP and development
 

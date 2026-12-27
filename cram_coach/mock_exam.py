@@ -481,7 +481,7 @@ def _online(model, items, tier, *, auxiliary=False):
     return results
 
 
-def _comparison(db, course, q):
+def _comparison(db, course, q, protected_pages):
     """Look for a related rule or a specific answer the student mixed up."""
     topic = db.execute(
         "SELECT title FROM concepts WHERE course=? AND id=?",
@@ -510,6 +510,7 @@ def _comparison(db, course, q):
              AND other.parent IS NULL AND other.label=''
              AND NOT EXISTS(SELECT 1 FROM paper_items s WHERE s.question_id=other.id)
         WHERE c.course=:course AND c.active AND c.id IS NOT :cid AND p.id!=:pid
+          AND p.id NOT IN (SELECT value FROM json_each(:protected_pages))
           AND (c.chapter=:chapter OR p.filename=:file OR matches_answer OR related)
         ORDER BY matches_answer DESC,related DESC,(p.filename=:file) DESC,
              (length(other.analysis)>0) DESC,c.stars DESC,c.id,m.position,other.id LIMIT 1""",
@@ -520,6 +521,7 @@ def _comparison(db, course, q):
             course=course,
             chapter=q["chapter"],
             file=q["filename"],
+            protected_pages=protected_pages,
         ),
     ).fetchone()
     if peer:
@@ -651,10 +653,13 @@ def _grade(db, exam, items, online, auxiliary, en, zone):
 
 def _report(db, exam, model_items, warning=""):
     """Rebuild all score projections from persisted rubrics after an adjudication."""
+    from .verification import Pool
+
     chapters = {}
     tags = Counter()
     score = reviews = disputes = cross_graded = 0
     pack = []
+    protected_pages = json.dumps(sorted(Pool(db, exam["course"]).pages))
     for q in _items(db, exam):
         _merge_draft(q)
         earned = round(q["earned_points"] * 100)
@@ -688,7 +693,7 @@ def _report(db, exam, model_items, warning=""):
                     lost_points=(q["points"] * 100 - earned) / 100,
                     mistake_tag=tag,
                     missed=[line["feedback"] for line in lines if not line["hit"]],
-                    comparison=_comparison(db, exam["course"], q),
+                    comparison=_comparison(db, exam["course"], q, protected_pages),
                     retry=memory.ADVICE[tag],
                 )
             )

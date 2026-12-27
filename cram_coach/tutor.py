@@ -123,6 +123,8 @@ def sources(db, data, node, selected, query, *, allow_empty=False, hops=None):
 
 
 def example(db, node, pages, rule):
+    from .ingest import OCR_LABEL
+
     for p in pages:
         q = db.execute(
             """SELECT * FROM active_questions WHERE course=? AND page_id=? AND
@@ -130,7 +132,7 @@ def example(db, node, pages, rule):
         ORDER BY (label='') DESC, frequency DESC,id LIMIT 1""",
             (node["course"], p["id"], node["id"]),
         ).fetchone()
-        if q and q["stem"] in p["body"]:
+        if q and q["label"] != OCR_LABEL and q["stem"] in p["body"]:
             keys = re.findall(r"[A-Za-z0-9]+|[一-鿿]{2,6}", q["stem"])[:4]
             problem = f"{q['label']} {q['stem']}\n{q['options']}\n关键词：{'、'.join(keys)} {engine.citation(p)}"
             why = q["analysis"] or "将已知条件逐项代入，再看结论是否符合题意。"
@@ -831,10 +833,18 @@ def dispatch(
             # The checked source and local derivation are immediately available.
             return None
         context = memory.context(db, course)
+        from . import verification
+
+        support = {}
+        if instruction != rubric.INSTRUCTION and "response" not in material:
+            target = args["id"] if action == "tutor_start" else session["concept_id"]
+            support = verification.teaching_context(db, learn.topic(db, course, target))
+            method = support["strategy"]
+            instruction += "\n" + method["teaching"] + method["probe"] + "参考 error_profile 针对性讲解。"
         result = providers.run(
             data,
             action,
-            material | dict(memory=context),
+            material | dict(memory=context) | support,
             cancel,
             instruction=instruction,
             offline=local_only or bool(args.get("offline")),
@@ -971,6 +981,20 @@ def dispatch(
         raise ValueError("Refresh stale mode")
     cid = session["concept_id"]
     learn.topic(db, course, cid)
+    from . import learning_evidence, verification
+
+    if lesson.get("flow") == "problem_first":
+        verification.expose(db, course, [
+            lesson["question"]["stem"], lesson.get("variant", {}).get("stem"),
+        ])
+    elif action == "tutor_start" and lesson.get("question_id"):
+        verification.expose(db, course, (r[0] for r in db.execute(
+            "SELECT stem FROM questions WHERE id=? AND course=?", (lesson["question_id"], course)
+        )))
+    if action in ("tutor_hint", "tutor_reveal") or speedrun:
+        learning_evidence.record(db, course, cid, "assisted", tag="hint_dependence")
+    elif any(t["kind"] == "hint" or (t["kind"] == "feynman_eval" and not t["meta"]["passed"]) for t in turns):
+        learning_evidence.record(db, course, cid, "miss", tag="derivation")
     if lesson.get("flow") == "problem_first":
         problem_first.commit(db, session, lesson, args)
     if args.get("media_id") is not None and action == "tutor_reply":

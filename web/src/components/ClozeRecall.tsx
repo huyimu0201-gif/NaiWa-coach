@@ -44,7 +44,7 @@ export function ClozeRecall({ item, lang, busy, onSkip, onReview, closedBook = t
     <div className="study-stack">
       <div className="study-between">
         <span className="study-eyebrow">
-          {zh ? `回忆 ${item.answers.length} 个采分点` : `Recall ${item.answers.length} key points`}
+          {zh ? `回忆 ${item.answers.length} 个采分点` : item.answers.length === 1 ? 'Recall 1 key point' : `Recall ${item.answers.length} key points`}
         </span>
         {!peeked && !checked && (
           <button type="button" className="study-quiet" disabled={busy} onClick={onSkip}>

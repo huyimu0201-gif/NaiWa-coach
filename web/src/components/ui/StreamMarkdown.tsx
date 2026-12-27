@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { ensureMathStyles } from '@/lib/mathStyles';
 import { createBlockStream, createRenderCache } from '@/lib/renderCache';
 import { highlightCode, type CodeLine } from '@/lib/codeHighlight';
+import { pendingStreamLabel, stabilizeStreamingMarkdown } from '@/lib/streamStability';
 import remend from '@/lib/remend';
 import type { Lang, PageRecord } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -149,12 +150,21 @@ export const StreamMarkdown = React.memo(function StreamMarkdown({
   content, streaming = false, pages = noPages, onOpenPage, lang = 'zh', className,
 }: StreamMarkdownProps) {
   const [split] = React.useState(() => createBlockStream());
-  const { completed, tail } = useMemo(() => split(String(content ?? '').replace(/\r\n?/g, '\n')), [split, content]);
+  const { stable, pendingKind } = useMemo(
+    () => stabilizeStreamingMarkdown(String(content ?? ''), streaming),
+    [content, streaming],
+  );
+  const { completed, tail } = useMemo(() => split(stable), [split, stable]);
   const props = { pages, onOpenPage, lang };
   return (
-    <div className={cn('cc-md', className)}>
+    <div className={cn('cc-md', className)} data-streaming={streaming || undefined}>
       {completed.map((block, index) => <MarkdownBlock key={index} {...props} content={block} />)}
       {tail && <MarkdownBlock key="tail" {...props} content={tail} streaming={streaming} />}
+      {streaming && pendingKind && (
+        <p className="text-xs text-[var(--mute)] mt-1 select-none" role="status" data-testid="stream-pending-block">
+          {pendingStreamLabel(pendingKind, lang)}
+        </p>
+      )}
     </div>
   );
 });

@@ -1,4 +1,4 @@
-import { Database, Layers3, Search, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, Database, Layers3, Search, SlidersHorizontal } from 'lucide-react';
 import type { DoctorResult, Lang, SettingsConfig } from '@/lib/types';
 import { MODEL_ROLE_META } from '@/lib/i18n';
 import { SectionTitle, Toggle } from './Panel';
@@ -100,7 +100,7 @@ export function PrivacyOptions(props: RoutesProps & { onConnections: () => void;
     <>
       <section className="nw-form-card">
         <SectionTitle icon={Layers3} action={<button type="button" className="nw-form-button plain" onClick={onConnections}>
-          {zh ? '管理连接' : 'Manage connections'}
+          {zh ? '管理连接' : 'Manage connections'}<ArrowUpRight size={15} aria-hidden />
         </button>}>
           {zh ? '对话与教学' : 'Teaching & chat'}
         </SectionTitle>
@@ -114,8 +114,8 @@ export function PrivacyOptions(props: RoutesProps & { onConnections: () => void;
           {usesCli && <p>{zh ? 'CLI 在电脑上运行，也可能将上述内容发送至其登录的服务。' :
             'CLIs run here and may forward prompts, answers or course excerpts to a connected provider.'}</p>}
           {!usesApi && !usesCli && (zh
-            ? '本机服务通过回环地址访问。关闭模型后，仍可用本地题库学习。可在「角色」中单独指定各类任务。'
-            : 'Local services use loopback. You can study offline with models off. Roles can override the core model.')}
+            ? '本机服务通过回环地址访问。关闭模型后仍可练习本地题库。可在「角色与预算」单独设置不同任务使用的模型。'
+            : 'Local services use loopback. You can still study offline with models off. Choose task-specific models in Roles & limits.')}
         </div>
       </section>
       <section className="nw-form-card">

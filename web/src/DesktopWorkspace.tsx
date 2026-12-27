@@ -25,6 +25,7 @@ import type {
   MockExam, OutlineResponse, OverviewResponse, PriorityItem, SettingsConfig, ThemeName,
 } from '@/lib/types';
 import '@/styles/workspace.css';
+import type { PracticeTab } from '@/views/PracticeView';
 
 const DashboardView = memo(DashboardViewComponent);
 type WorkspaceProps = { jobs: ReturnType<typeof useJobController>; lang: Lang; theme: ThemeName; onTheme: (theme: ThemeName) => void; onToggleLang: () => void };
@@ -76,7 +77,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const restoredTab = useRef(false);
   const [pendingSessionId, setPendingSessionId] = useState<number | null>(null);
   const [pendingExamId, setPendingExamId] = useState<number | null>(null);
-  const [practiceSubTab, setPracticeSubTab] = useState<'drill' | 'fsrs'>('drill');
+  const [practiceSubTab, setPracticeSubTab] = useState<PracticeTab>('fsrs');
 
   // Monotonic data version triggers open GraphView / Tree auto-refresh (P1-04)
   const [dataVersion, setDataVersion] = useState(0);
@@ -85,6 +86,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
 
   // Live hub counters & closed-exam locks
   const [dueCount, setDueCount] = useState(0);
+  const [remediationCount, setRemediationCount] = useState(0);
+  const [liveActivity, setLiveActivity] = useState(false);
   const [lockedExamMap, setLockedExamMap] = useState<Record<string, ExamLockInfo>>({});
 
 
@@ -231,6 +234,9 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         setSelectedConceptId(prev => prev && outline.concepts.some(c => c.id === prev) ? prev : outline.concepts[0]?.id ?? null);
       };
       receive(await apiPost<OutlineResponse>('outline', { course: target }, receive));
+      void studyApi.remediationQueue(target, true)
+        .then(r => { if (ticket === courseReqRef.current && target === activeCourse.current) setRemediationCount(r.due_count ?? 0); })
+        .catch(() => { if (ticket === courseReqRef.current) setRemediationCount(0); });
     } catch (err) {
       if (ticket === courseReqRef.current) toast.error(zh ? friendlyError(err).message : 'Could not load this course.');
     } finally {
@@ -312,24 +318,25 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setPlan([]);
     setTrace(undefined);
     setInitialMedia(null);
-    setPracticeSubTab('drill');
+    setPracticeSubTab('fsrs');
     if (!keepImporter || ui.panel.get()?.kind !== 'importer') ui.panel.set(null);
     ui.source.set(null);
     setOutline(null);
     setDashboard(null);
     setDueCount(0);
+    setRemediationCount(0);
     setLoadingDash(false);
     ui.clock.sync(null);
   }, [ui]);
 
-  const handleSelectCourse = useCallback(async (nextCourse: string) => {
+  const handleSelectCourse = useCallback(async (nextCourse: string, destination: 'dashboard' | 'library' = 'dashboard') => {
     if (!courses.some(c => c.name === nextCourse)) return;
     bootstrapEpoch.current++;
     resetCourseScopedState();
     activeCourse.current = nextCourse;
     setCourse(nextCourse);
     localStorage.setItem('cc_course', nextCourse);
-    setView('dashboard');
+    setView(destination);
     setShowWelcome(false);
     await loadCourseContext(nextCourse);
   }, [resetCourseScopedState, loadCourseContext, courses]);
@@ -341,7 +348,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setTrace(undefined);
     if (next === 'library') setLibraryTab(tab);
     if (next !== 'vision') setInitialMedia(null);
-    if (next !== 'practice') { setSourceCard(null); setPlan([]); setPracticeSubTab('drill'); }
+    if (next !== 'practice') { setSourceCard(null); setPlan([]); setPracticeSubTab('fsrs'); }
     else if (view !== 'practice') setPlan([]);
     if (next === 'dashboard' && course) void loadCourseContext(course);
     setShowWelcome(false);
@@ -360,8 +367,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         if (hasOverlay() || !ui.zenMode.get()) return false;
         ui.zenMode.set(false);
       },
-      'Alt+1': () => go('dashboard'), 'Alt+2': () => go('tutor'), 'Alt+3': () => go('practice'),
-      'Alt+4': () => go('vision'), 'Alt+5': () => go('graph'), 'Alt+6': () => go('mock'),
+      'Alt+1': () => go('dashboard'), 'Alt+2': () => go('library'), 'Alt+3': () => go('practice'),
     });
   }, [course, inWorkspace, courseLocked, ui, hasOverlay, navigate]);
 
@@ -588,10 +594,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   }) => ui.panel.set({ kind: 'lens', target: {
     lensId, conceptId: opts?.conceptId ?? null, questionId: opts?.questionId ?? null, topic: opts?.topic,
   } }), [ui]);
-  const openReview = useCallback(() => {
+  const openReview = useCallback((tab: PracticeTab = 'fsrs') => {
     if (courseLocked || archived) return;
     setPlan([]);
-    setPracticeSubTab('fsrs');
+    setPracticeSubTab(tab);
     setView('practice');
     setShowWelcome(false);
   }, [courseLocked, archived]);
@@ -616,6 +622,16 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const openBridge = useCallback((prompt: string, title: string) => ui.panel.set({ kind: 'bridge', prompt, title }), [ui]);
   const openSettings = useCallback(() => ui.panel.set({ kind: 'settings' }), [ui]);
   const showPage = useCallback((pageId: number, cite = '', quote?: string) => ui.source.set({ pageId, cite, quote }), [ui]);
+  const showLibraryPage = useCallback(async (target: string, pageId: number, cite?: string, quote?: string) => {
+    if (!courses.some(item => item.name === target) || courseLocked) return;
+    if (activeCourse.current !== target) {
+      const switching = handleSelectCourse(target, 'library');
+      const ticket = courseReqRef.current;
+      await switching;
+      if (ticket !== courseReqRef.current || target !== activeCourse.current) return;
+    }
+    showPage(pageId, cite, quote);
+  }, [courses, courseLocked, handleSelectCourse, showPage]);
   const { runAsyncJob, runIndexJob, completeSet } = jobs;
 
   const openPlan = useCallback(async (queue: PriorityItem[]) => {
@@ -662,15 +678,29 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     }
   }, [archived, courseLocked, course, lang, zh, ui, navigate, handleJumpToConcept, showPage, completeSet]);
 
+  const openLanPairing = useCallback(() => ui.panel.set({ kind: 'lanPairing' }), [ui]);
+  const openGraphForCourse = useCallback(async (targetCourse?: string) => {
+    if (targetCourse && targetCourse !== course) await handleSelectCourse(targetCourse);
+    setView('graph');
+    setShowWelcome(false);
+  }, [course, handleSelectCourse]);
+  const currentConceptTitle = view === 'tutor'
+    ? outline?.concepts.find(c => c.id === selectedConceptId)?.title
+    : undefined;
   const focus = plan[0];
   const dashboardLocked = courseLocked && view !== 'dashboard' && view !== 'mock';
   const visible = inWorkspace && !bootError;
+  const teachingProvider = settings?.reasoning_provider || settings?.core;
+  const teachingModel = settings?.reasoning_model || (teachingProvider === settings?.core ? settings?.core_model : '');
   return (
     <CitationScope course={courseLocked ? '' : course} onOpenPage={showPage}>
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
       onHome={handleGoHome} view={view} onChangeCoachMode={handleChangeCoachMode}
-      dueCount={dueCount} courseLocked={courseLocked} archived={archived}
+      dueCount={dueCount} remediationCount={remediationCount} sectionTitle={currentConceptTitle}
+      liveActivity={view === 'tutor' && liveActivity} onOpenReview={openReview}
+      modelStatus={teachingProvider && [teachingProvider, teachingModel].filter(Boolean).join(' · ')}
+      courseLocked={courseLocked} archived={archived}
       onPocket={isDesktopOnPhone ? () => ui.mobileDesktopOverride.set(false) : undefined}
       inWorkspace={visible} jobs={jobs}>
       <div data-drawer-canvas>
@@ -697,19 +727,24 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onReplayOnboarding={() => ui.panel.set({ kind: 'onboarding' })}
                     onLibrary={() => navigate('library')} onContinue={course ? () => navigate('dashboard') : undefined} />
                 ) : view === 'library' ? (
-                  <LibraryView onOpenPage={showPage} courses={courses} course={course} health={health} onHealth={setHealth}
-                    undoId={undoId} onStudy={handleSelectCourse} onChange={changeLibrary} initialTab={libraryTab} onTabChange={setLibraryTab} lang={lang} />
+                  <LibraryView onOpenPage={showLibraryPage} courses={courses} course={course} health={health} onHealth={setHealth}
+                    undoId={undoId} onStudy={handleSelectCourse} onOpenGraph={openGraphForCourse}
+                    onOpenLanPairing={openLanPairing} onRunAsyncJob={runAsyncJob}
+                    onChange={changeLibrary} initialTab={libraryTab} onTabChange={setLibraryTab} lang={lang} />
                 ) : view === 'dashboard' ? (
                   <DashboardView course={course} courses={courses} overview={overview} dashboard={dashboard}
-                    loading={loadingDash} outline={outline} dataVersion={dataVersion} onRefresh={refreshDashboard}
+                    loading={loadingDash} loadingDemo={loadingDemo} outline={outline} dataVersion={dataVersion} onRefresh={refreshDashboard}
                     onSelectCourse={handleSelectCourse} onSelectConcept={handleJumpToConcept}
                     onResumeStudy={handleResumeStudy} onResumeExam={resumeExam} onRunLens={openLens}
                     onJumpToFsrs={openReview} onJumpToTutor={openTutor} onOpenMock={openMock}
+                    onStartDemo={handleStartAtlasDemo}
                     onCoursesChanged={loadCoursesOnly} onPlan={openPlan} openingPlan={openingPlan}
                     onManage={() => navigate('library')} lang={lang} />
                 ) : view === 'tutor' ? (
                   <TutorView
+                    onLiveActivityChange={setLiveActivity}
                     course={course}
+                    scopeId={selected?.scope_id ?? ''}
                     outline={outline}
                     lenses={lenses}
                     dataVersion={dataVersion}
@@ -724,7 +759,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onRefreshOutline={refreshOutline}
                     onDataChanged={dataChanged}
                     onStartPracticeForConcept={handleStartPracticeForConcept}
-                    onJumpToFsrs={openReview}
+                    onJumpToFsrs={() => openReview('fsrs')}
+                    onOpenGraph={() => void openGraphForCourse()}
+                    onOpenLanPairing={openLanPairing}
+                    onOpenAudioBrief={() => navigate('library', 'courses')}
                     onOpenMemory={openMemory}
                     onRunLens={openLens}
                     onDueCountChange={setDueCount}
@@ -739,6 +777,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   <PracticeView
                     key={course + ':' + (focus?.question_id ?? ('card-' + (focus?.card_id ?? sourceCard?.id ?? 0) + ':' + (sourceCard?.visit ?? 0)))}
                     scopeId={selected?.scope_id ?? ''}
+                    outline={outline}
                     initialCardId={sourceCard?.id}
                     onTrace={(id, questionId) => {
                       setTrace({ id, questionId });
@@ -759,6 +798,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     initialSubTab={practiceSubTab}
                     onDueCountChange={setDueCount}
                     onJumpToConcept={handleJumpToConcept}
+                    onOpenMock={openMock}
                     onRunLens={openLens}
                     onRunAsyncJob={runAsyncJob}
                     onOpenSettings={openSettings}

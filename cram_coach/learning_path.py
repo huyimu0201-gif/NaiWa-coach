@@ -93,7 +93,7 @@ def enrich(db, course, result, *, target=None):
         if node["assessed"]:
             by_chapter[node["chapter"]].append(node["assessment"])
             ratings.append(node["assessment"])
-        if not node["lesson_passed"]:
+        if not node["lesson_passed"] and not node.get("in_remediation"):
             remaining += 1
     days = result["days"]
     daily = max(1, round(result["daily_hours"] * 60))
@@ -150,6 +150,11 @@ def depth(db, course, cid, *, timezone=None):
     # An uncompiled source library may contain thousands of file labels.
     # Only this topic and topics with a rating affect its chapter estimate.
     outline.subject_labels(db, [n for n in nodes if n["assessed"] or n["id"] == cid])
+    from . import learning_evidence
+
+    states = learning_evidence.states(db, course)
+    for node in nodes:
+        node.update(states.get(node["id"], {}))
     result = dict(
         concepts=outline.schedule(nodes, emergency),
         days=days,
@@ -202,8 +207,12 @@ def complete(db, course, cid, *, card=None, timezone=None):
         raise LookupError("Unknown concept")
     title = topic[0]
     card = card if isinstance(card, dict) else {}
+    from . import verification
+    from .ingest import OCR_LABEL
+
+    pool = verification.Pool(db, course)
     page = db.execute(
-        """SELECT p.filename,p.num,p.anchor,substr(p.body,1,700) AS excerpt
+        """SELECT p.id,p.filename,p.num,p.anchor,substr(p.body,1,700) AS excerpt
             FROM concept_pages cp JOIN active_pages p ON p.id=cp.page_id
             WHERE cp.concept_id=? AND p.course=?
             ORDER BY p.id IS ? DESC, length(trim(coalesce(p.body,'')))=0,
@@ -214,13 +223,16 @@ def complete(db, course, cid, *, card=None, timezone=None):
     if not page:
         raise LookupError("Lesson source unavailable")
     if not db.execute(
-        """UPDATE concepts SET lesson_passed=1,mastery=3,mastery_level=5
+        """UPDATE concepts SET lesson_passed=1,mastery=max(mastery,2)
             WHERE course=? AND id=? AND NOT lesson_passed""",
         (course, cid),
     ).rowcount:
         return 0
     source = engine.citation(page)
-    excerpt = (page["excerpt"] or page["anchor"] or title).strip()
+    excerpt = (page["excerpt"] or "").partition(OCR_LABEL)[0].strip()
+    if page["id"] in pool.pages:
+        excerpt = title
+    excerpt = excerpt or page["anchor"] or title
     definition = (card.get("definition") or excerpt)[:1000]
     pitfalls = card.get("mistakes")
     existing = {
@@ -247,6 +259,8 @@ def complete(db, course, cid, *, card=None, timezone=None):
             ORDER BY q.frequency DESC,q.id""",
         (cid, course, cid),
     ):
+        if q["id"] in pool.held:
+            continue
         front, back = srs.question_faces(q)
         if not pitfalls and q["analysis"]:
             pitfalls = f"{q['stem'][:220]}\n{q['analysis'][:600]} {engine.citation(q)}"

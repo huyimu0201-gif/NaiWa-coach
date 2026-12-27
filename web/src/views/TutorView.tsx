@@ -8,7 +8,8 @@ import {
 import { apiPost, ApiError, getMediaUrl } from '@/lib/api';
 import { canReadScans, hasModel, modelProvider, providerName } from '@/components/preferences/modelPrivacy';
 import { EMPTY_ASSETS } from '@/lib/assets';
-import { MASTERY_LEVELS, MISTAKE_TAGS, TUTOR_STEPS } from '@/lib/i18n';
+import { isVerifiedMastery, MASTERY_LEVELS, MISTAKE_TAGS, TUTOR_STEPS } from '@/lib/i18n';
+import { computeWorkspaceState } from '@/lib/streamStability';
 import { registerLittleSourceText } from '@/lib/littleSource';
 import { ConceptEditModal, warmOverlay } from '@/lib/overlayModules';
 import { useOverlayGuard } from '@/lib/overlayStack';
@@ -45,6 +46,7 @@ import { toast } from '@/components/ui/sonner';
 export interface TutorViewProps {
   topicPlan?: { firstStepOnly: boolean; minutes: number; remaining: number; busy: boolean; next: () => void };
   course: string;
+  scopeId?: string;
   outline: OutlineResponse | null;
   lenses?: LensMeta[];
   dataVersion?: number;
@@ -55,8 +57,12 @@ export interface TutorViewProps {
   onSelectConcept: (id: number) => void;
   onRefreshOutline: () => Promise<void>;
   onDataChanged?: () => void;
+  onLiveActivityChange?: (active: boolean) => void;
   onStartPracticeForConcept: (conceptId: number) => void;
   onJumpToFsrs: () => void;
+  onOpenGraph?: () => void;
+  onOpenLanPairing?: () => void;
+  onOpenAudioBrief?: () => void;
   onOpenMemory?: () => void;
   onRunLens?: (lensId: string, opts?: { conceptId?: number | null; questionId?: number | null; topic?: string }) => void;
   onDueCountChange: (count: number) => void;
@@ -92,7 +98,7 @@ function dedupeTurns(turns: TutorTurn[]): TutorTurn[] {
 }
 
 export function TutorView({
-  course, topicPlan,
+  course, scopeId = '', topicPlan,
   outline,
   lenses = [],
   dataVersion = 0,
@@ -103,8 +109,12 @@ export function TutorView({
   onSelectConcept,
   onRefreshOutline,
   onDataChanged,
+  onLiveActivityChange,
   onStartPracticeForConcept,
   onJumpToFsrs,
+  onOpenGraph,
+  onOpenLanPairing,
+  onOpenAudioBrief,
   onOpenMemory,
   onRunLens,
   onDueCountChange,
@@ -118,6 +128,16 @@ export function TutorView({
   const ui = useWorkspace();
   const zenMode = useStore(ui.zenMode);
   const [treePaneOpen, setTreePaneOpen] = useState(true);
+  const [checkingState, setCheckingState] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+  const [lineageOpen, setLineageOpen] = useState(false);
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [evergreenBusy, setEvergreenBusy] = useState(false);
   const [tree, setTree] = useState<TreeResponse | null>(null);
   const [detail, setDetail] = useState<ConceptDetail | null>(null);
@@ -391,7 +411,20 @@ export function TutorView({
   const variantOpen = isProblemFirst && problemPhase === 'variant';
   const assistanceRequired = gate.waiting || variantOpen;
   const sourceAvailable = !loadingTutor && !!tutor && (!assistanceRequired || sourceSessionId === tutor.session.id);
-  const sourceVisible = !zenMode && sourceAvailable && sourceMode === 'sidebar';
+  const spatial = computeWorkspaceState({
+    checking: checkingState,
+    sourceOpen: sourceAvailable && sourceMode !== null,
+    outlinePreferred: treePaneOpen,
+    zenMode,
+    viewportWidth,
+  });
+  const sourceVisible = spatial.sourcePresentation === 'split';
+  const showOutlineRail = spatial.showOutline;
+
+  // When entering State C (quiet check), close any open source pane by default.
+  useEffect(() => {
+    if (checkingState) closeSource();
+  }, [checkingState, closeSource]);
 
   const handleOpenCitation = async (pageId: number, cite?: string, quote = '') => {
     if (submitting || loadingTutor || !tutor) return;
@@ -772,10 +805,16 @@ export function TutorView({
     const ids = detail?.concept.prereqs ?? [];
     return ids.map((id) => conceptMap.get(id)).filter((x): x is ConceptSummary => Boolean(x));
   }, [detail, conceptMap]);
+  const currentConceptDependents = useMemo(() => {
+    if (selectedConceptId === null) return [];
+    return (outline?.concepts ?? []).filter((c) => c.prereqs?.includes(selectedConceptId));
+  }, [outline, selectedConceptId]);
 
   const canPractice = Boolean(tutor?.practice_unlocked || activeCoachMode === 'free');
   const ordered = outline?.concepts ?? [];
   const nextTopic = ordered[ordered.findIndex(c => c.id === selectedConceptId) + 1];
+  const nextMainId = outline?.new_concept_ids?.find(id => id !== selectedConceptId);
+  const nextMainTopic = outline?.new_concept_ids ? conceptMap.get(nextMainId ?? -1) : nextTopic;
   const assisted = tutor && wasAssisted(tutor);
   const lastTurn = tutor?.turns.at(-1);
   const sourceNotice = gate.waiting && lastTurn?.kind === 'hint' && lastTurn.meta.tier == null;
@@ -846,25 +885,17 @@ export function TutorView({
 
   return (
     <CitationScope course={course} onOpenPage={handleOpenCitation}>
-    <div className="study-space study-tutor" data-zen={zenMode} data-split={sourceVisible}>
-      {!zenMode && treePaneOpen && !sourceVisible && (
+    <div
+      className="study-space study-tutor"
+      data-zen={zenMode}
+      data-split={sourceVisible}
+      data-spatial-state={spatial.state}
+      data-testid="tutor-workspace"
+    >
+      {showOutlineRail && (
         <aside className="study-outline" aria-label={zh ? '课程目录' : 'Outline'}>
           {renderOutlineContent()}
         </aside>
-      )}
-      {sourceVisible && (
-        <div className="study-source" ref={sourceHost}>
-          <SourcePane
-            course={course}
-            pageId={activePageId}
-            highlightCite={highlightCite} quote={sourceQuote}
-            onClose={closeSource}
-            onRunAsyncJob={onRunAsyncJob}
-            onOpenSettings={onOpenSettings}
-            lang={lang}
-            className="h-full"
-          />
-        </div>
       )}
       <section className="study-lesson">
         <header className="study-between study-lesson-header">
@@ -877,42 +908,13 @@ export function TutorView({
                 title={zh ? '切换课程目录' : 'Toggle outline'}
                 onClick={openTree}
               >
-                {treePaneOpen && !sourceVisible ? <PanelLeftClose size={18} /> : <ListTree size={18} />}
+                {showOutlineRail ? <PanelLeftClose size={18} /> : <ListTree size={18} />}
               </button>
             )}
             <h1>{detail?.concept.title || conceptMap.get(selectedConceptId ?? -1)?.title || (zh ? '选择考点' : 'Select a topic')}</h1>
             {detail?.concept.locked ? <Lock size={15} aria-label={zh ? '已锁定' : 'Locked'} /> : null}
           </div>
           <div className="study-row study-utilities">
-            <button type="button" data-testid="tutor-lab-toggle" className="study-quiet" aria-pressed={problemLab}
-              disabled={submitting || loadingTutor} onClick={() => {
-                loadedConceptKeyRef.current = null;
-                setProblemLab(v => !v);
-              }}>
-              {problemLab ? zh ? '回到课堂' : 'Live class' : zh ? '分步做题' : 'Problem lab'}
-            </button>
-            <button
-              type="button"
-              title={zh ? '切换严格或自由模式' : 'Switch coach mode'}
-              onClick={() => onChangeCoachMode(activeCoachMode === 'strict' ? 'free' : 'strict')}
-              className="study-quiet"
-              disabled={submitting}
-            >
-              {activeCoachMode === 'strict' ? zh ? '严师闯关' : 'Strict' : zh ? '自由探索' : 'Free'}
-            </button>
-            {selectedConceptId && (
-              <button
-                type="button"
-                aria-label={zh ? '长期复习' : 'Evergreen review'}
-                aria-pressed={evergreen}
-                title={zh ? '常青星标 · 长期目标留存 80%' : 'Evergreen · 80% target retention'}
-                className="study-icon"
-                disabled={evergreenBusy || loadingTutor}
-                onClick={toggleEvergreen}
-              >
-                <Star size={17} fill={evergreen ? 'currentColor' : 'none'} />
-              </button>
-            )}
             <button
               type="button"
               data-testid="tutor-zen-toggle"
@@ -939,6 +941,38 @@ export function TutorView({
               </button>
               {menuOpen && (
                 <div className="study-menu">
+                  <button
+                    type="button"
+                    data-testid="tutor-lab-toggle"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      loadedConceptKeyRef.current = null;
+                      setProblemLab(v => !v);
+                    }}
+                  >
+                    <Layers size={16} />
+                    {problemLab ? (zh ? '回到教材板书' : 'Back to textbook board') : (zh ? '切换分步做题台' : 'Switch to problem lab')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onChangeCoachMode(activeCoachMode === 'strict' ? 'free' : 'strict');
+                    }}
+                  >
+                    <Zap size={16} />
+                    {activeCoachMode === 'strict' ? (zh ? '切为自由探索模式' : 'Switch to free mode') : (zh ? '切为严师闯关模式' : 'Switch to strict mode')}
+                  </button>
+                  {selectedConceptId && (
+                    <button
+                      type="button"
+                      disabled={evergreenBusy || loadingTutor}
+                      onClick={() => { setMenuOpen(false); void toggleEvergreen(); }}
+                    >
+                      <Star size={16} fill={evergreen ? 'currentColor' : 'none'} />
+                      {evergreen ? (zh ? '取消长期常青复习' : 'Remove evergreen') : (zh ? '标为长期常青复习' : 'Mark evergreen')}
+                    </button>
+                  )}
                   {tutor && (
                     <button
                       type="button"
@@ -996,6 +1030,63 @@ export function TutorView({
             </div>
           </div>
         </header>
+        {/* Ultra-light contextual knowledge line: 前置 ×N · 当前考点 · 后续 ×N */}
+        {selectedConceptId !== null && (detail || conceptMap.has(selectedConceptId)) && (
+          <div className="study-lineage-bar" data-testid="contextual-lineage-bar">
+            <button
+              type="button"
+              className="study-lineage-trigger"
+              aria-expanded={lineageOpen}
+              onClick={() => setLineageOpen(v => !v)}
+            >
+              <span>{zh ? `前置 ×${currentConceptPrereqs.length}` : `Prereqs ×${currentConceptPrereqs.length}`}</span>
+              <span aria-hidden>·</span>
+              <strong>{detail?.concept.title || conceptMap.get(selectedConceptId)?.title}</strong>
+              <span aria-hidden>·</span>
+              <span>{zh ? `后续 ×${currentConceptDependents.length}` : `Next ×${currentConceptDependents.length}`}</span>
+              {isVerifiedMastery(conceptMap.get(selectedConceptId)?.verified_mastery ?? detail?.concept.verified_mastery) && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="study-lineage-verified">{zh ? '已独立掌握' : 'Verified'}</span>
+                </>
+              )}
+              <ChevronDown size={13} className={lineageOpen ? 'rotate-180' : ''} />
+            </button>
+            {lineageOpen && (
+              <div className="study-lineage-pop">
+                {currentConceptPrereqs.length > 0 && (
+                  <div className="study-lineage-group">
+                    <span className="study-caption">{zh ? '前置考点' : 'Prerequisites'}</span>
+                    <div className="study-row">
+                      {currentConceptPrereqs.map(p => (
+                        <button key={p.id} type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onSelectConcept(p.id); }}>
+                          {p.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {currentConceptDependents.length > 0 && (
+                  <div className="study-lineage-group">
+                    <span className="study-caption">{zh ? '后续延伸' : 'Leads to'}</span>
+                    <div className="study-row">
+                      {currentConceptDependents.slice(0, 6).map(d => (
+                        <button key={d.id} type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onSelectConcept(d.id); }}>
+                          {d.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {onOpenGraph && (
+                  <button type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onOpenGraph(); }}>
+                    {zh ? '查看课程完整知识图谱 →' : 'Open full course knowledge map →'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {topicPlan && (
           <div className="study-plan study-between" data-testid="topic-plan">
             <span><b>{topicPlan.minutes} min</b> · {topicPlan.firstStepOnly
@@ -1029,9 +1120,27 @@ export function TutorView({
               )}
             </div>
           ) : tutor.live ? (
-            <LiveClassroom key={tutor.session.id} tutor={tutor} pages={pagesForMd} mode={activeCoachMode}
-              settings={settings} lang={lang} draft={replyTextDraft} onSettings={onOpenSettings}
-              onOpenPage={handleOpenCitation} onNextTopic={nextTopic ? () => onSelectConcept(nextTopic.id) : undefined}
+            <LiveClassroom
+              key={tutor.session.id}
+              tutor={tutor}
+              scopeId={scopeId}
+              pages={pagesForMd}
+              mode={activeCoachMode}
+              settings={settings}
+              lang={lang}
+              draft={replyTextDraft}
+              onSettings={onOpenSettings}
+              onOpenPage={handleOpenCitation}
+              onNextTopic={nextMainTopic ? () => onSelectConcept(nextMainTopic.id) : undefined}
+              onCheckingChange={setCheckingState}
+              onLiveActivityChange={onLiveActivityChange}
+              studyStatus={conceptMap.get(selectedConceptId ?? -1) ?? detail?.concept}
+              onOpenLanPairing={onOpenLanPairing}
+              onOpenAudioBrief={onOpenAudioBrief}
+              onVerifiedOrSkipped={() => {
+                void onRefreshOutline();
+                onDataChanged?.();
+              }}
               onResult={result => {
                 applyTutorResponse(result);
                 if (result.session.status === 'completed' && tutor.session.status !== 'completed') {
@@ -1039,7 +1148,8 @@ export function TutorView({
                   void onRefreshOutline();
                   onDataChanged?.();
                 }
-              }} />
+              }}
+            />
           ) : isQuickCard && quickCard ? (
             <div data-testid="quick-card-view" className="study-stack">
               {[
@@ -1663,6 +1773,23 @@ export function TutorView({
         )}
       </section>
 
+      {/* State B: Right-hand PDF / Source Page Pane (~45%) paired with Central Board (~55%) */}
+      {sourceVisible && (
+        <div className="study-source" ref={sourceHost} data-testid="source-split-pane">
+          <SourcePane
+            course={course}
+            pageId={activePageId}
+            highlightCite={highlightCite}
+            quote={sourceQuote}
+            onClose={closeSource}
+            onRunAsyncJob={onRunAsyncJob}
+            onOpenSettings={onOpenSettings}
+            lang={lang}
+            className="h-full"
+          />
+        </div>
+      )}
+
       {/* Concept Edit Modal */}
       {editMounted && (
         <Suspense fallback={null}>
@@ -1707,9 +1834,9 @@ export function TutorView({
         {renderOutlineContent(() => setOutlineMobileOpen(false))}
       </VaulDrawerShell>
 
-      {/* Mobile Source Bottom Drawer (portaled outside [data-drawer-canvas]) */}
+      {/* Narrow-screen / High-DPI Source Overlay Drawer (never squeezes 3 cramped columns) */}
       <VaulDrawerShell
-        open={sourceMode === 'drawer' && sourceAvailable}
+        open={spatial.sourcePresentation === 'overlay' && sourceAvailable}
         onClose={closeSource}
         overlayId="tutor-mobile-source"
         side="bottom"

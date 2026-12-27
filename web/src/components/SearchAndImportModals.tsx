@@ -9,8 +9,9 @@ import { MaterialSources } from './preferences/MaterialSources';
 import { PaperSources, SplitItems } from './preferences/PaperSources';
 import { Panel } from './preferences/Panel';
 import { PortableSnapshots } from './preferences/PortableSnapshots';
+import { NaiwaPackageImport } from './CourseHealthAndPackage';
 
-export type ImportDrawerTab = 'import' | 'folders' | 'papers' | 'snapshot';
+export type ImportDrawerTab = 'import' | 'folders' | 'papers' | 'snapshot' | 'naiwa';
 type Report = { course: string; stats: IngestStats & PaperSplitResult };
 
 export function ImportDrawer({
@@ -41,7 +42,7 @@ export function ImportDrawer({
   const pending = useRef(false);
   const visible = useRef(open);
   const resultRef = useRef<HTMLDivElement>(null);
-  const active = hasTarget || tab === 'snapshot' ? tab : 'import';
+  const active = hasTarget || tab === 'snapshot' || tab === 'naiwa' ? tab : 'import';
 
   useEffect(() => {
     visible.current = open;
@@ -112,6 +113,7 @@ export function ImportDrawer({
             { id: 'papers' as const, label: zh ? '拆卷' : 'Papers' },
           ] : []),
           { id: 'snapshot', label: zh ? 'ZIP 迁移' : 'ZIP transfer', compact: 'ZIP' },
+          { id: 'naiwa', label: '.naiwa' },
         ]}
         active={active} onTab={selectPage} onClose={close} locked={restoring} tabsDisabled={busy}
         persistent={{
@@ -128,6 +130,11 @@ export function ImportDrawer({
         {active === 'snapshot' && (
           <PortableSnapshots key={course} lang={lang} course={course} courseNames={courseNames}
             onLibraryRestored={onLibraryRestored} busy={restoring} setBusy={setRestoring} />
+        )}
+        {active === 'naiwa' && (
+          <section className="nw-form-card">
+            <NaiwaPackageImport courseNames={courseNames} lang={lang} onImported={onImported} onBusy={setRestoring} />
+          </section>
         )}
       </Panel>
     </VaulDrawerShell>

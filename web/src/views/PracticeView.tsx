@@ -9,13 +9,12 @@ import { prepareRetest } from '@/lib/antiFakeMastery';
 import { buildClozeDeck, reviewPresentation } from '@/lib/clozeEngine';
 import { ConfidencePicker, useRecallClock } from '@/components/RecallControls';
 import { ClozeRecall } from '@/components/ClozeRecall';
-import { EMPTY_ASSETS } from '@/lib/assets';
 import { DraftSlot, useDraft } from '@/components/ui/DraftSlot';
 import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight, ArrowRightLeft, BookOpenCheck, Brain, CheckCircle2, ChevronDown,
-  Clock3, Eye, FileText, PenLine, Scan, Layers, Loader2, RefreshCw, Sparkles, Star, Tag, Zap,
+  ArrowRight, ArrowRightLeft, BookOpenCheck, Brain, CheckCircle2, ChevronDown, ClipboardCheck,
+  Clock3, Eye, FileText, PenLine, Scan, Layers, Loader2, RefreshCw, ShieldAlert, Shuffle, Sparkles, Star, Tag, Zap,
 } from 'lucide-react';
 import { apiPost, getMediaUrl } from '@/lib/api';
 import { MASTERY_LEVELS, PRACTICE_STEPS } from '@/lib/i18n';
@@ -23,11 +22,12 @@ import type {
   Lang,
   MasteryLevel,
   MediaItem,
-
   MistakeTag,
+  OutlineResponse,
   PracticeState,
   SrsCard,
 } from '@/lib/types';
+import { BlindTestPanel, ErrorProfilePanel, RemediationPanel } from '@/components/ReviewV62Panels';
 import { formatDueRelative, getLocalTimezone } from '@/lib/utils';
 import { planCheckpoint, submitKey, type PracticeFocusPlan } from '@/lib/studyFlow';
 import { HandwritingInput, StudyComparison, StudySteps } from '@/components/StudyPrimitives';
@@ -39,7 +39,7 @@ import { SourcePane } from '@/components/SourcePane';
 import { useSourceLayout } from '@/lib/useSourceLayout';
 
 import { NumberFlow } from '@/components/ui/NumberFlow';
-import { EmptyIllustration } from '@/components/ui/OpticalBadge';
+import { NaiWaReviewEmpty } from '@/components/NaiWaReviewEmpty';
 
 import { InlineMediaText } from '@/components/ui/InlineMediaText';
 import { PrismImageLightbox } from '@/components/ui/PrismPrimitives';
@@ -47,11 +47,14 @@ import { toast } from '@/components/ui/sonner';
 import '@/styles/study.css';
 
 const tabs = [
-  { id: 'drill', zh: '分步练习', en: 'Practice', Icon: BookOpenCheck },
-  { id: 'fsrs', zh: '到期闪卡', en: 'Due cards', Icon: Layers },
+  { id: 'fsrs', zh: '到期复习', en: 'Due cards', Icon: Layers },
+  { id: 'remediation', zh: '卡壳补救', en: 'Remediation', compact: 'Catch up', Icon: ShieldAlert },
+  { id: 'blind', zh: '跨章盲测', en: 'Blind test', Icon: Shuffle },
+  { id: 'errors', zh: '错因档案', en: 'Error profile', compact: 'Errors', Icon: Tag },
+  { id: 'drill', zh: '分步刷题', en: 'Practice', Icon: BookOpenCheck },
   { id: 'cloze', zh: '挖空回忆', en: 'Cloze', Icon: Brain },
 ] as const;
-type PracticeTab = typeof tabs[number]['id'];
+export type PracticeTab = typeof tabs[number]['id'];
 
 const Scratchpad = lazy(() => import('@/components/canvas/Scratchpad'));
 const OcclusionEditor = lazy(() => import('@/components/canvas/OcclusionEditor'));
@@ -80,9 +83,11 @@ export interface PracticeViewProps {
   scopeId: string;
   initialCardId?: number | null;
   course: string;
-  initialSubTab?: 'drill' | 'fsrs';
+  outline?: OutlineResponse | null;
+  initialSubTab?: PracticeTab;
   onDueCountChange: (count: number) => void;
   onJumpToConcept: (conceptId: number) => void;
+  onOpenMock?: () => void;
   onRunLens?: (lensId: string, opts?: { conceptId?: number | null; questionId?: number | null; topic?: string }) => void;
   onRunAsyncJob: <T>(
     task: string,
@@ -102,10 +107,11 @@ export interface PracticeViewProps {
 }
 
 export function PracticeView({
-  course, scopeId, initialCardId,
-  initialSubTab = 'drill',
+  course, scopeId, initialCardId, outline,
+  initialSubTab = 'fsrs',
   onDueCountChange,
   onJumpToConcept,
+  onOpenMock,
   onRunLens,
   onRunAsyncJob,
   onOpenSettings,
@@ -190,7 +196,7 @@ export function PracticeView({
   }, [course]);
   const [showRadar, setShowRadar] = useState(false);
   const [radarRevision, setRadarRevision] = useState(0);
-  const [loadingFsrs, setLoadingFsrs] = useState(false);
+  const [loadingFsrs, setLoadingFsrs] = useState(true);
   const [generatingCards, setGeneratingCards] = useState(false);
   const [flipped, setFlipped] = useState(false);
   const [reviewTag, setReviewTag] = useState<MistakeTag | ''>('');
@@ -203,7 +209,8 @@ export function PracticeView({
   } | null>(null);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; meta?: string } | null>(null);
-  const cardBusy = loadingFsrs || generatingCards || submittingReview || evergreenBusy || planBusy;
+  const queueLoading = loadingFsrs && (subTab === 'fsrs' || subTab === 'cloze');
+  const cardBusy = queueLoading || generatingCards || submittingReview || evergreenBusy || planBusy;
   const cardClock = useRecallClock(subTab === 'fsrs' && !!cards.length && !flipped && !cardBusy);
   const statusVersion = useRef(0);
   const clearDraft = useCallback(() => {
@@ -314,8 +321,8 @@ export function PracticeView({
   }, [loadPracticeStatus]);
 
   useEffect(() => {
-    if (subTab === 'drill') setShowRadar(false);
-    else void loadFsrs();
+    if (subTab === 'fsrs' || subTab === 'cloze') void loadFsrs();
+    else setShowRadar(false);
   }, [subTab, loadFsrs]);
 
 
@@ -587,18 +594,20 @@ export function PracticeView({
       const hasQuestions = state.total_count > 0;
       return (
         <article className="study-stack study-start">
-          <div className="study-row study-eyebrow">
-            <BookOpenCheck size={18} />
-            {zh ? `${state.total_count} 道原题` : `${state.total_count} questions`}
+          <div className="study-start-intro">
+            <div className="study-row study-eyebrow">
+              <BookOpenCheck size={18} />
+              {zh ? `${state.total_count} 道原题` : `${state.total_count} ${state.total_count === 1 ? 'question' : 'questions'}`}
+            </div>
+            <h2>{hasQuestions ? zh ? '先读题，再一步步写出答案。' : 'Read, reason, then check your answer.'
+              : zh ? '这门课还没有练习题' : 'No practice questions yet'}</h2>
+            <p>
+              {hasQuestions ? zh ? '按复习优先级选题。先写思路，再对照标答逐行检查。'
+                : 'Start with a priority question. Write your approach before comparing your work line by line.'
+                : zh ? '导入题目后可在这里练习，也可以先试试到期闪卡。'
+                  : 'Import questions to practice here, or review your cards.'}
+            </p>
           </div>
-          <h2>{hasQuestions ? zh ? '先读题，再一步步写出答案。' : 'Read, reason, then check your answer.'
-            : zh ? '这门课还没有练习题' : 'No practice questions yet'}</h2>
-          <p>
-            {hasQuestions ? zh ? '按复习优先级选题。先写思路，再对照标答逐行检查。'
-              : 'Start with a priority question. Write your approach before comparing your work line by line.'
-              : zh ? '导入题目后可在这里练习，也可以先试试到期闪卡。'
-                : 'Import questions to practice here, or review your cards.'}
-          </p>
           {hasQuestions ? (
             <>
               <StudySteps labels={PRACTICE_STEPS} current={0} lang={lang} />
@@ -877,8 +886,10 @@ export function PracticeView({
       <section className="study-stack" data-testid={subTab === 'cloze' ? 'cloze-view' : undefined}>
         <header className="study-between study-cards-header">
           <div className="study-row">
-            <span className="study-eyebrow">
-              {lead ? (zh ? '指定复习 · ' : 'Focused · ') + leading.length : planId ? zh ? '计划闪卡' : 'Scheduled task' : <><NumberFlow value={count} /> {zh ? '张待复习' : 'due'}</>}
+            <span className="study-eyebrow study-recall-count">
+              {lead ? (zh ? '指定复习 · ' : 'Focused · ') + leading.length : planId ? zh ? '计划闪卡' : 'Scheduled task'
+                : !count && (queueLoading || queueFailed) ? (zh ? '到期队列' : 'Due queue')
+                : <><NumberFlow value={count} /> {zh ? '张待复习' : 'due'}</>}
             </span>
             {lastReviewedInfo && (
               <div data-testid="fsrs-last-due" role="status" className="study-caption study-row">
@@ -938,22 +949,22 @@ export function PracticeView({
             <Loader2 size={16} className="animate-spin" />{zh ? '正在更新队列…' : 'Updating queue…'}
           </div>
         ) : !currentCard || (subTab === 'cloze' && !currentCloze) ? (
-          <div className="study-empty" role="status">
-            <EmptyIllustration src={EMPTY_ASSETS.redcardClear} />
-            <h2>
-              {subTab === 'cloze' ? zh ? '暂无适合挖空的到期卡片' : 'No due cards available for cloze'
+          <NaiWaReviewEmpty
+            pose={subTab === 'cloze' ? 'thinking' : 'clear'}
+            title={subTab === 'cloze' ? zh ? '暂无适合挖空的到期卡片' : 'No due cards available for cloze'
                 : drillFilters.only_mistakes || drillFilters.min_stars
                   ? zh ? '当前筛选下没有到期卡片' : 'No due cards match these filters'
                   : zh ? '到期卡片已清空' : 'All caught up'}
-            </h2>
-            <p className="study-caption">
-              {zh ? '学通小节后，核心知识、易错点和关联原题会自动加入复习。'
-                : 'Passed lessons add key ideas, pitfalls and linked questions automatically.'}
-            </p>
+            detail={subTab === 'cloze'
+              ? (zh ? '带有答案关键词的到期卡片会出现在这里，也可以先做分步练习。'
+                : 'Due cards with recall keywords appear here. You can practice questions in the meantime.')
+              : (zh ? '学通小节后，核心知识、易错点和关联原题会自动加入复习。'
+                : 'Passed lessons add key ideas, pitfalls and linked questions automatically.')}
+          >
             <button type="button" className="study-secondary" onClick={() => setSubTab('drill')}>
-              {zh ? '回到练习' : 'Practice'} <ArrowRight size={16} />
+              {zh ? '分步刷题' : 'Practice questions'} <ArrowRight size={16} />
             </button>
-          </div>
+          </NaiWaReviewEmpty>
         ) : subTab === 'cloze' && currentCloze ? (
           <ClozeRecall
             key={course + '/' + currentCloze.cardId + '/' + clozeIdx}
@@ -1134,7 +1145,8 @@ export function PracticeView({
         </div>
       )}
       <section className="study-practice-main">
-        <header className="study-between study-practice-header">
+        <header className="study-practice-header">
+          <div className="study-review-strip" data-testid="review-mode-rail">
           <div role="tablist" aria-label={zh ? '练习方式' : 'Practice mode'} className="study-tabs">
             {tabs.map(({ id, Icon, ...tab }, index) => (
               <button
@@ -1160,15 +1172,27 @@ export function PracticeView({
                   setSubTab(tabs[next].id);
                 }}
               >
-                <Icon size={16} aria-hidden />{id === 'fsrs' && cardPlan ? zh ? '计划闪卡' : 'Plan card' : tab[lang]}
+                <Icon size={16} aria-hidden />
+                {!zh && 'compact' in tab ? (
+                  <>
+                    <span className="study-tab-long">{tab.en}</span>
+                    <span className="study-tab-short" title={tab.en}>{tab.compact}</span>
+                  </>
+                ) : <span>{id === 'fsrs' && cardPlan ? zh ? '计划闪卡' : 'Plan card' : tab[lang]}</span>}
               </button>
             ))}
           </div>
+            {onOpenMock && (
+              <button type="button" className="study-review-mock" data-testid="review-open-mock" onClick={onOpenMock}>
+                <ClipboardCheck size={16} aria-hidden /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
+              </button>
+            )}
+          </div>
           {subTab === 'drill' && step > 0 && (
-            <span className="study-caption">
+            <p className="study-caption study-practice-mode">
               {state?.practice_remaining ? zh ? `队列余 ${state.practice_remaining} 题 · ` : `${state.practice_remaining} left · ` : ''}
               {closedBook ? zh ? '闭卷练习' : 'Closed book' : zh ? '开卷练习' : 'Open book'}
-            </span>
+            </p>
           )}
         </header>
         {planId && cardPlan && !reviewedPlanCard && (
@@ -1198,18 +1222,26 @@ export function PracticeView({
               : zh ? '最后一题' : 'Last question'}
           </aside>
         )}
-        <div
-          id="practice-content"
-          role="tabpanel"
-          ref={sheetRef}
-          tabIndex={0}
-          aria-labelledby={`practice-tab-${subTab}`}
-          className="study-sheet"
-          aria-busy={subTab === 'drill' ? busy : cardBusy}
-        >
-          {subTab === 'drill' ? renderDrill() : renderCards()}
-        </div>
-        {subTab !== 'drill' && !editing && (
+        {subTab === 'remediation' ? (
+          <RemediationPanel key={scopeId} course={course} scopeId={scopeId} lang={lang} onJumpToConcept={onJumpToConcept} onProgress={notifyProgress} />
+        ) : subTab === 'blind' ? (
+          <BlindTestPanel key={scopeId} course={course} scopeId={scopeId} lang={lang} onProgress={notifyProgress} />
+        ) : subTab === 'errors' ? (
+          <ErrorProfilePanel course={course} concepts={outline?.concepts ?? []} lang={lang} />
+        ) : (
+          <div
+            id="practice-content"
+            role="tabpanel"
+            ref={sheetRef}
+            tabIndex={0}
+            aria-labelledby={`practice-tab-${subTab}`}
+            className="study-sheet"
+            aria-busy={subTab === 'drill' ? busy : cardBusy}
+          >
+            {subTab === 'drill' ? renderDrill() : renderCards()}
+          </div>
+        )}
+        {(subTab === 'fsrs' || subTab === 'cloze') && !editing && (
           <details
             className="study-details study-radar"
             data-testid="mistake-radar"

@@ -222,7 +222,7 @@ def _page(page, zh, cid=None):
     return _turn(prompt, passage, zh, page=page, cid=cid)
 
 
-def _card(db, course, row, zh):
+def _card(db, course, row, zh, pool):
     cid = row["id"]
     latest = db.execute(
         "SELECT mistake_tag FROM review_logs WHERE card_id=? ORDER BY review_time_ms DESC,id DESC LIMIT 1",
@@ -245,6 +245,8 @@ def _card(db, course, row, zh):
             return
         if anchor["page_id"] is not None:
             pid = anchor["page_id"]
+            if pid in pool.pages:
+                return
             page = db.execute(_PUBLIC_PAGES + " AND p.id=?", (course, pid)).fetchone()
             if (
                 not page
@@ -269,7 +271,7 @@ def _card(db, course, row, zh):
             ) AND '('||p.filename||' p.'||p.num||')'=? ORDER BY p.id LIMIT 1""",
             (course, row["concept_id"], row["source_ref"]),
         ).fetchone()
-        if not page:
+        if not page or page["id"] in pool.pages:
             return
         if kind in ("reasoning", "transfer"):
             # Recover the actual exercise behind a generated reasoning prompt.
@@ -286,24 +288,28 @@ def _card(db, course, row, zh):
 
 
 def _candidates(db, course, today, zh, timezone):
+    from .verification import Pool
+
+    pool = Pool(db, course)
     if today:
         for card in srs.due_cards(
             db, course, datetime.now(UTC), _LIMIT, timezone=timezone
         ):
-            yield _card(db, course, card, zh)
+            yield _card(db, course, card, zh, pool)
         return
     for q in db.execute(
         _QUESTIONS
         + " AND q.parent IS NULL AND q.label='' ORDER BY q.frequency DESC,q.id LIMIT ?",
         (course, _LIMIT),
     ):
-        yield _question(q, zh)
+        if q["id"] not in pool.held:
+            yield _question(q, zh)
     for card in db.execute(
         """SELECT * FROM available_cards WHERE course=? AND question_id IS NULL
            ORDER BY due_at,id LIMIT ?""",
         (course, _LIMIT),
     ):
-        yield _card(db, course, card, zh)
+        yield _card(db, course, card, zh, pool)
     for page in db.execute(
         _PUBLIC_PAGES
         + """ AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.page_id=p.id)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, CalendarDays, FileSearch, FolderPlus, Loader2, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, CalendarDays, FileSearch, FolderOpen, FolderPlus, Loader2, Plus, Trash2 } from 'lucide-react';
 import { apiPost } from '@/lib/api';
+import { hasNativeFolderPicker, pickNativeFolder } from '@/lib/desktop';
 import type { CourseInfo, IngestPreview, Lang, MaterialLayer, MaterialPreview } from '@/lib/types';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
@@ -55,7 +56,7 @@ function CourseSettings({ setup, change, lang }: {
             onChange={e => change({ ...setup, daily_hours: Number(e.target.value) })} />
         </label>
       </div>
-      <div className="nw-form-actions">
+      <div className="nw-form-actions nw-date-options">
         {[3, 7, 14, 30].map(days => (
           <button type="button" key={days} className="nw-form-button plain" onClick={() => setDate(days)}>
             +{days}{zh ? ' 天' : 'd'}
@@ -282,7 +283,7 @@ export function MaterialIntake({
             </p>}
           </section>
         )}
-        <section className="nw-form-card">
+        <section className="nw-form-card nw-form-folders">
           <SectionTitle icon={FolderPlus} action={
             <button type="button" className="nw-form-button plain" onClick={() => setDirs(old => [...old, ''])}>
               <Plus size={15} aria-hidden />{zh ? '添加目录' : 'Add folder'}
@@ -303,6 +304,22 @@ export function MaterialIntake({
                   e.preventDefault();
                   setDirs(old => old.flatMap((p, i) => index === i ? lines : [p]));
                 }} />
+              {hasNativeFolderPicker() && (
+                <button
+                  type="button"
+                  className="nw-form-button"
+                  data-testid={`native-pick-folder-${index}`}
+                  onClick={async () => {
+                    const picked = await pickNativeFolder();
+                    if (picked) {
+                      setDirs(old => old.map((p, i) => index === i ? picked : p));
+                    }
+                  }}
+                >
+                  <FolderOpen size={15} aria-hidden />
+                  {zh ? '选择文件夹…' : 'Browse…'}
+                </button>
+              )}
               {dirs.length > 1 && (
                 <button type="button" className="nw-form-button plain icon" aria-label={(zh ? '移除目录 ' : 'Remove folder ') + (index + 1)}
                   onClick={() => setDirs(old => old.filter((_, i) => i !== index))}>

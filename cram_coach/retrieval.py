@@ -138,6 +138,8 @@ def question_context(db, course, qid, budget):
 
 def _dictionary(db, course, cid, primary, budget, terms=()):
     """Stream one visible passage per prerequisite, within the caller's budget."""
+    from .ingest import OCR_LABEL
+
     if not cid or budget < 32:
         return []
     rows = db.execute(
@@ -170,7 +172,9 @@ def _dictionary(db, course, cid, primary, budget, terms=()):
     for i, row in enumerate(picks):
         targets = [*terms, row.pop("term")]
         share = budget // (len(picks) - i)
-        quote = window(row["body"], targets, share)
+        quote = window(row["body"].partition(OCR_LABEL)[0], targets, share)
+        if not quote.strip():
+            continue
         partial = len(quote) < len(row["body"])
         result.append(dict(row, body=quote, partial=partial, hop=2))
         budget -= len(quote)
@@ -268,6 +272,9 @@ def recall(
         )
     if requested:
         raise ValueError("Unrelated page")
+    from .ingest import OCR_LABEL
+    from .verification import Pool
+
     pages = []
     truncated = False
     included = set()
@@ -301,11 +308,15 @@ def recall(
 
             status("evidence", evidence_hops=hops)
         body = window(
-            row["body"], terms, min(6000, budget), offset=passages.get(pid, 0)
+            row["body"].partition(OCR_LABEL)[0], terms, min(6000, budget), offset=passages.get(pid, 0)
         )
         partial = len(body) != len(row["body"])
         pages.append(dict(row, body=body, partial=partial, **tier_metadata(tiers[pid])))
         pages.extend(refs)
         budget -= len(body)
         truncated |= partial or any(ref["partial"] for ref in refs)
+    if pages:
+        Pool(db, course).sanitize(db, pages)
+        truncated |= any(p["partial"] for p in pages)
+        pages = [p for p in pages if p["body"].strip()]
     return pages, truncated

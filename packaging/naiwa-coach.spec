@@ -5,10 +5,17 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 root = Path(SPECPATH).parent
 package = root / "cram_coach"
+host = root / "build" / "webview2" / "host"
 data = [
     (str(package / "static"), "cram_coach/static"),
     (str(package / "glossary.tsv"), "cram_coach"),
 ]
+# These .NET assemblies and their native loader are used by a separate
+# Windows GUI process. Do not let PyInstaller rewrite or relocate them.
+for file in ("NaiWa.Window.exe", "NaiWa.Window.exe.config",
+             "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
+             "WebView2Loader.dll", "LICENSE.txt", "NOTICE.txt"):
+    data.append((str(host / file), "cram_coach/window"))
 for sample in ("Atlas/sail.md", "Harbor/field.md", "Harbor/margin.md",
                "Orbit/questions.md", "Sentinel/workbook.md"):
     path = package / "demo" / sample
@@ -31,7 +38,7 @@ exe = EXE(
     a.datas,
     [],
     name="NaiWa-Coach",
-    console=True,
+    console=False,
     upx=False,
     icon=str(root / "docs" / "assets" / "app-icon.ico"),
 )

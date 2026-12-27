@@ -153,7 +153,7 @@ def _related_topic(db, course, nodes, target):
     return None
 
 
-def _clues(db, course, cid):
+def _clues(db, course, cid, protected):
     """Pair a formula only with a condition on its own public page."""
     best, best_score = dict(formula=None, condition=None, core=None), 0
     for page in db.execute(
@@ -165,6 +165,8 @@ def _clues(db, course, cid):
            ORDER BY cp.position,p.id LIMIT 12""",
         (cid, course),
     ):
+        if page["page_id"] in protected:
+            continue
         anchor = (page["anchor"] or "").strip()
         core = _source(page, anchor) if anchor and not _STOP.search(anchor) else None
         formula = condition = None
@@ -329,11 +331,15 @@ def trace(db, course, args, scope_id, rows, topology, counts):
     path = chain if len(chain) <= MAX_STEPS else [chain[0], *chain[1 - MAX_STEPS :]]
     if "plan" in args:
         return dict(scope_id=scope_id, **_plan(db, course, args, path))
+    from .verification import Pool
+
+    pool = Pool(db, course)
+    questions = _questions(db, course, path, args.get("question_id"))
     return dict(
         scope_id=scope_id,
         concept_id=target,
         related=related is not None,
         omitted=len(chain) - len(path),
-        steps=[dict(id=cid, **_clues(db, course, cid)) for cid in path],
-        questions=_questions(db, course, path, args.get("question_id")),
+        steps=[dict(id=cid, **_clues(db, course, cid, pool.pages)) for cid in path],
+        questions=[q for q in questions if q["question_id"] not in pool.held],
     )

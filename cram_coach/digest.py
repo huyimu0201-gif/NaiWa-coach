@@ -8,6 +8,9 @@ from .db import connect
 
 
 def originals(db, course, cid=None):
+    from .verification import Pool
+
+    held = Pool(db, course).held
     scope = (
         """ AND (q.concept_id=? OR (q.concept_id IS NULL AND EXISTS
     (SELECT 1 FROM concept_pages m WHERE m.page_id=q.page_id AND m.concept_id=?)))"""
@@ -25,6 +28,7 @@ def originals(db, course, cid=None):
             {mastery.SOURCE} {scope} ORDER BY q.id""",
             (course, cid, cid) if scope else (course,),
         )
+        if row["qid"] not in held
     ]
 
 

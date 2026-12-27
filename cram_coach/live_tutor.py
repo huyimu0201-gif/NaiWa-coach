@@ -11,12 +11,14 @@ from itertools import chain
 from . import (
     engine,
     learn,
+    learning_evidence,
     mastery,
     material_tier,
     memory,
     providers,
     retrieval,
     sprint,
+    verification,
 )
 
 SECTIONS = ("直觉与定义", "推理与例题", "辨析与迁移")
@@ -51,7 +53,7 @@ _PRIVATE = re.compile(
 )
 
 
-def _excerpts(db, node, budget):
+def _excerpts(db, node, budget, pool):
     rows = db.execute(
         """SELECT p.id,p.filename,p.file_id,p.num,p.title,p.anchor,substr(p.body,1,6000) body,
           coalesce(t.tier,'T1') tier,
@@ -73,7 +75,7 @@ def _excerpts(db, node, budget):
             # the pre-question lecture and this topic's public stems belong
             # in a classroom. Never pass through the rest of the page.
             items = db.execute(
-                """SELECT stem,concept_id FROM active_questions
+                """SELECT id,stem,concept_id FROM active_questions
                    WHERE page_id=? AND course=? AND label='' AND parent IS NULL ORDER BY id""",
                 (row["id"], node["course"]),
             )
@@ -84,12 +86,16 @@ def _excerpts(db, node, budget):
                 r"(?:Q(?:uestion)?\s*[:：]|\d+[.、])\s*$", "", body, flags=re.I
             )
             for item in chain((first,), items):
+                if item["id"] in pool.held:
+                    continue
                 if item["concept_id"] in (None, node["id"]):
                     prompt = material_tier.public_text(item["stem"])
                     if prompt:
                         prompts.append(prompt[:400])
                 if len(prompts) == 3:
                     break
+        if row["id"] in pool.pages:
+            body = ""
         facts = [
             s.strip()
             for s in material_tier.public_text(body).splitlines()
@@ -97,7 +103,7 @@ def _excerpts(db, node, budget):
         ]
         anchor = (row["anchor"] or "").strip()
         if (
-            anchor
+            anchor and row["id"] not in pool.pages
             and anchor != row["title"]
             and (not row["has_items"] or anchor in body or anchor == node["title"])
             and not _PRIVATE.search(anchor)
@@ -139,7 +145,8 @@ def _excerpts(db, node, budget):
     )
 
 
-def _bank(db, node):
+def _bank(db, node, pool):
+    from .ingest import OCR_LABEL
     rows = db.execute(
         """SELECT q.*,p.filename,p.num,p.anchor,pi.number,
           EXISTS(SELECT 1 FROM attempts a WHERE a.course=q.course AND a.qid=q.id AND a.score<100) missed
@@ -154,6 +161,8 @@ def _bank(db, node):
     )
     checks, seen = [], set()
     for row in rows:
+        if row["id"] in pool.held or row["label"] == OCR_LABEL:
+            continue
         key = engine.norm(row["stem"] + row["options"])
         if key in seen:
             continue
@@ -208,8 +217,9 @@ def _recall(sources, count):
 def _plan(db, data, course, args):
     node = learn.topic(db, course, args["id"])
     # Changing the remote context budget must never shorten the local lesson.
-    sources, truncated = _excerpts(db, node, 8000)
-    checks, size = _bank(db, node)
+    pool = verification.Pool(db, course)
+    sources, truncated = _excerpts(db, node, 8000, pool)
+    checks, size = _bank(db, node, pool)
     if not sources and checks:
         c = checks[0]
         sources.append(
@@ -217,6 +227,7 @@ def _plan(db, data, course, args):
         )
     if not sources:
         raise LookupError("No source text")
+    verification.expose(db, course, (c["stem"] for c in checks))
     if len(checks) < 3:
         checks.extend(_recall(sources, 3 - len(checks)))
     if not checks:
@@ -233,6 +244,9 @@ def _plan(db, data, course, args):
         )
     return dict(
         flow="live",
+        strategy=verification.strategy(
+            dict(node, knowledge_type=pool.types.get(node["id"])), sources[0]["quote"]
+        ),
         pages=list(dict.fromkeys(s["page_id"] for s in sources + checks)),
         sources=sources,
         checks=checks,
@@ -269,7 +283,8 @@ def _current(lesson, step):
 
 
 def public(db, course, session, lesson, turns, timezone=None):
-    _, depth = _context(db, course, session, lesson, {"timezone": timezone})
+    node, depth = _context(db, course, session, lesson, {"timezone": timezone})
+    state = learning_evidence.states(db, course).get(node["id"], learning_evidence.EMPTY_STATE)
     step = session["current_step"]
     check = _current(lesson, step)
     mode = db.execute(
@@ -285,6 +300,8 @@ def public(db, course, session, lesson, turns, timezone=None):
         coach_mode=mode,
         practice_unlocked=mode == "free" or session["status"] == "completed",
         live=dict(
+            strategy=verification.stage(lesson.get("strategy") or verification.strategy(node), step),
+            **state,
             phase=lesson["phase"],
             depth=depth,
             sections=SECTIONS[: len(lesson["checks"])],
@@ -375,6 +392,8 @@ def _handout(node, lesson, step, intent, message):
         lines.append("**原文摘录**\n> " + text)
     if second != source and intent not in ("simplify", "example"):
         lines.append(f"**关联原文**　{second['quote'][:280]} {second['cite']}")
+    if method := lesson.get("strategy"):
+        lines.append("**随堂追问**　" + verification.stage(method, step)["probe"])
     return "\n\n".join(lines)
 
 
@@ -413,13 +432,18 @@ def _material(db, node, depth, lesson, step, previous, intent, message, args):
         )
     ]
     check = _current(lesson, step)
+    method = verification.stage(lesson.get("strategy") or verification.strategy(node), step)
     return dict(
         chapter=node["chapter"],
         topic=node["title"],
         section=SECTIONS[step - 1],
-        objective=GUIDES[step - 1],
+        objective=GUIDES[step - 1] if method["knowledge_type"] == "concept" else (
+            "建立提取线索并确认必要条件。", "用例子示范，逐步让学生补全。", "撤除辅助，换情境检验迁移。"
+        )[step - 1],
         depth=depth,
         assessment=node["assessment"],
+        strategy=method,
+        error_profile=learning_evidence.context(db, node["course"], node["id"]),
         sources=[s.copy() for s in lesson["sources"]],
         recent_mistakes=misses,
         current_check=dict(stem=check["stem"][:1400], options=check["options"][:800]),
@@ -464,6 +488,9 @@ def _speak(data, material, mode, fallback, cancel, delta, answer):
         + DEPTH[material["depth"]]
         + "\n"
         + INTENTS.get(mode, material["objective"])
+        + "\n" + material["strategy"]["teaching"]
+        + "结合 error_profile 的纠正建议安排练习。随堂追问用这个方向，不要代答："
+        + material["strategy"]["probe"]
     )
     if mode == "teach" and material.get("final_section"):
         instruction += " 本段要收束整节课，补足完整例题、反例和考场易错点。"
@@ -576,6 +603,10 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
     intent = args.get("intent", "open")
     if cancel.is_set():
         return dict(error="Cancelled")
+    if intent == "test_me":
+        db.execute("BEGIN IMMEDIATE")
+        sprint.guard(db, course, "verification_start", args)
+        return verification.dispatch(db, course, "verification_start", args)
     if intent == "open":
         return _open(db, data, course, args)
     sid = args.get("session_id")
@@ -762,9 +793,14 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
         raise ValueError("Refresh stale lesson")
     for turn in pending:
         _save_turn(db, sid, *turn)
+    if intent == "skip":
+        learning_evidence.record(db, course, cid, "skipped")
+    if intent == "reveal":
+        learning_evidence.record(db, course, cid, "assisted", tag="hint_dependence")
     if intent == "answer":
         # Listening and checking are open-book. Never report an independent
         # review, even when this learner got the first question right.
+        aid = None
         if grade and lesson["attempts"] == 1:
             flags = dict(closed_book=False, timezone=args.get("timezone"))
             aid = engine.save_attempt(db, q, message, grade, flags=flags)
@@ -772,6 +808,8 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
                 db, course, q["id"], correct, flags, kind="grade", source_id=aid
             )
         if not correct:
+            tag = learning_evidence.infer((grade or {}).get("mistake_tag"), message)
+            learning_evidence.record(db, course, cid, "miss", tag=tag, attempt_id=aid)
             memory.trace(
                 db, course, "live_miss", f"{check['stem'][:160]} · {message[:120]}", cid
             )

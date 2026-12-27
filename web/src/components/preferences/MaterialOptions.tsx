@@ -202,6 +202,21 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
         : `${stats.missing_folders} folders offline. Last valid content kept.`}</p>}
       {!!stats.missing_adapter && <p className="nw-form-note warn">{zh ? `${stats.missing_adapter} 份资料缺少转换器，请尝试先转成 DOCX 或 PPTX。`
         : `${stats.missing_adapter} documents need a reader. Try DOCX or PPTX.`}</p>}
+      {stats.material_health && (
+        <div data-testid="import-material-health" className="nw-form-note">
+          <strong>{zh ? '资料健康摘要' : 'Material health'}</strong>
+          <p>
+            {[
+              stats.material_health.scan_pages ? (zh ? `扫描页 ${stats.material_health.scan_pages}（可按需转写）` : `${stats.material_health.scan_pages} scan pages`) : '',
+              stats.material_health.conflicts ? (zh ? `来源冲突 ${stats.material_health.conflicts}` : `${stats.material_health.conflicts} conflicts`) : '',
+              stats.material_health.duplicate_copies ? (zh ? `重复 ${stats.material_health.duplicate_copies}` : `${stats.material_health.duplicate_copies} duplicates`) : '',
+              stats.material_health.version_files ? (zh ? `相近版本 ${stats.material_health.version_files}` : `${stats.material_health.version_files} related versions`) : '',
+              stats.material_health.unverified_pages ? (zh ? `未核验 ${stats.material_health.unverified_pages}` : `${stats.material_health.unverified_pages} unverified`) : '',
+              stats.material_health.pending_review ? (zh ? `待核对 ${stats.material_health.pending_review}` : `${stats.material_health.pending_review} pending review`) : '',
+            ].filter(Boolean).join(' · ') || (zh ? '全部已导入资料结构完整，无异常项。' : 'All imported pages look clean.')}
+          </p>
+        </div>
+      )}
       {stats.new_t0_detected && <p className="nw-form-note">{zh ? '已发现新的 T0 必会资料。' : 'New T0 priority material detected.'}</p>}
       {(stats.warning || stats.index?.warning) && <p className="nw-form-note warn">{stats.warning || stats.index?.warning}</p>}
       {stats.index?.paused && <p className="nw-form-note">{zh ? '已保存断点。切换索引模型后，在来源目录选择「重新分章 → AI 全局分章」继续。' : 'Progress saved. Switch models and choose Re-index → AI course compiler to resume.'}</p>}

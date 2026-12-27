@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "naiwa-coach"
-version = "6.1.0"
+version = "6.2.0"
 dependencies = [
     "fsrs>=6.3.4,<7", "genanki>=0.13.1,<0.14", "tzlocal>=5",
     "pypdfium2>=5", "Pillow>=10", "pypdf", "python-docx", "python-pptx",
@@ -12,10 +12,12 @@ dependencies = [
 requires-python = ">=3.11"
 description = "NaiWa Coach — local-first study and exam practice with page citations"
 readme = "README.md"
-license = {text="MIT"}
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.12"]
+build-exe = ["pyinstaller>=6,<7; sys_platform == 'win32'"]
 documents = []
 
 [project.scripts]

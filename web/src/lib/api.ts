@@ -1,7 +1,11 @@
 import { QueryCache } from './queryCore';
 import { getLocalTimezone } from './utils';
 import type {
-  BackupHealth, LocalSnapshot, CourseDeletion, ExamReadiness, Panorama, PriorityQueue, SrsOptimization,
+  BackupHealth, BlindTestResponse, ConfigureProviderInput, CourseErratumInput, CourseErratumResponse,
+  ErrorProfileResponse, ErrorProfileTag, LessonSkipResponse, LocalSnapshot, CourseDeletion, ExamReadiness,
+  MaterialHealthIssue, MaterialHealthResponse, NaiwaRestoreResult, Panorama, PriorityQueue,
+  ProviderPresetsResponse, RemediationQueueResponse, SettingsConfig, SrsOptimization,
+  VerificationStartResponse, VerificationSubmitInput, VerificationSubmitResult,
   CourseStatus, CourseStatusResult, EvergreenTarget, EvergreenResult, LanInfo,
   MobileEvent, MobileSnapshot, NodeDigest, SyncEventsResult,
   CourseImportResult, DashboardResponse, DoctorResult, DrillOptions, EvidenceSearch,
@@ -66,6 +70,7 @@ const conditionalReads = new Set([
 ]);
 const zonedRequests = new Set([
   'outline', 'placement', 'tutor_live',
+  'verification_start', 'blind_test', 'verification_submit', 'remediation_queue', 'error_profile',
   'audio_brief', 't0_attempt', 't0_mastery', 'practice', 'practice_reveal', 'status', 'next',
   'review', 'grade', 'review_queue', 'flashcards', 'submit-intuition', 'confidence', 'drill',
   'dashboard', 'home_summary', 'overview', 'panorama', 'priority_queue', 'exam_readiness',
@@ -137,6 +142,7 @@ async function request<T>(
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
   'active_jobs',
+  'remediation_queue', 'error_profile', 'material_health', 'provider_presets',
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
   'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
   'folders', 'issues', 'paper_sources', 'ingest_preview', 'mock_get', 'mock_disputes',
@@ -201,7 +207,8 @@ export async function apiPost<T = unknown>(
   }
   // A mode change affects future coaching decisions, not cached navigation.
   // The courses validator still goes to the server on the next explicit read.
-  const writes = action !== 'coach_mode' && !reads.has(action) && !navigation.has(action);
+  const writes = (action === 'source_context' && params.reveal === true) ||
+    (action !== 'coach_mode' && !reads.has(action) && !navigation.has(action));
   if (writes) clearStudyCache(course);
   const data = await request<T>(action, params);
   if (writes || (action === 'poll' && (data as {state?: string})?.state === 'done')) clearStudyCache(course);
@@ -289,6 +296,39 @@ export const studyApi = {
     apiPost<EvidenceSearch>('search_evidence', { course, query, concept_id, embedding_destination: '' }),
   exportLenses: (id?: string) => apiPost<LensBundle>('lens_export', { id }),
   importLenses: (bundle: LensBundle) => apiPost<LensImportResult>('lens_import', { bundle }),
+
+  // v6.2 verification, blind test, remediation, error profile, material health & provider auto-detect
+  // NOTE: verification_start, tutor_live(intent=test_me), and blind_test occupy single-use tokens: never prefetch or cache.
+  verificationStart: (course: string, concept_id: number) =>
+    apiPost<VerificationStartResponse>('verification_start', { course, concept_id }),
+  tutorTestMe: (course: string, id: number) =>
+    apiPost<VerificationStartResponse>('tutor_live', { course, id, intent: 'test_me' }),
+  blindTest: (course: string, count = 5) =>
+    apiPost<BlindTestResponse>('blind_test', { course, count }),
+  verificationSubmit: (course: string, input: VerificationSubmitInput) =>
+    apiPost<VerificationSubmitResult>('verification_submit', { course, ...input }),
+  lessonSkip: (course: string, concept_id: number) =>
+    apiPost<LessonSkipResponse>('lesson_skip', { course, concept_id }),
+  remediationQueue: (course: string, due_only?: boolean) =>
+    apiPost<RemediationQueueResponse>('remediation_queue', {
+      course, ...(due_only !== undefined ? { due_only } : {}),
+    }),
+  errorProfile: (course: string, opts: { concept_id?: number; limit?: number; offset?: number } = {}) =>
+    apiPost<ErrorProfileResponse>('error_profile', { course, ...opts }),
+  correctError: (
+    course: string,
+    input: { id: number; tag: ErrorProfileTag | null } | { concept_id: number; tag: ErrorProfileTag },
+  ) => apiPost<ErrorProfileResponse>('correct_error', { course, ...input }),
+  materialHealth: (
+    course: string,
+    opts: { concept_id?: number; limit?: number; offset?: number; issue?: MaterialHealthIssue } = {},
+  ) => apiPost<MaterialHealthResponse>('material_health', { course, ...opts }),
+  courseErratum: (course: string, input: CourseErratumInput) =>
+    apiPost<CourseErratumResponse>('course_erratum', { course, ...input }),
+  providerPresets: (opts: { api_key?: string; preset?: string } = {}) =>
+    apiPost<ProviderPresetsResponse>('provider_presets', opts),
+  configureProvider: (input: ConfigureProviderInput) =>
+    apiPost<SettingsConfig>('configure_provider', { ...input }),
 };
 
 export async function fetchPagePreview(
@@ -768,6 +808,39 @@ export async function downloadExamKit(course: string) {
 export async function downloadCoursePackage(course: string) {
   const res = await courseTransfer(course, `/export/course/${encodeURIComponent(course)}`);
   triggerBlobDownload(await res.blob(), `${safeFileName(course)}.cram.zip`);
+}
+
+export const MAX_NAIWA_PACKAGE_BYTES = 64 * 1024 * 1024;
+
+export async function downloadNaiwaPackage(
+  course: string,
+  opts: { private?: boolean; version_notes?: string } = {},
+) {
+  const params = new URLSearchParams();
+  if (opts.private) params.set('private', '1');
+  if (opts.version_notes?.trim()) params.set('version_notes', opts.version_notes.trim());
+  const qs = params.toString();
+  const path = `/export/naiwa/${encodeURIComponent(course)}${qs ? `?${qs}` : ''}`;
+  const res = await courseTransfer(course, path);
+  triggerBlobDownload(await res.blob(), `${safeFileName(course)}.naiwa`);
+}
+
+export async function importNaiwaPackage(
+  course: string,
+  file: Blob,
+  opts: { private?: boolean } = {},
+): Promise<NaiwaRestoreResult> {
+  if (file.size <= 0 || file.size > MAX_NAIWA_PACKAGE_BYTES) {
+    throw new ApiError('Course package must be between 1 byte and 64 MiB', 400);
+  }
+  const path = `/restore/naiwa/${encodeURIComponent(course)}${opts.private ? '?private=1' : ''}`;
+  const res = await courseTransfer(course, path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/vnd.naiwa.course+zip' },
+    body: file,
+  });
+  clearStudyCache();
+  return res.json();
 }
 
 export async function importCoursePackage(

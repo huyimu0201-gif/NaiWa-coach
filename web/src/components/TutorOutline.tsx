@@ -10,6 +10,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, GripVertical, Lock, Pencil, RefreshCw, Search, Star, Wand2, X } from 'lucide-react';
 import { playSound } from '@/lib/prismSound';
 import { warmOverlay } from '@/lib/overlayModules';
+import { isVerifiedMastery } from '@/lib/i18n';
 import type { ConceptSummary, Lang, OutlineResponse, TreeResponse } from '@/lib/types';
 
 type Row = Pick<ConceptSummary, 'id' | 'title' | 'stars' | 'locked'>;
@@ -37,10 +38,9 @@ function fallbackTree(concepts: ConceptSummary[]): Chapter[] {
 }
 
 function masteryColor(summary?: ConceptSummary) {
-  if (summary?.lesson_passed) return 'good';
-  const level = summary?.mastery_level;
-  if (level != null) return level >= 4 ? 'good' : level <= 2 ? 'danger' : 'warn';
-  if (summary?.mastery) return summary.mastery >= 3 ? 'good' : 'warn';
+  if (isVerifiedMastery(summary?.verified_mastery)) return 'good';
+  if (summary?.in_remediation || summary?.study_state === 'remedial') return 'warn';
+  if (summary?.lesson_passed || summary?.study_state === 'learned') return 'learned';
   return 'new';
 }
 
@@ -79,7 +79,11 @@ function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProp
       >
         <i aria-hidden className="study-dot" data-mastery={masteryColor(summary)} />
         <span>{item.title}</span>
-        {Boolean(summary?.lesson_passed) && <small>{zh ? '已通' : 'Passed'}</small>}
+        {isVerifiedMastery(summary?.verified_mastery)
+          ? <small>{zh ? '已掌握' : 'Verified'}</small>
+          : summary?.in_remediation
+            ? <small>{zh ? '待补救' : 'Remedial'}</small>
+            : Boolean(summary?.lesson_passed) && <small>{zh ? '已听' : 'Learned'}</small>}
         {Boolean(item.locked ?? summary?.locked) && <Lock size={12} aria-label={zh ? '已锁定' : 'Locked'} />}
         {item.stars > 0 && (
           <small aria-label={zh ? `${item.stars} 星` : `${item.stars} stars`}>

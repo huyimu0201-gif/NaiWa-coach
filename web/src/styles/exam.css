@@ -7,13 +7,41 @@
 .nw-exam h2 { font-weight: 630; font-size: 19px; margin: 0 0 8px; overflow-wrap: anywhere; }
 .nw-exam-options, .nw-exam-summary { display: grid; min-inline-size: 0; gap: var(--space-section); }
 .nw-exam-options, .nw-exam-summary section { padding: var(--surface-pad); }
+.nw-exam-options {
+  background:
+    radial-gradient(ellipse 23rem 9rem at 100% 0, color-mix(in srgb, var(--desk-amber) 23%, transparent), transparent 92%),
+    var(--desk-glass);
+}
+.nw-exam-options h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.nw-exam-options h2::after {
+  content: "";
+  width: 56px;
+  height: 48px;
+  margin-block: -5px;
+  background: url('/assets/mascot-focus.webp') center / contain no-repeat;
+  filter: drop-shadow(0 4px 8px color-mix(in srgb, var(--desk-amber) 40%, transparent));
+}
 .nw-exam-line { display: grid; grid-template-columns: minmax(108px, 1fr) minmax(0, 2fr); align-items: center; gap: 12px; }
 .nw-exam-line b { font-weight: 560; }
 .nw-exam-line .nw-input { width: 120px; }
-.nw-exam-line .nw-segment button { min-height: var(--control-h); font-size: 14px; }
+.nw-exam-line .nw-segment { background: color-mix(in srgb, var(--paper) 76%, var(--line)); }
+.nw-exam-line .nw-segment button { flex: 1 1 0; min-height: var(--control-h); font-size: 14px; }
+.nw-exam-line .nw-segment button[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--elevated);
+  box-shadow: inset 0 1px var(--specular-rim), 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--line)), 0 2px 6px #091e2610;
+}
 .nw-exam-ai { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
-.nw-exam-ai label { display: flex; gap: 10px; align-items: center; font-size: 15px; line-height: 1.65; }
-.nw-exam-ai input { width: 18px; height: 18px; }
+.nw-exam-ai label { display: flex; gap: 10px; align-items: center; font-size: 15px; line-height: 1.65; cursor: pointer; }
+.nw-exam-ai input { width: 18px; height: 18px; flex: none; }
+.nw-exam-ai .nw-help { padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--desk-mint) 10%, var(--desk-glass)); }
 .nw-blueprint { display: grid; gap: 10px; justify-items: start; }
 .nw-blueprint-row { width: 100%; display: grid; align-items: center; gap: 10px; grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, .8fr)) 44px; }
 .nw-blueprint-row span { font-size: 13px; color: var(--mute); }

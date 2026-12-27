@@ -309,7 +309,7 @@ def _cached_change(row):
     return dict(before=before, after=after)
 
 
-def _variant(db, course, qid, variant_qid):
+def _variant(db, course, qid, variant_qid, *, protected=()):
     """Offer a verified single-condition transfer task without creating a card."""
     from . import engine
 
@@ -327,7 +327,7 @@ def _variant(db, course, qid, variant_qid):
     if variant_qid:
         return dict(stem=q["stem"], options=q["options"], change=_cached_change(q))
     try:
-        item = engine.change_condition(db, q, False, {})
+        item = engine.change_condition(db, q, False, {}, protected=protected)
     except ValueError:
         return None
     return {key: item[key] for key in ("stem", "options", "change")}
@@ -348,6 +348,10 @@ def progress(
     green = first_pass if cram_24h_mode else mastered
     recommendations = []
     if remaining and limit:
+        from .verification import Pool
+
+        pool = Pool(db, course)
+        held = pool.held
         for row in db.execute(
             f"""SELECT q.id qid,coalesce(tm.red_card,0) red_card,
            coalesce(tm.closed_book_passes,0) closed_book_passes,coalesce(tm.spaced_passes,0) spaced_passes,
@@ -355,14 +359,18 @@ def progress(
            (SELECT v.id FROM active_questions v WHERE v.parent=q.id AND v.course=q.course
             ORDER BY v.id DESC LIMIT 1) variant_qid
            {SOURCE} AND {todo} ORDER BY {priority(cram_24h_mode)},tm.last_pass_at,q.frequency DESC,q.id LIMIT ?""",
-            (course, limit),
+            (course, limit + len(held)),
         ):
+            if row["qid"] in held:
+                continue
             recommendation = dict(row, **_deadline(row["last_pass_at"], zone))
             if variants:
                 recommendation["variant"] = _variant(
-                    db, course, row["qid"], row["variant_qid"]
+                    db, course, row["qid"], row["variant_qid"], protected=pool.protected
                 )
             recommendations.append(recommendation)
+            if len(recommendations) == limit:
+                break
     return dict(
         course=course,
         timezone=zone.key,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   FileText,
@@ -12,7 +12,7 @@ import {
 import { apiPost, getMediaUrl } from '@/lib/api';
 import { VISION_ERROR_META } from '@/lib/i18n';
 import { emitLightboxOpen } from '@/lib/overlayStack';
-import type { Lang, MediaItem, PageRecognizeResult, StudyBox } from '@/lib/types';
+import type { Lang, MediaItem, ScanTranscribeResult, StudyBox } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
 import { registerLittleSourceText } from '@/lib/littleSource';
@@ -83,11 +83,12 @@ function SourceSession({
   const [loading, setLoading] = useState(!!pageId);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const revealPage = useRef<number | null>(null);
 
   // Lightbox & OCR state
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; meta?: string } | null>(null);
-  const [selectedMediaId, setSelectedMediaId] = useState<number | null>(null);
   const [ocrError, setOcrError] = useState<{ code: string; warning: string } | null>(null);
+  const [ocrDraft, setOcrDraft] = useState<ScanTranscribeResult | null>(null);
   const [ocrBusy, setOcrBusy] = useState(false);
 
   useEffect(() => {
@@ -96,7 +97,6 @@ function SourceSession({
       setImgUrl(null);
       setError(null);
       setOcrError(null);
-      setSelectedMediaId(null);
       return;
     }
 
@@ -106,16 +106,17 @@ function SourceSession({
     setError(null);
     setOcrError(null);
     setPageEntry((prev) => (prev && prev.key === pageKey ? prev : null));
+    const reveal = revealPage.current === pageId;
+    revealPage.current = null;
 
     // One read snapshot binds the bitmap, glyph positions, page version and
     // reverse links. Keeping the previous image would risk a cross-page crop.
-    apiPost<SourceReply>('source_context', { course, id: pageId })
+    apiPost<SourceReply>('source_context', { course, id: pageId, ...(reveal && { reveal: true }) })
       .then(({ image, ...pageData }) => {
         if (!active) return;
         if (image) createdBlobUrl = bitmapUrl(image);
         setImgUrl(createdBlobUrl);
         setPageEntry({ key: pageKey, course, record: pageData });
-        setSelectedMediaId(null);
         if (pageData.current !== false) {
           registerLittleSourceText('page', pageData.id, [pageData.title, pageData.anchor, pageData.body].join('\n'));
         }
@@ -123,8 +124,10 @@ function SourceSession({
       .catch(err => {
         if (!active) return;
         setError(err instanceof Error ? err.message : String(err));
-        setPageEntry(null);
-        setImgUrl(null);
+        if (!reveal) {
+          setPageEntry(null);
+          setImgUrl(null);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -139,18 +142,15 @@ function SourceSession({
   const handleRecognizePage = async () => {
     if (!page || !onRunAsyncJob || ocrBusy) return;
     setOcrError(null);
+    setOcrDraft(null);
     setOcrBusy(true);
-    const params: Record<string, unknown> = {
-      course,
-      id: page.id,
-      ...(selectedMediaId ? { media_id: selectedMediaId } : {}),
-    };
+    const params = { course, id: page.id };
     try {
-      // P1-09: onRunAsyncJob now awaits terminal SSE completion before returning.
-      const res = await onRunAsyncJob<PageRecognizeResult>(
-        'page_recognize',
+      // v6.2: on-demand scan transcription returns pending_review / verified=false draft.
+      const res = await onRunAsyncJob<ScanTranscribeResult>(
+        'scan_transcribe',
         params,
-        lang === 'zh' ? `识别扫描页 · p.${page.num}` : `Recognizing page p.${page.num}`,
+        lang === 'zh' ? `转写扫描页 · p.${page.num}` : `Transcribing scan p.${page.num}`,
       );
       if (!res) return;
       if (res.error) {
@@ -158,15 +158,16 @@ function SourceSession({
         return;
       }
       if (res.code) {
-        setOcrError({ code: res.code, warning: res.warning });
+        setOcrError({ code: res.code, warning: res.warning || res.code });
         toast.warning(res.warning || VISION_ERROR_META[res.code]?.[lang] || res.code);
         return;
       }
+      setOcrDraft(res);
       playSound('crystal');
-      toast.success(
+      toast.info(
         lang === 'zh'
-          ? '扫描页识别完成，已附加待核对转写文本'
-          : 'Page OCR complete — text appended for review',
+          ? '已生成扫描页转写草稿（待核对，未计入已核验板书）'
+          : 'Draft scan transcript ready (pending review, unverified)',
       );
       setReloadTick((t) => t + 1);
     } finally {
@@ -243,8 +244,35 @@ function SourceSession({
             </div>
           ) : null}
 
+          {page?.partial ? (
+            <div data-testid="source-partial-notice" className="space-y-2 rounded-xl border border-[var(--warn)]/40 bg-[var(--warn-tint)]/65 px-3 py-2 text-xs text-[var(--warn)]">
+              <p>{lang === 'zh'
+                ? '本页的保留题已在预览中隐藏。查看完整原页会消耗本页未见题资格。'
+                : 'This preview hides holdout questions. Opening the full page uses their unseen eligibility.'}</p>
+              <button type="button" className="nw-btn" data-testid="source-reveal" disabled={loading} onClick={() => {
+                revealPage.current = pageId;
+                setReloadTick(t => t + 1);
+              }}>{lang === 'zh' ? '查看完整原页' : 'Open full page'}</button>
+            </div>
+          ) : null}
+
+          {ocrDraft?.text ? (
+            <div data-testid="scan-transcribe-draft" className="rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-tint)]/55 p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <strong className="text-[var(--warn)]">
+                  {lang === 'zh' ? '扫描转写草稿 · 待核对（未核验）' : 'Scan draft · pending review (unverified)'}
+                </strong>
+                {ocrDraft.provider && <span className="text-[var(--mute)]">{ocrDraft.provider}</span>}
+              </div>
+              {ocrDraft.warning && <p className="text-[var(--mute)]">{ocrDraft.warning}</p>}
+              <pre className="whitespace-pre-wrap font-sans text-sm text-[var(--ink)] leading-relaxed bg-[var(--card)] rounded-lg p-2.5 border border-[var(--line)]">
+                {ocrDraft.text}
+              </pre>
+            </div>
+          ) : null}
+
           {/* On-demand OCR banner for scanned/low-text pages */}
-          {page?.ocr === 1 && page.can_edit ? (
+          {page?.can_transcribe ? (
             <div
               data-testid="source-ocr-banner"
               className="rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-tint)]/75 p-3 space-y-2 text-xs"
@@ -265,21 +293,6 @@ function SourceSession({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {mediaList.length > 1 ? (
-                  <select
-                    aria-label={lang === 'zh' ? '选择待识别图片' : 'Select image to recognize'}
-                    value={selectedMediaId ?? ''}
-                    onChange={(e) => setSelectedMediaId(e.target.value ? Number(e.target.value) : null)}
-                    className="rounded-lg border border-[var(--line)] bg-[var(--card)] px-2 py-1 text-sm min-h-[var(--control-h)] text-[var(--ink)]"
-                  >
-                    <option value="">{lang === 'zh' ? '默认整页预览/最大图' : 'Default best image'}</option>
-                    {mediaList.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        #{m.id} ({m.width}×{m.height})
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
                 {onRunAsyncJob ? (
                   <button
                     type="button"
@@ -335,6 +348,7 @@ function SourceSession({
                   quote={showContext ? quote : undefined}
                   onNavigate={id => {
                     if (ocrBusy) return;
+                    setOcrDraft(null);
                     setLoading(true);
                     setPageId(id);
                   }}

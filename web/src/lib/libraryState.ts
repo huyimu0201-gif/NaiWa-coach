@@ -5,6 +5,7 @@ import { clearOfflineLibrary, removeOfflineCourse, renameOfflineCourse } from '.
 export type LibraryChange =
   | { kind: 'rename'; previous: string; course: string }
   | { kind: 'restore'; course: string | null; undoId?: string }
+  | { kind: 'package'; course: string }
   | { kind: 'delete' | 'recover'; course: string }
   | { kind: 'status'; course: string; status: CourseStatus };
 
@@ -48,7 +49,7 @@ export function affectedCourse(change: LibraryChange) {
 }
 
 export function updateCourseKeys(change: LibraryChange, local: Storage, session: Storage, sessionOnly = false) {
-  if (change.kind === 'status') return;
+  if (change.kind === 'status' || change.kind === 'package') return;
   const old = affectedCourse(change);
   const next = change.kind === 'rename' ? change.course : null;
   for (const [storage, prefixes] of [[session, sessionKeys], [local, localKeys]] as const) {

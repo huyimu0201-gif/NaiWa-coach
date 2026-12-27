@@ -20,7 +20,8 @@ DIRECT = (
     "files pages questions attempts taught issues concepts source_roots "
     "tutor_sessions srs_cards mock_exams little_threads memories memory_history "
     "vision_solutions media ai_batches study_resume lens_topics lens_probes "
-    "file_tiers t0_mastery t0_events mobile_events srs_parameters"
+    "file_tiers t0_mastery t0_events mobile_events srs_parameters "
+    "package_sources package_links package_errata learning_state error_causes question_views verification_trials"
 ).split()
 SCOPE = {"courses": "name=?", **{t: "course=?" for t in DIRECT}}
 # Global templates travel only with full snapshots. A course restore must
@@ -28,7 +29,7 @@ SCOPE = {"courses": "name=?", **{t: "course=?" for t in DIRECT}}
 SCOPE["custom_lenses"] = "? IS NULL"
 for parent, children in {
     "files": "text_only:file_id retired_files:id bindings:file_id paper_sources:file_id paper_batches:file_id",
-    "pages": "page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id",
+    "pages": "page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id scan_drafts:page_id",
     "concepts": "concept_pages:concept_id concept_notes:concept_id concept_messages:concept_id",
     "tutor_sessions": "tutor_turns:session_id",
     "srs_cards": "review_logs:card_id card_media:card_id card_anchors:card_id",
@@ -166,7 +167,7 @@ def _backup(data, course, portable, *, connection=None):
 ENTITIES = (
     "files pages questions attempts concepts concept_messages source_roots media "
     "tutor_sessions tutor_turns srs_cards review_logs mock_exams mock_items "
-    "little_threads little_turns memories vision_solutions lens_probes t0_events"
+    "little_threads little_turns memories vision_solutions lens_probes t0_events error_causes"
 ).split()
 LINKS = dict(
     file_id="files",
@@ -349,6 +350,10 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
     additions = {"custom_lenses", "lens_topics", "lens_probes"}
     legacy = tables.isdisjoint(additions)
     expected = set(SCOPE) - additions if legacy else set(SCOPE)
+    expected -= {
+        "package_sources", "package_links", "package_errata", "scan_drafts", "learning_state",
+        "error_causes", "question_views", "verification_trials",
+    } - tables
     if "card_anchors" not in tables:
         expected.remove("card_anchors")
     pre_lifecycle = "mobile_events" not in tables
@@ -472,6 +477,10 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
             from . import learning_path
 
             learning_path.backfill(dest, course)
+        if "question_views" not in expected:
+            from . import verification
+
+            verification.backfill(dest, course)
         from .study_cards import validate_import
 
         validate_import(dest, course)

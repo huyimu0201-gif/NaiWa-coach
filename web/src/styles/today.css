@@ -278,3 +278,230 @@
 @media (pointer: coarse) {
   .nw-task-start, .nw-today .nw-link { min-height: 44px; }
 }
+
+/* One primary action, with the review queue and verification kept distinct. */
+.nw-today-focus-column {
+  display: grid;
+  gap: clamp(15px, 1.6vw, 24px);
+}
+.nw-today.nw-today-calm { max-width: 1290px; padding-top: clamp(18px, 2vw, 34px); }
+.nw-today-calm .nw-today-heading h1 {
+  font-size: clamp(27px, 2.9vw, 42px); letter-spacing: -.038em;
+}
+.nw-today-calm .nw-today-heading { margin-bottom: clamp(14px, 1.35vw, 21px); }
+.nw-today-calm .nw-today-heading time { margin-block-start: 5px; }
+.nw-today-calm .nw-today-heading [data-testid=set-exam-date] {
+  background: color-mix(in srgb, var(--desk-amber) 18%, var(--desk-glass));
+  border: 1px solid color-mix(in srgb, var(--sun) 26%, var(--line));
+  color: var(--warn); border-radius: 13px;
+  box-shadow: inset 0 1px var(--specular-rim);
+}
+.nw-budget-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+.nw-budget-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--mute);
+  font-weight: 520;
+}
+.nw-budget-bar .nw-segment {
+  border-radius: 14px; padding: 4px; gap: 2px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  box-shadow: inset 0 1px 3px #0714130d, 0 1px var(--specular-rim);
+}
+.nw-budget-bar .nw-segment button { padding-inline: clamp(10px, 1.15vw, 19px); border-radius: 10px; }
+.nw-budget-bar .nw-segment [aria-pressed=true] { color: var(--accent); box-shadow: inset 0 1px var(--specular-rim), 0 2px 5px #12171218; }
+.nw-today .nw-focus-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  min-height: clamp(248px, 27vw, 344px);
+  padding: clamp(24px, 3.7vw, 54px);
+  display: flex;
+  align-items: center;
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse at 58% 95%, color-mix(in srgb, var(--desk-amber) 19%, transparent), transparent 67%),
+    linear-gradient(114deg, var(--card) 15%, color-mix(in srgb, var(--desk-mint) 29%, var(--side)) 83%);
+  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+}
+.nw-focus-hero::before {
+  content: '';
+  position: absolute;
+  inset: -4% -1% -5% 34%;
+  z-index: -1;
+  background: var(--desk-hero) 87% 50% / cover no-repeat;
+  mask-image: linear-gradient(90deg, transparent 3%, #000 52%, #000 98%, transparent),
+    linear-gradient(0deg, transparent, #000 17%, #000 87%, transparent);
+  mask-composite: intersect;
+}
+[data-theme=warm] .nw-focus-hero::before {
+  inset: -3% -4% -6% 51%;
+  background-position: 50% 43%;
+  mask-image: radial-gradient(ellipse 65% 75% at 62% 49%, #000 42%, transparent 96%);
+}
+/* A transparent figure on a refracted, cool pool of light. */
+[data-theme=crystal] .nw-focus-hero::before {
+  inset: 0 0 0 55%; mask-image: none;
+  background: var(--desk-hero) center 49% / auto min(78%, 255px) no-repeat,
+    radial-gradient(ellipse 23% 3% at 50% 86%, #2a51834d, transparent),
+    radial-gradient(ellipse closest-side, #fffde1bd, #effaff3b 53%, transparent 92%);
+  filter: drop-shadow(3px 9px 10px #4563a12b);
+}
+[data-theme=crystal] .nw-focus-hero::after {
+  content: ""; position: absolute; z-index: -2; top: 50%; left: 77.5%; width: min(37%, 390px);
+  aspect-ratio: 1; border-radius: 50%; transform: translate(-50%,-50%) rotate(-30deg);
+  background: conic-gradient(from 45deg, #b1ccfc80, #fffc, #c3fcf461, #aabaf445, #fff4, #b1ccfc80);
+  box-shadow: inset 0 0 1px 1px white, inset 4px -8px 16px #fff7, 0 0 0 26px #ffffff30,
+    0 0 0 27px #fffa, 0 0 0 68px #ffffff20, 0 0 0 69px #ffffff70;
+}
+.nw-focus-copy { display: grid; gap: 13px; width: min(56%, 590px); line-break: auto; overflow-wrap: anywhere; }
+.nw-focus-copy .nw-eyebrow { display: flex; align-items: center; gap: 9px; line-height: 1.6; }
+.nw-focus-copy .nw-eyebrow::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--sun); box-shadow: 0 0 0 4px color-mix(in srgb, var(--sun) 16%, transparent);
+}
+.nw-focus-title {
+  margin: 0;
+  font-size: clamp(23px, 3vw, 41px);
+  font-weight: 690;
+  line-height: 1.22;
+  letter-spacing: -.034em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.nw-focus-desc {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--mute);
+  max-width: 58ch;
+}
+.nw-focus-copy .nw-focus-cta {
+  margin-top: 8px;
+  min-height: 46px;
+  padding-inline: 22px; border-radius: 14px;
+  font-size: 15px; gap: 11px;
+}
+.nw-focus-cta.primary {
+  box-shadow: inset 0 1px #fff4, 0 10px 20px -10px color-mix(in srgb, var(--solid) 74%, transparent);
+}
+.nw-today-tracks { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(12px, 1.6vw, 22px); }
+.nw-due-track .nw-cap-title svg { color: var(--accent); }
+.nw-due-track .nw-link { display: inline-flex; align-items: center; gap: 6px; justify-self: start; }
+.nw-due-track .nw-caption { margin: 0; }
+.nw-calm-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px 18px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 540;
+  color: var(--ink);
+}
+.nw-calm-strip > span {
+  flex: 1;
+}
+.nw-calm-strip:hover {
+  border-color: var(--line-strong);
+  color: var(--accent);
+}
+.nw-capabilities {
+  padding: clamp(14px, 1.6vw, 22px);
+  display: grid;
+  gap: 12px;
+  align-content: start; grid-template-rows: auto 1fr auto;
+}
+.nw-capabilities > progress { align-self: center; }
+.nw-capabilities .nw-caption { font-size: 14px; text-wrap: pretty; }
+.nw-cap-title > svg { color: var(--accent); }
+.nw-capabilities .nw-cap-count {
+  color: var(--accent); background: var(--tint); padding: 3px 9px; border-radius: 9px;
+}
+.nw-due-track .nw-cap-count { color: var(--warn); background: var(--warn-tint); }
+.nw-cap-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nw-cap-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+}
+.nw-cap-count {
+  font-size: 13px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+.nw-cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nw-today-secondary {
+  display: grid;
+  border-radius: 19px; padding-inline: clamp(14px, 1.6vw, 22px);
+  background: color-mix(in srgb, var(--desk-glass) 78%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+}
+.nw-today-secondary > .nw-practice-plan {
+  background: transparent; border: none; border-radius: 0; box-shadow: none;
+}
+.nw-today-secondary > .nw-practice-plan + .nw-practice-plan { border-top: 1px solid var(--line); }
+.nw-today-secondary > .nw-practice-plan > summary { padding: 14px 0; font-size: 15px; font-weight: 560; gap: 11px; }
+.nw-today-secondary > .nw-practice-plan > summary > svg { color: var(--mute); }
+.nw-today-secondary > .nw-practice-plan > summary:hover { color: var(--accent); }
+.nw-today-insights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 0 14px 14px;
+}
+.nw-today-insights .nw-sheet {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: inset 0 1px var(--specular-rim);
+  align-self: start;
+}
+.nw-today-demo-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+@media (max-width: 760px) {
+  .nw-focus-hero::before { left: 26%; background-position: 85% 48%; }
+  .nw-focus-copy { width: 57%; gap: 10px; }
+  .nw-focus-copy .nw-focus-cta { margin-top: 4px; }
+  .nw-capabilities .nw-caption { font-size: 13px; }
+  .nw-today-insights { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .nw-today .nw-focus-hero { align-items: end; min-height: 365px; padding-top: 178px; }
+  [data-theme] .nw-today .nw-focus-hero::before {
+    inset: -8% -5% 27% 0;
+    mask-image: linear-gradient(0deg, transparent, #000 62%, #000);
+    background-position: 85% 45%;
+  }
+  [data-theme=crystal] .nw-today .nw-focus-hero::before { inset: 8px 0 auto; height: 180px; }
+  [data-theme=crystal] .nw-focus-hero::after { top: 76px; left: 50%; }
+  .nw-focus-copy { width: 100%; }
+  .nw-today-tracks { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) { .nw-focus-hero::before, .nw-focus-hero::after { display: none; } }

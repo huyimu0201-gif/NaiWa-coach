@@ -1,14 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowUpRight, Check, Clock3, DatabaseBackup, Download,
-  FileArchive, FolderPlus, History, LibraryBig, Loader2, Pencil, Plus, RefreshCw, RotateCcw,
-  Play, ShieldAlert, ShieldCheck, Trash2, Undo2,
+  Archive, ArchiveRestore, ArrowUpRight, Check, ChevronDown, Clock3, DatabaseBackup, Download,
+  FileArchive, FolderPlus, History, LibraryBig, Loader2, Network, Pencil, Plus, RefreshCw, RotateCcw,
+  Play, ShieldAlert, ShieldCheck, Smartphone, Trash2, Undo2,
 } from 'lucide-react';
 import { ApiError, downloadCoursePackage, studyApi } from '@/lib/api';
 import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } from '@/lib/types';
 import { validateNewName, type LibraryChange } from '@/lib/libraryState';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
-import { CourseCover } from '@/components/CourseCover';
+import { CourseCover, libraryCoverSources } from '@/components/CourseCover';
+import { CourseMaterialHealth, NaiwaPackageBar } from '@/components/CourseHealthAndPackage';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/library.css';
 
@@ -26,7 +27,15 @@ type Props = {
   onHealth: (health: BackupHealth) => void;
   onChange: (change: LibraryChange) => Promise<void>;
   onStudy: (name: string) => void;
-  onOpenPage?: (pageId: number, cite?: string, quote?: string) => void;
+  onOpenGraph?: (name: string) => void;
+  onOpenLanPairing?: () => void;
+  onRunAsyncJob?: <T>(
+    task: string,
+    params: Record<string, unknown>,
+    label: string,
+    onDone?: (result: T) => void,
+  ) => Promise<T | null>;
+  onOpenPage?: (courseName: string, pageId: number, cite?: string, quote?: string) => void;
   initialTab?: Tab;
   onTabChange: (tab: Tab) => void;
 };
@@ -84,12 +93,17 @@ function CourseEdit({ edit, names, lang, onCancel, onSave }: {
   );
 }
 
-export function LibraryView({ course, courses, lang, health, onHealth, undoId, onChange, onStudy, onOpenPage, initialTab, onTabChange }: Props) {
+export function LibraryView({
+  course, courses, lang, health, onHealth, undoId, onChange, onStudy,
+  onOpenGraph, onOpenLanPairing, onRunAsyncJob, onOpenPage, initialTab, onTabChange,
+}: Props) {
   const zh = lang === 'zh';
   const { panel, study } = useWorkspace();
   const sprint = useStore(study.cram24h);
   const [tab, setTab] = useState<Tab>(initialTab ?? 'courses');
+  const [expandedCourse, setExpandedCourse] = useState<string | null>(null);
   const scope = courses.find(c => c.name === course)?.scope_id;
+  const scenes = useMemo(() => libraryCoverSources(courses), [courses]);
   const [briefScope, setBriefScope] = useState<string>();
   const briefOpen = !!scope && briefScope === scope;
   useEffect(() => { setBriefScope(undefined); }, [course, scope, tab]);
@@ -207,18 +221,28 @@ export function LibraryView({ course, courses, lang, health, onHealth, undoId, o
   return (
     <div className="nw-page nw-library" data-testid="library-view">
       <header className="nw-heading">
-        <h1>{zh ? '课程与数据' : 'Library'}</h1>
+        <h1>{zh ? '课程' : 'Courses'}</h1>
         <div className="nw-actions">
           <button className="nw-icon" aria-label={zh ? '刷新列表' : 'Refresh lists'} disabled={loading || busy} onClick={() => void reload()}>
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </button>
           {scope && tab === 'courses' && (
-            <button className="nw-btn" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
+            <button className="nw-btn nw-library-brief" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
+              title={zh ? '音频简报' : 'Audio brief'} aria-label={zh ? '音频简报' : 'Audio brief'}
               onClick={() => setBriefScope(briefOpen ? undefined : scope)}>
-              <Play />{zh ? '通勤速听' : 'Audio brief'}
+              <Play /><span>{zh ? '音频简报' : 'Audio brief'}</span>
             </button>
           )}
-          <button className="nw-btn" onClick={portable} disabled={busy}><FileArchive />{zh ? '便携备份' : 'Backup ZIP'}</button>
+          {onOpenLanPairing && tab === 'courses' && (
+            <button className="nw-btn quiet nw-library-utility" onClick={onOpenLanPairing} disabled={busy}
+              title={zh ? '手机离线带走' : 'Take offline'} aria-label={zh ? '手机离线带走' : 'Take offline'}>
+              <Smartphone /><span>{zh ? '手机离线带走' : 'Take offline'}</span>
+            </button>
+          )}
+          <button className="nw-btn nw-library-utility" onClick={portable} disabled={busy}
+            title={zh ? '便携备份' : 'Backup ZIP'} aria-label={zh ? '便携备份' : 'Backup ZIP'}>
+            <FileArchive /><span>{zh ? '便携备份' : 'Backup ZIP'}</span>
+          </button>
           {tab === 'backups' ?
             <button className="nw-btn primary" disabled={busy} data-testid="snapshot-create" onClick={createCheckpoint}>
               <Plus />{zh ? '创建快照' : 'Create snapshot'}</button> :
@@ -256,40 +280,80 @@ export function LibraryView({ course, courses, lang, health, onHealth, undoId, o
         {tab === 'courses' && <>
           {scope && briefOpen && (
             <Suspense fallback={<p className="nw-help" role="status">{zh ? '正在打开速听…' : 'Opening audio brief…'}</p>}>
-              <AudioBrief key={scope + lang + course} course={course} scope={scope} lang={lang} onOpenPage={onOpenPage} />
+              <AudioBrief key={scope + lang + course} course={course} scope={scope} lang={lang}
+                onOpenPage={onOpenPage && ((pageId, cite, quote) => onOpenPage(course, pageId, cite, quote))} />
             </Suspense>
           )}
           <p className="nw-help">{zh ? '归档会暂停学习和模考，仍可查资料、看图谱或导出。' : 'Archiving pauses study and exams. Search, graphs and export remain available.'}</p>
-          <div className="nw-sheet">
+          <div className="nw-course-list">
             {!courses.length && <p className="nw-blank">{zh ? '还没有课程。可以导入资料，或从时间机器、回收站找回。' : 'Import a course or recover one from backups or trash.'}</p>}
-            {courses.map(c => {
+            {courses.map((c, index) => {
               const archived = c.status === 'archived';
-              return <article className="nw-library-item" key={c.name} data-testid="library-course">
-                <div className="nw-library-line">
-                  <CourseCover course={c} sprint={sprint && course === c.name && !archived} />
+              const current = course === c.name;
+              const archiveLabel = archived ? (zh ? '取消归档' : 'Unarchive') : (zh ? '归档' : 'Archive');
+              return <article className="nw-sheet nw-course-card" key={c.name} data-testid="library-course"
+                aria-current={current ? 'true' : undefined} data-archived={archived}>
+                <div className="nw-course-summary">
+                  <div className="nw-course-art">
+                    <CourseCover scene={scenes[index]} sprint={sprint && current && !archived} />
+                  </div>
                   <div className="nw-library-name">
-                    <strong>{c.name}</strong>
-                    {course === c.name && <span className="nw-chip">{zh ? '当前' : 'Current'}</span>}
+                    <strong dir="auto">{c.name}</strong>
+                    {current && <span className="nw-chip">{zh ? '当前' : 'Current'}</span>}
                     {archived && <span className="nw-chip muted">{zh ? '已归档' : 'Archived'}</span>}
                     <p>{[c.term, c.mode === 'open' ? (zh ? '开卷' : 'Open book') : (zh ? '闭卷' : 'Closed book'),
                       c.exam || (zh ? '未设考期' : 'No exam date')].filter(Boolean).join(' · ')}</p>
                   </div>
-                  <div className="nw-actions">
-                    <button className="nw-btn quiet" onClick={() => onStudy(c.name)}>
-                      {archived ? (zh ? '查看' : 'View') : (zh ? '学习' : 'Study')}<ArrowUpRight /></button>
-                    <button className="nw-btn quiet" data-testid="course-rename" onClick={() => setEdit({ name: c.name, action: 'rename' })}>
-                      <Pencil />{zh ? '改名' : 'Rename'}</button>
-                    <button className="nw-btn quiet" data-testid="course-archive" onClick={() => toggleArchive(c)}>
-                      {archived ? <ArchiveRestore /> : <Archive />}{archived ? (zh ? '取消归档' : 'Unarchive') : (zh ? '归档' : 'Archive')}</button>
-                    <button className="nw-icon" title={zh ? '导出课程包，包含本机自定义透镜' : 'Export course with custom lenses'}
+                  <button className={'nw-btn nw-course-start' + (current && !archived ? ' primary' : '')} onClick={() => onStudy(c.name)}>
+                    {archived ? (zh ? '查看' : 'View') : (zh ? '学习' : 'Study')}<ArrowUpRight /></button>
+                  <div className="nw-actions nw-course-actions" role="group" aria-label={c.name}>
+                    {onOpenGraph && (
+                      <button className="nw-btn quiet nw-course-map" data-testid={`course-graph-${c.name}`} onClick={() => onOpenGraph(c.name)}
+                        title={zh ? '知识图谱' : 'Knowledge map'} aria-label={zh ? '知识图谱' : 'Knowledge map'}>
+                        <Network /><span>{zh ? '知识图谱' : 'Knowledge map'}</span>
+                      </button>
+                    )}
+                    <button
+                      className="nw-btn quiet"
+                      data-testid={`course-details-${c.name}`}
+                      aria-expanded={expandedCourse === c.name}
+                      onClick={() => setExpandedCourse(prev => prev === c.name ? null : c.name)}
+                    >
+                      <ChevronDown className={expandedCourse === c.name ? 'rotate-180' : ''} />
+                      {zh ? '详情与课程包' : 'Details & .naiwa'}
+                    </button>
+                    <button className="nw-icon nw-course-rename" data-testid="course-rename"
+                      title={zh ? '改名' : 'Rename'} aria-label={zh ? '改名' : 'Rename'}
+                      onClick={() => setEdit({ name: c.name, action: 'rename' })}><Pencil /></button>
+                    <button className="nw-icon" data-testid="course-archive" title={archiveLabel} aria-label={archiveLabel}
+                      onClick={() => toggleArchive(c)}>{archived ? <ArchiveRestore /> : <Archive />}</button>
+                    <button className="nw-icon" title={zh ? '导出传统 .cram.zip 课程包' : 'Export legacy .cram.zip bundle'}
                       aria-label={zh ? '导出课程包' : 'Export course bundle'} onClick={() => void perform(async () => {
                         await downloadCoursePackage(c.name);
                         toast.success(zh ? '已导出课程包，包含自定义透镜。' : 'Exported course with custom lenses.');
                       })}><Download /></button>
-                    <button className="nw-icon danger" data-testid="course-delete" aria-label={zh ? '删除课程' : 'Delete course'}
+                    <button className="nw-icon danger" data-testid="course-delete" title={zh ? '删除课程' : 'Delete course'}
+                      aria-label={zh ? '删除课程' : 'Delete course'}
                       onClick={() => setEdit({ name: c.name, action: 'delete' })}><Trash2 /></button>
                   </div>
                 </div>
+                {expandedCourse === c.name && (
+                  <div className="pt-2 space-y-3" data-testid="course-detail-drawer">
+                    <NaiwaPackageBar
+                      course={c.name}
+                      lang={lang}
+                      onImported={async importedName => {
+                        await onChange({ kind: 'package', course: importedName });
+                      }}
+                    />
+                    <CourseMaterialHealth
+                      course={c.name}
+                      lang={lang}
+                      onRunAsyncJob={onRunAsyncJob}
+                      onOpenPage={onOpenPage && ((pageId, cite) => onOpenPage(c.name, pageId, cite))}
+                    />
+                  </div>
+                )}
                 {edit?.name === c.name && (
                   <CourseEdit key={edit.action} edit={edit} lang={lang} names={courses.map(row => row.name)}
                     onCancel={() => setEdit(null)} onSave={v => saveCourse(edit, v)} />

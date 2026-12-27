@@ -9,6 +9,7 @@ import { apiPost } from '@/lib/api';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { playSound } from '@/lib/prismSound';
+import { PRIMARY_NAV_ITEMS } from '@/lib/streamStability';
 import type { CourseInfo, CourseInfoSummary, Lang, LensMeta, MainView, OutlineResponse, SearchHit } from '@/lib/types';
 import '@/styles/commands.css';
 
@@ -103,10 +104,10 @@ export function CommandPalette(p: CommandPaletteProps) {
     return () => { alive = false; window.clearTimeout(timer); };
   }, [shouldSearch, q, key, all, course, remote, externalEmbedding]);
   function run(task: () => void) { playSound('pebble'); onClose(); task(); }
-  const actions: Entry[] = views.flatMap(([id, cn, en, icon], i) => {
+  const actions: Entry[] = views.flatMap(([id, cn, en, icon]) => {
     if ((archived && !['dashboard','graph','library'].includes(id)) || (courseLocked && id !== 'mock')) return [];
     return [{ id, icon, text: zh ? cn : en, keywords: [cn, en, id === 'library' ? '备份 快照 回收站 时间机器 backup trash' : ''].join(' '),
-      hint: i < 6 ? 'Alt ' + (i + 1) : '', run: () => p.onSelectView(id) }];
+      hint: PRIMARY_NAV_ITEMS.find(item => item.id === id)?.shortcut, run: () => p.onSelectView(id) }];
   });
   const utilities: Array<[string, string, string, LucideIcon, () => void, boolean?]> = [
     ['capture paste ctrl v', '快速收录', 'Quick capture', ClipboardPlus, p.onCapture, true],
@@ -164,7 +165,8 @@ export function CommandPalette(p: CommandPaletteProps) {
               })}>
                 <FileText /><span><b>{[hit.course || course, hit.tier, hit.anchor || hit.title || hit.filename].filter(Boolean).join(' · ')}</b>
                   <span>{(hit.excerpt || hit.body || '').slice(0, 220)}</span></span>
-                <small title={cite}>{hit.status === 'archived' ? (zh ? '归档 · ' : 'Archived · ') : ''}{cite}</small>
+                <small title={cite}>{hit.status === 'archived' ? (zh ? '归档 · ' : 'Archived · ') : ''}
+                  {hit.partial ? (zh ? '受保护预览 · ' : 'Protected preview · ') : ''}{cite}</small>
               </Command.Item>;
             })}
           </Command.Group>}

@@ -103,9 +103,15 @@ def test_gates_hints_and_reteach(lesson):
     with closing(connect(lesson.path)) as db:
         assert tuple(
             db.execute(
-                "SELECT mastery,mastery_level FROM concepts WHERE id=?", (lesson.cid,)
+                "SELECT lesson_passed,mastery,mastery_level FROM concepts WHERE id=?", (lesson.cid,)
             ).fetchone()
-        ) == (3, 5)
+        ) == (1, 2, 1)
+        # Passing the explanation gate after three misses keeps the last
+        # real review rating. Only an independent transfer check clears it.
+        assert db.execute(
+            "SELECT verified_at IS NULL AND due_at IS NOT NULL FROM learning_state WHERE concept_id=?",
+            (lesson.cid,),
+        ).fetchone()[0]
         assert db.execute("SELECT count(*) FROM review_logs").fetchone()[0] == 3
 
 

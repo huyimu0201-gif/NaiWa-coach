@@ -4,6 +4,7 @@ import type { DoctorEntry, DoctorResult, DoctorValues, Lang, SettingsConfig } fr
 import { MODEL_ROLE_META } from '@/lib/i18n';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
+import { ProviderQuickSetup } from './ProviderQuickSetup';
 import { CLI_NAMES, isEmbedding, providerName, sameEndpoint, validEndpoint } from './modelPrivacy';
 
 const INSTALL_URLS: Record<string, string> = {
@@ -105,11 +106,12 @@ type Props = {
   onProbe: (scope: ProbeScope) => void;
   onBind: (values: DoctorValues) => void;
   onTest: (tier: 'test' | 'test_light') => void;
+  onQuickConfigured?: (updated: SettingsConfig) => void;
 };
 
 export function ConnectionOptions({
   lang, draft, saved, update, apiKey, hasKey, clearKey, setKey, dirty, report,
-  probing, disabled, onProbe, onBind, onTest,
+  probing, disabled, onProbe, onBind, onTest, onQuickConfigured,
 }: Props) {
   const zh = lang === 'zh';
   const [includeApi, setIncludeApi] = useState(false);
@@ -121,6 +123,9 @@ export function ConnectionOptions({
   const apiReady = hasKey && validEndpoint(draft.base_url);
   return (
     <>
+      {onQuickConfigured && (
+        <ProviderQuickSetup lang={lang} disabled={disabled} onConfigured={onQuickConfigured} />
+      )}
       <section className="nw-form-card">
         <SectionTitle icon={Monitor}>{zh ? '本机连接' : 'Local services'}</SectionTitle>
         <label className="nw-form-field">

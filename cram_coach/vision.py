@@ -195,7 +195,7 @@ def _page_image(db, data, course, pid, selected):
 
 
 def _recognize(db, data, course, args, cancel, enabled, stats=None):
-    from . import ingest, sprint
+    from . import ingest, material_health, sprint
 
     pid = _id(args["id"])
     source = db.execute(
@@ -203,6 +203,13 @@ def _recognize(db, data, course, args, cancel, enabled, stats=None):
     ).fetchone()
     if not source or papers.sealed(db, pid):
         raise LookupError("Unknown page")
+    # A deliberately isolated draft stays out of the legacy publishing path,
+    # including when an older client retries recognition on the same page.
+    draft = db.execute(
+        "SELECT provider,text FROM scan_drafts WHERE page_id=?", (pid,)
+    ).fetchone()
+    if draft:
+        return dict(material_health._draft(source, *draft), ocr=source["ocr"])
     image = _page_image(db, data, course, pid, args.get("media_id"))
     if image:
         digest = sha256(image[1]).hexdigest()
@@ -271,7 +278,8 @@ def _recognize(db, data, course, args, cancel, enabled, stats=None):
         raise ValueError("Page changed")
     updated = db.execute(
         """UPDATE pages SET body=?,ocr=0 WHERE course=? AND id=? AND body IS ?
-           AND EXISTS (SELECT 1 FROM active_pages WHERE id=?)""",
+           AND EXISTS (SELECT 1 FROM active_pages WHERE id=?)
+           AND NOT EXISTS (SELECT 1 FROM scan_drafts d WHERE d.page_id=pages.id)""",
         (body, course, pid, source["body"], pid),
     )
     if not updated.rowcount:
@@ -328,6 +336,7 @@ def recognize_pending(db, data, course, args, progress=None, cancel=None):
         return None
     rows = db.execute(
         """SELECT p.id,p.filename FROM active_pages p WHERE p.course=? AND p.ocr
+        AND NOT EXISTS(SELECT 1 FROM scan_drafts d WHERE d.page_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM text_only x WHERE x.file_id=p.file_id)
         AND (lower(p.filename) LIKE '%.pdf'
@@ -558,6 +567,11 @@ def dispatch(db, data, course, action, args, cancel=None, local_only=True):
         )
     elif action == "page_recognize":
         result = _recognize(db, data, course, args, cancel, enabled)
+        if result.get("text"):
+            from .ingest import OCR_LABEL
+
+            result.update(status="pending_review", verified=False, label=OCR_LABEL)
+            result["warning"] = result.get("warning") or OCR_LABEL
     else:
         raise ValueError("Unknown vision action")
     if cancel.is_set():

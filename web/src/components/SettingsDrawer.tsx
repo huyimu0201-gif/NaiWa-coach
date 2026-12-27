@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, BookOpen, Database, Loader2, Smartphone } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Check, Database, Loader2, Smartphone } from 'lucide-react';
 import { apiPost, startDoctorJob } from '@/lib/api';
 import type { DoctorResult, Lang, ModelJobResult, SettingsConfig } from '@/lib/types';
 import { playSound } from '@/lib/prismSound';
@@ -267,7 +267,7 @@ export function SettingsDrawer({
         footer={<>
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
           <span role="status" className="nw-form-change">
-            {probing ? (zh ? '检测中…' : 'Detecting…') : testing ? (zh ? '测试中…' : 'Testing…')
+            {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…') : testing ? (zh ? '测试中…' : 'Testing…')
               : dirty ? (zh ? '尚未保存' : 'Unsaved changes') : ''}
           </span>
           <button type="button" className="nw-form-button" disabled={saving} onClick={close}>
@@ -275,7 +275,8 @@ export function SettingsDrawer({
           </button>
           <button type="button" className="nw-form-button primary" data-testid="settings-save-btn"
             disabled={disabled || !dirty} onClick={() => save(draft)}>
-            {saving && <Loader2 size={16} className="animate-spin" />}{zh ? '保存设置' : 'Save'}
+            {saving ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} aria-hidden />}
+            {zh ? '保存设置' : 'Save'}
           </button>
         </>}>
         <fieldset disabled={disabled} className="nw-form-config">
@@ -288,6 +289,12 @@ export function SettingsDrawer({
               setClearKey(!!clear);
               invalidate('openai');
               setError('');
+            }}
+            onQuickConfigured={updated => {
+              setDraft(updated);
+              setApiKey('');
+              setClearKey(false);
+              onSettingsUpdated(updated);
             }}
             onProbe={probe} onBind={values => save({ ...draft, ...values })} onTest={testProvider} />}
           {tab === 'general' && (

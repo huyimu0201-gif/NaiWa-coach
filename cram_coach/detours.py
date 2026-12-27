@@ -2,7 +2,7 @@
 
 import re
 
-from . import engine, learn, retrieval, rubric
+from . import engine, learn, retrieval, rubric, verification
 
 
 _GAP = re.compile(
@@ -20,6 +20,9 @@ def _frame(db, course, node):
         (node["id"], course),
     ).fetchone()
     if not p:
+        return None
+    p = verification.Pool(db, course).sanitize(db, [dict(p)])[0]
+    if not p["body"].strip():
         return None
     title = node["title"]
     quote = retrieval.window(p["body"], retrieval._terms(title), 240).strip()

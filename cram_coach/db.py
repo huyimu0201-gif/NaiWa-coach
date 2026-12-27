@@ -64,10 +64,11 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         ).fetchone()
                         or db.execute(
                             """SELECT count(*) FROM sqlite_master
-                               WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes'))
+                               WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes',
+                                   'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes'))
                                   OR (type='view' AND name='visible_card_anchors')
                                   OR (type='index' AND name IN ('t0_events_by_question','placement_by_course'))"""
-                        ).fetchone()[0] != 8
+                        ).fetchone()[0] != 16
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")
@@ -182,11 +183,14 @@ def migrate(db):
         from .material_tier import backfill
 
         backfill(db)
-    from . import learning_path, mobile, srs, study_cards
+    from . import course_package, learning_path, material_health, mobile, srs, study_cards, verification
 
     srs.migrate(db)
     study_cards.migrate(db)
     learning_path.migrate(db)
+    verification.ensure_schema(db)
+    course_package.ensure_schema(db)
+    material_health.ensure_schema(db)
     mobile.ensure_scopes(db)
     lexical.migrate(db)
     db.execute("""CREATE TABLE IF NOT EXISTS course_trash(

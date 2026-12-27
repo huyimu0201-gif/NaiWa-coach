@@ -11,7 +11,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, parse_qs
-from . import digest, mobile, time_machine
+from . import course_package, digest, mobile, time_machine
 from .lan import Pairing
 from threading import Thread, Event, Condition
 from dataclasses import dataclass, field
@@ -23,11 +23,23 @@ from .service import INDEX_TASKS, DraftError, anki_package, handle, model, run_i
 
 STATIC = Path(__file__).with_name("static")
 READ_ROUTES = {
+    "/api/providers/presets": "provider_presets",
     "/api/backups/health": "backup_health",
     "/api/backups/snapshots": "snapshot_list",
     "/api/course/trash": "course_trash",
 }
 WRITE_ROUTES = {
+    "/api/providers/identify": "provider_presets",
+    "/api/providers/configure": "configure_provider",
+    "/api/course/material-health": "material_health",
+    "/api/course/erratum": "course_erratum",
+    "/api/verification/start": "verification_start",
+    "/api/verification/submit": "verification_submit",
+    "/api/verification/blind": "blind_test",
+    "/api/lessons/skip": "lesson_skip",
+    "/api/remediation": "remediation_queue",
+    "/api/errors/profile": "error_profile",
+    "/api/errors/correct": "correct_error",
     "/api/study-cards": "study_cards",
     "/api/course/file-tier": "file_tier",
     "/api/course/status": "course_status",
@@ -355,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(
                 "Content-Disposition", 'attachment; filename="exam-kit.html"'
             )
+        elif mime == "application/vnd.naiwa.course+zip":
+            self.send_header("Content-Disposition", 'attachment; filename="course.naiwa"')
         elif mime == "application/octet-stream":
             self.send_header(
                 "Content-Disposition", 'attachment; filename="naiwa-coach.apkg"'
@@ -485,14 +499,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/home-summary":
             return self.send(self.home_summary({}), conditional=True)
         package = re.fullmatch(
-            r"/export/(obsidian|snapshot|exam-kit|course)(?:/([^/]+))?", path
+            r"/export/(obsidian|snapshot|exam-kit|course|naiwa)(?:/([^/]+))?", path
         )
         if package:
             try:
                 course = unquote(package[2], errors="strict") if package[2] else None
-                if package[1] in ("obsidian", "exam-kit", "course"):
+                if package[1] in ("obsidian", "exam-kit", "course", "naiwa"):
                     if not course:
                         return self.send({}, 404)
+                    if package[1] == "naiwa":
+                        params = parse_qs(self.path.partition("?")[2], keep_blank_values=True)
+                        if params.keys() - {"private", "version_notes"} or params.get("private", ["0"]) not in (["0"], ["1"]):
+                            raise ValueError("Invalid export options")
+                        payload = course_package.export_course(
+                            self.server.jobs.data, course,
+                            include_private=params.get("private") == ["1"],
+                            version_notes=params.get("version_notes", [""])[0],
+                        )
+                        return self.send(payload, mime="application/vnd.naiwa.course+zip")
                     if package[1] == "course":
                         return self.send(
                             snapshots.export_course(self.server.jobs.data, course),
@@ -681,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.reject_post()
         if self.allowed() and self.path.startswith(
-            ("/restore/snapshot", "/restore/course/")
+            ("/restore/snapshot", "/restore/course/", "/restore/naiwa/")
         ):
             return self.restore()
         if self.allowed() and self.path.startswith("/upload/"):
@@ -838,14 +862,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send(dict(error="Operation failed"), 500)
 
     def restore(self):
+        naiwa = re.fullmatch(r"/restore/naiwa/([^/?]+)(?:\?private=([01]))?", self.path)
         route = re.fullmatch(
             r"/restore/(?:snapshot|course)(?:/([^/?]+))?(\?replace=1)?", self.path
         )
-        if not route or self.headers.get_content_type() != "application/zip":
+        if naiwa:
+            route = naiwa
+        if not route or not (
+            self.headers.get_content_type() == "application/zip"
+            or naiwa and self.headers.get_content_type() == "application/vnd.naiwa.course+zip"
+        ):
             return self.reject_post()
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= snapshots.MAX_BYTES or self.headers.get(
+            limit = course_package.MAX_BYTES if naiwa else snapshots.MAX_BYTES
+            if not 0 < length <= limit or self.headers.get(
                 "Transfer-Encoding"
             ):
                 raise ValueError("Invalid length")
@@ -862,12 +893,19 @@ class Handler(BaseHTTPRequestHandler):
                     if self.path.startswith("/restore/course/")
                     else snapshots.restore
                 )
-                result = restore(jobs.data, payload, course, replace=bool(route[2]))
+                if naiwa:
+                    result = course_package.import_course(
+                        jobs.data, payload, course, include_private=naiwa[2] == "1"
+                    )
+                else:
+                    result = restore(jobs.data, payload, course, replace=bool(route[2]))
                 jobs.table.clear()
             self.send(result)
         except sprint.ExamLocked as exc:
             self.locked(exc)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, KeyError, OverflowError):
+            if naiwa:
+                return self.send(dict(error="Invalid course package or destination"), 400)
             self.send(dict(error="Check snapshot, scope and replace flag"), 400)
         except Exception:
             self.send(dict(error="Restore failed"), 500)
@@ -907,13 +945,21 @@ class StudyServer(ThreadingHTTPServer):
         self.pool = ConnectionPool(data)
         self._maintenance_at = 0
         self._maintenance_thread = None
-        # Run migrations and the daily hot backup even before the first API call.
-        with self.pool.lease() as db:
-            mobile.ensure_scopes(db)
-        self.jobs = Jobs(data)
-        super().__init__(("0.0.0.0" if lan else "127.0.0.1", port), Handler)
-        if tls:
-            self.socket = tls.wrap_socket(self.socket, server_side=True)
+        super().__init__(
+            ("0.0.0.0" if lan else "127.0.0.1", port), Handler, bind_and_activate=False
+        )
+        try:
+            self.server_bind()
+            # Run migrations and the daily hot backup before accepting requests.
+            with self.pool.lease() as db:
+                mobile.ensure_scopes(db)
+            self.jobs = Jobs(data)
+            self.server_activate()
+            if tls:
+                self.socket = tls.wrap_socket(self.socket, server_side=True)
+        except BaseException:
+            self.server_close()
+            raise
 
     def service_actions(self):
         # The HTTP loop also wakes on idle desktops. Never copy a database on

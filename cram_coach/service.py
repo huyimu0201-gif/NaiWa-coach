@@ -12,6 +12,7 @@ from .search import page, search
 from . import indexing, learn, little, memory, mock_exam, outline, srs, tutor, vision
 from .graph import graph
 from . import ai_index, course_lifecycle, evidence, lenses, papers, sprint, time_machine
+from . import material_health, verification
 
 
 class DraftError(ValueError):
@@ -131,6 +132,12 @@ def handle(data, action, course="", *, _pool=None, **args):
         return check_update()
     if action == "settings":
         return providers.settings(data) | {"current_version": __version__}
+    if action in ("provider_presets", "configure_provider"):
+        from .providers import presets
+
+        if action == "provider_presets":
+            return presets.identify(args.get("api_key", ""), preset=args.get("preset"))
+        return presets.configure(data, args) | {"current_version": __version__}
     if action == "save":
         saved = providers.save(
             data,
@@ -249,9 +256,10 @@ def handle(data, action, course="", *, _pool=None, **args):
         if action == "page":
             from .study_cards import page_context
 
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, action, args)
             pid = int(args["id"])
+            verification.expose_page(db, course, pid)
             return page(db, course, pid) | page_context(db, course, pid)
         if action == "info":
             anchors = [
@@ -280,6 +288,18 @@ def handle(data, action, course="", *, _pool=None, **args):
         from .engine import study
 
         check_course(db, course)
+        if action == "course_erratum":
+            from . import course_package
+
+            return course_package.correct(db, course, args)
+        if action == "material_health":
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            return material_health.report(db, course, args)
+        if action in verification.ACTIONS:
+            db.execute("BEGIN" if action in ("remediation_queue", "error_profile") else "BEGIN IMMEDIATE")
+            sprint.guard(db, course, action, args)
+            return verification.dispatch(db, course, action, args)
         if action == "audio_brief":
             from .audio_brief import generate
 
@@ -290,7 +310,7 @@ def handle(data, action, course="", *, _pool=None, **args):
         if action in ("source_context", "resolve_citation"):
             from . import pdf_anchors
 
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE" if action == "source_context" and args.get("reveal") is True else "BEGIN")
             sprint.guard(db, course, action, args)
             return pdf_anchors.dispatch(db, data, course, action, args)
         if action == "study_cards":
@@ -503,6 +523,10 @@ def model(data, task, course="", cancel=None, on_delta=None, **kwargs):
 def _model(data, task, course, event, on_delta, **kwargs):
     from . import providers
 
+    if task == "scan_transcribe":
+        with closing(connect(data)) as db, db:
+            check_course(db, course)
+            return material_health.transcribe(db, data, course, kwargs, event)
     if task in ("lens_run", "little_ask", "vision_solve", "page_recognize"):
         with closing(connect(data)) as db, db:
             check_course(db, course)
@@ -764,6 +788,7 @@ def import_course(
                 totals[k] = totals.get(k, 0) + v
         db.commit()
         totals["paper_candidates"] = papers.sources(db, course)["paper_candidates"]
+        totals["material_health"] = material_health.summary(db, course)
     if action == "sync":
         totals["new_t0_detected"] = _new_t0(db, course, tier_batch)
     split = (

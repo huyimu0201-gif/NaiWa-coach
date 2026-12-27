@@ -196,6 +196,9 @@ def graph(db, course, args=None):
         )
     )
     nodes, edges = [], []
+    from . import learning_evidence
+
+    states = learning_evidence.states(db, course)
     chapters = defaultdict(list)
     lines = ["flowchart TD"]
     for row in rows:
@@ -206,10 +209,13 @@ def graph(db, course, args=None):
             level = (0, 1, 3, 4)[row["mastery"]]
         status = "learning"
         signals = counts.get(cid, {})
-        if cid in missed or signals.get("t0_red") or signals.get("review_red"):
+        state = states.get(cid, learning_evidence.EMPTY_STATE)
+        if state["in_remediation"] or signals.get("t0_red") or signals.get("review_red"):
             status = "weak"
-        elif level >= 4 and (completed or not step):
+        elif state["verified_mastery"]:
             status = "mastered"
+        elif cid in missed:
+            status = "weak"
         elif level <= 2:
             if row["mastery_level"] is not None or level:
                 status = "weak"
@@ -230,6 +236,7 @@ def graph(db, course, args=None):
                 review_red=signals.get("review_red", 0),
                 fsrs_lapses=signals.get("fsrs_lapses", 0),
                 status=status,
+                **state,
             )
         )
         edges.extend(dict(source=p, target=cid) for p in deps[cid])

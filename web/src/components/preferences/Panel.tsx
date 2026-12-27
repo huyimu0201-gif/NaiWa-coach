@@ -1,9 +1,16 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
-import { X, type LucideIcon } from 'lucide-react';
+import {
+  Archive, BookOpen, Cable, FileStack, FolderOpen, FolderPlus, Layers, Package, PanelsTopLeft,
+  Settings2, ShieldCheck, SlidersHorizontal, X, type LucideIcon,
+} from 'lucide-react';
 import type { Lang } from '@/lib/types';
 import '@/styles/settings.css';
 
 type Tab<T extends string> = { id: T; label: string; compact?: string };
+const tabIcons: Record<string, LucideIcon> = {
+  privacy: ShieldCheck, roles: Layers, connections: Cable, general: PanelsTopLeft,
+  import: FolderPlus, folders: FolderOpen, papers: FileStack, snapshot: Archive, naiwa: Package,
+};
 type PanelProps<T extends string> = {
   name: 'settings' | 'import';
   title: string;
@@ -23,6 +30,7 @@ export function Panel<T extends string>({
   name, title, lang, tabs, active, onTab, onClose, locked, tabsDisabled, footer, persistent, children,
 }: PanelProps<T>) {
   const nav = useRef<HTMLDivElement>(null);
+  const HeaderIcon = name === 'settings' ? Settings2 : BookOpen;
   const previous = useRef(active);
   useEffect(() => {
     if (previous.current === active) return;
@@ -43,24 +51,28 @@ export function Panel<T extends string>({
   return (
     <>
       <header className="nw-form-head">
-        <h2>{title}</h2>
+        <h2><HeaderIcon size={21} aria-hidden />{title}</h2>
         <button type="button" className="nw-form-button plain icon" data-testid={`${name}-close-btn`}
           disabled={locked} aria-label={lang === 'zh' ? `关闭${title}` : `Close ${title}`} onClick={onClose}>
           <X aria-hidden size={20} />
         </button>
       </header>
       <div className="nw-form-tabs" role="tablist" aria-label={title} ref={nav}>
-        {tabs.map(({ id, label, compact }, i) => (
-          <button type="button" role="tab" key={id} data-testid={`${name}-tab-${id}`}
-            id={`${name}-tab-${id}`} aria-controls={`${name}-page-${id}`} aria-label={label}
-            disabled={locked || tabsDisabled} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
-            onKeyDown={e => move(e, i)} onClick={() => onTab(id)}>
-            {lang === 'en' && compact ? <>
-              <span className="nw-form-long">{label}</span>
-              <span className="nw-form-short">{compact}</span>
-            </> : label}
-          </button>
-        ))}
+        {tabs.map(({ id, label, compact }, i) => {
+          const Icon = tabIcons[id] ?? SlidersHorizontal;
+          return (
+            <button type="button" role="tab" key={id} data-testid={`${name}-tab-${id}`}
+              id={`${name}-tab-${id}`} aria-controls={`${name}-page-${id}`} aria-label={label}
+              disabled={locked || tabsDisabled} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+              onKeyDown={e => move(e, i)} onClick={() => onTab(id)}>
+              <Icon size={16} aria-hidden />
+              {lang === 'en' && compact ? <>
+                <span className="nw-form-long">{label}</span>
+                <span className="nw-form-short">{compact}</span>
+              </> : label}
+            </button>
+          );
+        })}
       </div>
       {tabs.map(({ id }) => (
         <div key={id} className="nw-form-page" role="tabpanel" hidden={active !== id} tabIndex={0}

@@ -1,6 +1,9 @@
 gemini-*.md
 *.db*
 *.sqlite*
+*.naiwa
+.naiwa-coach/
+.cram-coach/
 *.toml.local
 config.toml
 .env*

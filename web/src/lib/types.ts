@@ -339,12 +339,256 @@ export interface MediaItem {
   height: number;
 }
 
+export type KnowledgeType = 'fact' | 'concept' | 'procedure' | 'rule' | 'reasoning' | 'application';
+export type StudyState = 'unseen' | 'remedial' | 'learned' | 'verified';
+export type ErrorProfileTag =
+  | 'prerequisite'
+  | 'recognition'
+  | 'condition'
+  | 'derivation'
+  | 'calculation'
+  | 'hint_dependence'
+  | 'english';
+export type VerificationKind = 'holdout' | 'verified_variant';
+export type VerificationOutcome =
+  | 'passed'
+  | 'miss'
+  | 'skipped'
+  | 'assisted'
+  | 'uncertain'
+  | 'start_unverified';
+export type MaterialHealthIssue =
+  | 'scan'
+  | 'duplicate'
+  | 'version'
+  | 'conflict'
+  | 'unverified'
+  | 'pending_review';
+
+export interface VerificationCheck {
+  token: string;
+  stem: string;
+  options: string;
+  kind: VerificationKind;
+  concept_id?: number;
+  title?: string;
+  chapter?: string;
+  cite?: string;
+}
+
+export interface VerificationStartResponse {
+  available: boolean;
+  check: VerificationCheck | null;
+  reason?: string;
+}
+
+export interface BlindTestResponse {
+  available: boolean;
+  items: VerificationCheck[];
+  reason?: string;
+}
+
+export interface VerificationSubmitInput {
+  token: string;
+  answer?: string;
+  first_step?: string;
+  skip?: boolean;
+  closed_book?: boolean;
+  used_hint?: boolean;
+  peeked_answer?: boolean;
+  uncertain?: boolean;
+  guessed?: boolean;
+}
+
+export interface VerificationSubmitResult {
+  concept_id: number;
+  title: string;
+  chapter: string;
+  kind: VerificationKind;
+  cite: string;
+  grade: Pick<ProblemFirstGrading, 'score' | 'passed' | 'mistake_tag' | 'feedback' | 'lines'> | null;
+  first_step_matched: boolean | null;
+  outcome: VerificationOutcome;
+  verified_mastery: boolean;
+  feedback?: string;
+  answer?: string;
+}
+
+export interface LessonSkipResponse {
+  ok: boolean;
+  concept_id: number;
+  in_remediation: boolean;
+}
+
+export interface RemediationItem {
+  concept_id: number;
+  chapter: string;
+  title: string;
+  reason: string;
+  tag: ErrorProfileTag | string;
+  due_at: string;
+  due: boolean;
+  failures: number;
+}
+
+export interface RemediationQueueResponse {
+  total: number;
+  due_count: number;
+  items: RemediationItem[];
+}
+
+export interface ErrorProfileItem {
+  id: number;
+  concept_id: number;
+  title: string;
+  tag: ErrorProfileTag | string;
+  origin: string;
+  corrected: boolean;
+  occurred_at: string;
+  attempt_id: number | null;
+  review_log_id: number | null;
+}
+
+export interface ErrorProfileResponse {
+  tags: Record<string, string>;
+  counts: Record<string, number>;
+  total: number;
+  items: ErrorProfileItem[];
+}
+
+export interface MaterialHealthPage {
+  page_id: number;
+  file_id: number;
+  filename: string;
+  num: number;
+  tier: MaterialTier | null;
+  flags: string[];
+  can_transcribe: boolean;
+  conflicts?: Partial<Record<'claim' | 'answer', number[]>>;
+}
+
+export interface MaterialHealthSummary {
+  files: number;
+  pages: number;
+  scan_pages: number;
+  low_text_pdfs: number;
+  pending_review: number;
+  duplicate_copies: number;
+  conflicts: number;
+  unverified_pages: number;
+  version_files: number;
+}
+
+export interface MaterialHealthResponse {
+  summary: MaterialHealthSummary;
+  concept: {
+    id: number;
+    stars: number;
+    source_count: number;
+    questions: number;
+    reasons: string[];
+    warnings: MaterialHealthIssue[];
+  } | null;
+  files: Array<{
+    file_id: number;
+    filename: string;
+    pages: number;
+    scan_pages: number;
+    duplicate_copies: number;
+    duplicate_names: string[];
+    related_file_ids: number[];
+    text_page_ratio: number;
+    low_text_pdf: boolean;
+  }>;
+  pages: MaterialHealthPage[];
+  total: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface CourseErratumInput {
+  question_id: number;
+  page_id: number;
+  answer: string;
+  analysis: string;
+  version_notes: string;
+}
+
+export interface CourseErratumResponse {
+  ok: boolean;
+  question_id: number;
+  page_id: number;
+  version_notes: string;
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+}
+
+export interface ProviderPresetsResponse {
+  presets: ProviderPreset[];
+  detected: string | null;
+  selected: ProviderPreset | null;
+  needs_selection: boolean;
+}
+
+export interface ConfigureProviderInput {
+  api_key: string;
+  preset?: string;
+  model?: string;
+}
+
+export interface ScanTranscribeResult {
+  status?: 'pending_review' | string;
+  verified?: boolean;
+  text?: string;
+  label?: string;
+  warning?: string;
+  provider?: string;
+  id?: number;
+  num?: number;
+  filename?: string;
+  code?: string;
+  error?: string;
+}
+
+export interface NaiwaRestoreResult {
+  ok: boolean;
+  course: string;
+  package_id: string;
+  revision: string;
+  version_notes: string;
+  created: boolean;
+  private_imported: boolean;
+  private_ignored: boolean;
+  concepts: number;
+  questions: number;
+  sources: number;
+}
+
+export interface LiveStrategy {
+  knowledge_type: KnowledgeType;
+  label: string;
+  teaching: string;
+  probe: string;
+}
+
 export interface ConceptSummary {
   lesson_passed?: 0 | 1;
   assessed?: 0 | 1;
   sample?: boolean;
   depth?: 'deep' | 'standard' | 'brief';
   evergreen?: boolean | 0 | 1;
+  knowledge_type?: KnowledgeType;
+  holdout_remaining?: number;
+  verified_mastery?: boolean | 0 | 1;
+  verified_at?: string | null;
+  verified_via?: string | null;
+  in_remediation?: boolean | 0 | 1;
+  study_state?: StudyState;
   id: number;
   course: string;
   chapter: string;
@@ -377,6 +621,7 @@ export interface DayPlan {
 }
 
 export interface OutlineResponse {
+  new_concept_ids?: number[];
   coverage?: Array<{
     chapter: string; lecture_pages: number; reference_pages: number; bank_pages: number;
     questions: number; missing_lecture: boolean; missing_bank: boolean;
@@ -429,6 +674,7 @@ export interface ScanRecognition {
 }
 export interface IngestStats {
   scan_recognition?: ScanRecognition;
+  material_health?: MaterialHealthSummary;
   new_t0_detected?: boolean;
   skipped_noise?: number;
   missing_adapter?: number;
@@ -525,6 +771,7 @@ export interface SearchHit {
   ocr: number;
   excerpt: string;
   cite: string;
+  partial?: boolean;
 }
 
 export interface TutorDetour {
@@ -647,6 +894,13 @@ export interface TutorResponse {
     check: { stem: string; options: string; cite: string; page_id: number; question_id?: number; kind: string };
     can_reveal: boolean;
     bank_size: number;
+    strategy?: LiveStrategy;
+    verified_mastery?: boolean;
+    verified_at?: string | null;
+    verified_via?: string | null;
+    in_remediation?: boolean;
+    study_state?: StudyState;
+    holdout_remaining?: number;
   };
   phase?: 'intuition' | 'variant' | 'graded' | string;
   step_name: string;
@@ -811,6 +1065,9 @@ export interface GraphNodeData {
   review_red?: number;
   fsrs_lapses?: number;
   evergreen?: boolean | 0 | 1;
+  verified_mastery?: boolean | 0 | 1;
+  study_state?: StudyState;
+  knowledge_type?: KnowledgeType;
   id: number;
   chapter: string;
   title: string;
@@ -1323,6 +1580,8 @@ export interface PriorityQueue {
   total: number;
   minutes: number;
   planned_minutes: number;
+  remediation?: RemediationQueueResponse;
+  holdout_count?: number;
   queue: PriorityItem[];
   postponed: (PriorityItem & {
     reason: 'spacing' | 'capacity' | 'exam_first';

@@ -266,6 +266,7 @@ def ranked(
     now=None,
     timezone=None,
     include_topics=False,
+    pool=None,
 ):
     """Rank original questions once, even on pages linked to several concepts."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -311,8 +312,14 @@ def ranked(
     )
     candidates = {}
     linked = set()
+    from . import verification
+    from .ingest import OCR_LABEL
+
+    pool = pool or verification.Pool(db, course)
     for row in rows:
         qid, owner = row["qid"], row["cid"]
+        if qid in pool.held or row["label"] == OCR_LABEL:
+            continue
         if owner is not None:
             linked.add(owner)
         h = by_q.get(qid) or by_c.get(owner) or History()
@@ -409,8 +416,11 @@ def build(db, course, args, *, calendar=False, now=None):
     if type(offset) is not int or offset < 0:
         raise ValueError("Invalid offset")
     cram = mastery.flag(args, "cram_24h_mode")
+    from . import learning_evidence, verification
+
+    pool = verification.Pool(db, course)
     tasks = (
-        ranked(db, course, now=now, timezone=zone.key, cram=cram, include_topics=True)
+        ranked(db, course, now=now, timezone=zone.key, cram=cram, include_topics=True, pool=pool)
         if settings["status"] == "active"
         else []
     )
@@ -425,7 +435,9 @@ def build(db, course, args, *, calendar=False, now=None):
         timezone=zone.key,
         energy=energy,
         **pack,
-        total=len(tasks),
+        total=len(tasks) + (len(pool.held) if settings["status"] == "active" else 0),
+        holdout_count=len(pool.held),
+        remediation=learning_evidence.queue(db, course, {}),
     )
     if calendar:
         result["packs"] = {key: _pack(tasks, n) for key, n in ENERGY.items()}

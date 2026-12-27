@@ -71,8 +71,11 @@ def _mistakes(db, course):
 
 
 def print_sheet(db, course, *, reindex=True):
+    from .verification import Pool
+
     if reindex:
         outline.index(db, course)
+    pool = Pool(db, course)
     topics, formulas, seen = {}, [], set()
     for row in db.execute(
         """
@@ -83,6 +86,7 @@ def print_sheet(db, course, *, reindex=True):
         (course,),
     ):
         cid, pid = row["concept_id"], row["page_id"]
+        row = pool.sanitize(db, [dict(row, id=pid)])[0]
         base = dict(
             concept_id=cid,
             chapter=row["chapter"],
@@ -90,7 +94,7 @@ def print_sheet(db, course, *, reindex=True):
             page_id=pid,
             cite=citation(row),
             anchor=row["anchor"],
-            media=media.for_page(db, course, pid),
+            media=[] if pid in pool.pages else media.for_page(db, course, pid),
         )
         topics.setdefault(cid, base)
         if papers.sealed(db, pid):

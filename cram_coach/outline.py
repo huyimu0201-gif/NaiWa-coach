@@ -194,9 +194,13 @@ def overview(db, course, plan=False, offset=0, *, args=None):
         )
         | allocation
     )
-    from . import learning_path
+    from . import learning_path, verification
 
     result["coverage"] = material_tier.coverage(db, course, result["concepts"])
+    verification.enrich(db, course, result["concepts"])
+    result["new_concept_ids"] = [
+        n["id"] for n in result["concepts"] if n["study_state"] == "unseen"
+    ]
     learning_path.enrich(db, course, result)
     return result
 
@@ -233,7 +237,7 @@ def _relink(db, course, previous):
          FROM concepts WHERE id=?) WHERE id=?""",
         renamed.items(),
     )
-    for table in ("srs_cards", "tutor_sessions"):
+    for table in ("srs_cards", "tutor_sessions", "learning_state", "error_causes", "verification_trials"):
         db.executemany(
             f"UPDATE {table} SET concept_id=? WHERE course=? AND concept_id=?",
             [(new, course, old) for old, new in renamed.items()],

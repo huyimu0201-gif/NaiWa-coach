@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Toaster } from '@/components/ui/sonner';
 import { WorkspaceProvider, useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -9,6 +9,7 @@ import { initPrismSound } from '@/lib/prismSound';
 import { isDarkTheme } from '@/lib/utils';
 import { affectedCourse, onLibraryChange, reconcileLibrary } from '@/lib/libraryState';
 import { useJobController } from '@/lib/useJobController';
+import { isNativeDesktop, syncNativeAppearance } from '@/lib/desktop';
 import type { Lang, ThemeName } from '@/lib/types';
 
 const DesktopWorkspace = lazy(() => import('./DesktopWorkspace'));
@@ -97,18 +98,19 @@ function WorkspaceRoot() {
   const jobs = useJobController(lang);
   const small = useIsMobileViewport();
   const desktop = useStore(ui.mobileDesktopOverride);
-  const pocket = lan || (small && !desktop);
+  const pocket = lan || (small && !desktop && !isNativeDesktop());
   useEffect(() => {
     const motion = initPrismMotion();
     const sound = initPrismSound();
     return () => { sound(); motion(); };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const dark = isDarkTheme(theme);
     root.dataset.theme = theme;
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
+    syncNativeAppearance(root, dark);
     localStorage.setItem('cc_theme', theme);
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', {
       alabaster: '#f7f8f6', crystal: '#f3f6fc', warm: '#201d19', obsidian: '#111517',

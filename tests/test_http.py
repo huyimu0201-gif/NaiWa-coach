@@ -8,6 +8,27 @@ import pytest
 from cram_coach.web import server
 
 
+def test_server_startup_failure_releases_listener_and_database(tmp_path):
+    import sqlite3
+
+    class BrokenTLS:
+        def wrap_socket(self, listening, *, server_side):
+            assert server_side
+            self.address = listening.getsockname()
+            self.socket = listening
+            raise OSError("TLS initialization failed")
+
+    tls = BrokenTLS()
+    with pytest.raises(OSError, match="TLS initialization failed"):
+        server(tmp_path, 0, tls=tls)
+    assert tls.socket.fileno() == -1
+    with server(tmp_path, tls.address[1]):
+        pass
+    database = next(tmp_path.glob("*.sqlite*"))
+    with sqlite3.connect(database) as connection:
+        connection.execute("BEGIN EXCLUSIVE")
+
+
 @pytest.fixture
 def api(tmp_path):
     data = tmp_path / "state"

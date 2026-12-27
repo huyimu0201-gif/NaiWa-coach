@@ -252,6 +252,8 @@ def visible_turns(db, course, session, lesson, turns):
 
 
 def _comparison(db, course, node, compare_id):
+    from .verification import Pool
+
     if compare_id is not None:
         if type(compare_id) is not int or compare_id == node["id"]:
             raise ValueError("Select another concept")
@@ -279,6 +281,7 @@ def _comparison(db, course, node, compare_id):
             return []
         other = learn.topic(db, course, row[0])
     rows = []
+    pool = Pool(db, course)
     for c in (node, other):
         p = db.execute(
             """SELECT p.id,p.anchor,p.filename,p.num,substr(p.body,1,180) AS body FROM active_pages p
@@ -288,6 +291,7 @@ def _comparison(db, course, node, compare_id):
         ).fetchone()
         if not p:
             return []
+        p = pool.sanitize(db, [dict(p)])[0]
         rows.append(
             dict(
                 concept_id=c["id"],

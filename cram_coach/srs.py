@@ -593,6 +593,13 @@ def _answer(
     ).fetchone()
     if not entry:
         raise ValueError("Practice card changed")
+    if attempt_id is None and row["concept_id"] and mastery_level < 3:
+        from . import learning_evidence
+
+        learning_evidence.record(
+            db, course, row["concept_id"], "miss" if mastery_level < 2 else "uncertain",
+            tag=learning_evidence.infer(mistake_tag), review_log_id=entry["id"],
+        )
     if (
         previous
         and tuple(previous) == (rating.value, mastery_level)
@@ -779,13 +786,17 @@ def record(
         kind = "question"
     else:
         topic = db.execute(
-            """SELECT c.title,p.filename,p.num,p.anchor,p.body FROM concepts c
+            """SELECT c.title,p.id,p.filename,p.num,p.anchor,p.body FROM concepts c
             LEFT JOIN concept_pages m ON m.concept_id=c.id LEFT JOIN active_pages p ON p.id=m.page_id
             WHERE c.course=? AND c.active AND c.id=? ORDER BY m.position LIMIT 1""",
             (course, concept_id),
         ).fetchone()
         if not topic:
             raise LookupError("Unknown concept")
+        if not back:
+            from .verification import Pool
+
+            topic = Pool(db, course).sanitize(db, [dict(topic)])[0]
         source = source_ref or (
             engine.citation(topic) if topic["filename"] else topic["title"]
         )
@@ -836,9 +847,13 @@ def _flashcards(db, course, *, timezone=None, learned_only=False):
     """At most one source-grounded prompt per concept. Keep previous IDs on rerun."""
     zone = mastery.user_zone(timezone)
     outline.index(db, course)
+    from . import verification
+    from .ingest import OCR_LABEL
+
+    pool = verification.Pool(db, course)
     rows = db.execute(
         """
-      SELECT c.id,c.chapter,c.title,p.filename,p.num,p.anchor,substr(p.body,1,500) body,
+      SELECT c.id,c.chapter,c.title,p.id page_id,p.filename,p.num,p.anchor,substr(p.body,1,500) body,
         s.id AS existing_id,s.card_type, q.stem,q.analysis
       FROM concepts c
       JOIN active_pages p ON p.id=(SELECT m.page_id FROM concept_pages m JOIN active_pages a ON a.id=m.page_id
@@ -871,7 +886,9 @@ def _flashcards(db, course, *, timezone=None, learned_only=False):
                     (r["existing_id"],),
                 )
         context = r["stem"] or r["anchor"] or title
-        evidence = r["analysis"] or r["body"] or r["anchor"] or title
+        evidence = r["analysis"] or (r["body"] or "").partition(OCR_LABEL)[0] or r["anchor"] or title
+        if r["page_id"] in pool.pages:
+            context = evidence = title
         if kind == "transfer":
             transfer[chapter] += 1
             prompt = "把这条原理迁移到另一个情境。哪些条件必须保留？改变其中一个，结论会怎样？"

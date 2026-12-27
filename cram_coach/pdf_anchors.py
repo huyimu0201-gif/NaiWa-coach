@@ -5,7 +5,7 @@ from contextlib import closing
 from io import BytesIO
 import re
 
-from . import media, search
+from . import mastery, material_health, media, search, verification
 from .documents import PDF_LOCK
 
 
@@ -120,18 +120,24 @@ def dispatch(db, data, course, action, args):
         return _resolve(db, course, args)
 
     from .study_cards import page_context
-
     pid = args["id"]
+    reveal = mastery.flag(args, "reveal")
     if type(pid) is not int or not 0 < pid < 2**63:
         raise ValueError("Invalid page id")
     page = search.page(db, course, pid)
-    page.update(image=None, glyphs=[], previous=None, following=None, can_edit=False)
+    page.update(image=None, glyphs=[], previous=None, following=None, can_edit=False, can_transcribe=False)
     if not page["current"]:
         return page
+    pool = verification.Pool(db, course)
+    if reveal:
+        verification.expose_page(db, course, pid)
+    elif pid in pool.pages:
+        return pool.sanitize(db, [page])[0]
     page.update(page_context(db, course, pid))
     page.update(
         previous=_neighbor(db, page, False),
         following=_neighbor(db, page, True),
+        can_transcribe=material_health.can_transcribe(db, course, pid),
         can_edit=bool(
             page.get("page_version")
             and db.execute(

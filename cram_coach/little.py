@@ -51,11 +51,17 @@ def _bind(db, course, args):
         return (kind, None, selection, selection, None, None)
     key = _id(key)
     if kind == "page":
-        row = db.execute(
-            """SELECT coalesce(title,'')||char(10)||coalesce(anchor,'')||char(10)||coalesce(body,''),
-               NULL, id FROM active_pages WHERE course=? AND id=?""",
+        from .verification import Pool
+
+        page = db.execute(
+            "SELECT id,title,anchor,body FROM active_pages WHERE course=? AND id=?",
             (course, key),
         ).fetchone()
+        row = None
+        if page:
+            page = Pool(db, course).sanitize(db, [dict(page)])[0]
+            text = "\n".join(page[field] or "" for field in ("title", "anchor", "body"))
+            row = (text, None, key)
     elif kind == "tutor":
         row = db.execute(
             """SELECT t.content,s.concept_id,NULL FROM tutor_turns t

@@ -229,3 +229,50 @@ export const VISION_ERROR_META: Record<string, { zh: string; en: string }> = {
     en: 'Could not verify the returned text, steps, or citations. Ensure the image is clear and retry.',
   },
 };
+
+export const KNOWLEDGE_TYPE_META: Record<
+  import('./types').KnowledgeType,
+  { zh: string; en: string; strategyZh: string; strategyEn: string }
+> = {
+  fact: { zh: '记忆型', en: 'Fact', strategyZh: '提炼锚点与对比记忆', strategyEn: 'Anchor & retrieval cues' },
+  concept: { zh: '概念型', en: 'Concept', strategyZh: '核心直觉、边界与反例', strategyEn: 'Intuition, boundary & counterexamples' },
+  procedure: { zh: '程序型', en: 'Procedure', strategyZh: '步骤拆解与易错检查点', strategyEn: 'Step-by-step execution' },
+  rule: { zh: '规则型', en: 'Rule', strategyZh: '适用条件与特例辨析', strategyEn: 'Conditions & exceptions' },
+  reasoning: { zh: '推理型', en: 'Reasoning', strategyZh: '因果链条与关键转折', strategyEn: 'Causal & proof chain' },
+  application: { zh: '应用型', en: 'Application', strategyZh: '场景建模与条件迁移', strategyEn: 'Modeling & transfer' },
+};
+
+export const STUDY_STATE_META: Record<
+  import('./types').StudyState,
+  { zh: string; en: string }
+> = {
+  unseen: { zh: '未开始', en: 'Unseen' },
+  remedial: { zh: '需补救', en: 'Needs review' },
+  learned: { zh: '已听课', en: 'Learned' },
+  verified: { zh: '已独立掌握', en: 'Verified' },
+};
+
+export const ERROR_PROFILE_TAGS: ReadonlyArray<{
+  tag: import('./types').ErrorProfileTag;
+  zh: string;
+  en: string;
+}> = [
+  { tag: 'prerequisite', zh: '前置薄弱', en: 'Prerequisite gap' },
+  { tag: 'recognition', zh: '题型识别错', en: 'Misidentified type' },
+  { tag: 'condition', zh: '漏看条件', en: 'Missed condition' },
+  { tag: 'derivation', zh: '推导断链', en: 'Derivation slip' },
+  { tag: 'calculation', zh: '计算失误', en: 'Calculation error' },
+  { tag: 'hint_dependence', zh: '依赖提示', en: 'Hint dependence' },
+  { tag: 'english', zh: '英文术语障碍', en: 'English terminology' },
+];
+
+export function errorProfileTagLabel(tag: string, lang: Lang, serverDict?: Record<string, string>): string {
+  const builtin = ERROR_PROFILE_TAGS.find(item => item.tag === tag);
+  if (builtin) return lang === 'zh' ? builtin.zh : builtin.en;
+  if (serverDict && serverDict[tag]) return serverDict[tag];
+  return mistakeTagLabel(tag, lang);
+}
+
+export function isVerifiedMastery(value: boolean | 0 | 1 | null | undefined): boolean {
+  return value === true || value === 1;
+}

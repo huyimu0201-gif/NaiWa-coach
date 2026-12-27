@@ -1,0 +1,183 @@
+"""Own the local HTTP service for exactly one native window's lifetime."""
+
+import ctypes
+import errno
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Thread
+
+from .service import handle
+from .web import StudyServer
+
+DEFAULT_PORT = 8766
+
+
+class AlreadyRunning(RuntimeError):
+    """Another desktop process owns this library's native browser profile."""
+
+
+class _DesktopServer(StudyServer):
+    # Windows' SO_REUSEADDR can bind a port already in use by another app.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def _host():
+    package = Path(__file__).resolve().parent
+    if getattr(sys, "frozen", False):
+        return package / "window" / "NaiWa.Window.exe"
+    return package.parent / "build" / "webview2" / "host" / "NaiWa.Window.exe"
+
+
+def _profile(data):
+    # Each library has its own localStorage, IndexedDB drawings and PWA caches.
+    key = hashlib.sha256(os.path.normcase(str(data.resolve())).encode()).hexdigest()
+    return Path(os.environ.get("LOCALAPPDATA", data)) / "NaiWa-Coach" / key[:24]
+
+
+@contextmanager
+def _window_job(profile):
+    """A per-library instance guard and a last resort for abandoned WebView workers."""
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):
+        _fields_ = [
+            ("times", ctypes.c_longlong * 2),
+            ("flags", wintypes.DWORD),
+            ("working_set", ctypes.c_size_t * 2),
+            ("process_limit", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("priority", wintypes.DWORD),
+            ("scheduling", wintypes.DWORD),
+        ]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("basic", Limits),
+            ("io", ctypes.c_ulonglong * 6),
+            ("memory", ctypes.c_size_t * 4),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    ctypes.set_last_error(0)
+    job = wintypes.HANDLE(kernel.CreateJobObjectW(None, "Local\\NaiWa-" + profile.name))
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            raise AlreadyRunning("This library already has a desktop window")
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        def supervise(proc):
+            if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(proc._handle)):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        yield supervise
+    finally:
+        kernel.CloseHandle(job)
+
+
+def _show(host, url, profile, supervise):
+    with subprocess.Popen(
+        [str(host), url, str(profile), "--wait-for-owner"],
+        cwd=host.parent,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as proc:
+        try:
+            supervise(proc)
+            # The host cannot start browser subprocesses until it belongs to
+            # the job. EOF before the signal means its owner exited early.
+            with proc.stdin as gate:
+                gate.write(b"start\n")
+                gate.flush()
+            return proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+
+@contextmanager
+def _serving(data, *, port, lan, tls, demo):
+    # Prefer a stable origin across launches so IndexedDB stays available.
+    try:
+        srv = _DesktopServer(
+            data, DEFAULT_PORT if port is None else port, lan=lan, tls=tls
+        )
+    except OSError as exc:
+        # Winsock reports exclusive and reserved ports as WSAEACCES.
+        busy = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (
+            10013,
+            10048,
+        )
+        if port is not None or not busy:
+            raise
+        srv = _DesktopServer(data, 0, lan=lan, tls=tls)
+    with srv:
+        if tls:
+            # An idle phone may open a TCP connection without sending its
+            # TLS handshake. Do the handshake on the request thread so it
+            # cannot block shutdown of the accept loop.
+            srv.socket.do_handshake_on_connect = False
+        if demo:
+            handle(data, "demo")
+        thread = Thread(target=srv.serve_forever, args=(0.1,), daemon=True)
+        thread.start()
+        try:
+            yield srv
+        finally:
+            srv.shutdown()
+            thread.join()
+            # Wake paused indexers as well as streaming model jobs. Providers
+            # own their sockets and subprocess trees and honor this stop event.
+            jobs = srv.jobs
+            with jobs.lock:
+                for job in jobs.table.values():
+                    if job.result is None:
+                        job.stop.set()
+                jobs.lock.notify_all()
+                jobs.lock.wait_for(
+                    lambda: all(j.result is not None for j in jobs.table.values()),
+                    timeout=3,
+                )
+            if srv._maintenance_thread:
+                srv._maintenance_thread.join(timeout=2)
+            # StudyServer.__exit__ now closes the listener and SQLite pool.
+
+
+def run(data, *, port=None, demo=False, lan=False, tls=None, machine=False):
+    host = _host()
+    if sys.platform != "win32" or not host.is_file():
+        if not machine and sys.stderr:
+            print(
+                "Windows only. Run build_exe.ps1 -DesktopOnly or use --web.",
+                file=sys.stderr,
+            )
+        raise RuntimeError("Windows desktop host unavailable")
+    profile = _profile(data)
+    with (
+        _window_job(profile) as supervise,
+        _serving(data, port=port, lan=lan, tls=tls, demo=demo) as srv,
+    ):
+        url = f"{srv.scheme}://127.0.0.1:{srv.server_port}"
+        if machine:
+            print(json.dumps({"url": url, "desktop": True}), flush=True)
+        return _show(host, url, profile, supervise)

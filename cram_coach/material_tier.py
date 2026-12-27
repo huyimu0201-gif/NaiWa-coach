@@ -184,7 +184,9 @@ def _excerpt(text, pos, size):
 
 def public_text(text):
     """Some legacy pages predate separation of question text from answer keys."""
-    return _KEYS.split(text or "", maxsplit=1)[0].strip()
+    from .ingest import OCR_LABEL
+
+    return _KEYS.split((text or "").partition(OCR_LABEL)[0], maxsplit=1)[0].strip()
 
 
 def sample(db, course, fid):

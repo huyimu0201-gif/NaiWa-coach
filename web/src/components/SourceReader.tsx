@@ -22,6 +22,7 @@ export type SourcePage = PageRecord & {
   page_version?: string;
   linked_cards?: Link[];
   can_edit: boolean;
+  can_transcribe?: boolean;
   glyphs: Glyph[];
   previous: Neighbor;
   following: Neighbor;
@@ -129,7 +130,14 @@ const Transcript = memo(function Transcript({ page, lang, quote, onPick }: {
 
 export default function SourceReader({ course, page, image, quote = '', region, lang, onInspect, onNavigate, origin }: Props) {
   const zh = lang === 'zh';
-  const [zoom, setZoom] = useState(1);
+  const posKey = `naiwa.source.pos:${course}:${page.id}`;
+  const [zoom, setZoom] = useState(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(posKey) || 'null');
+      if (saved && typeof saved.zoom === 'number' && saved.zoom >= 1 && saved.zoom <= 4) return saved.zoom;
+    } catch { /* ignore */ }
+    return 1;
+  });
   const [selecting, setSelecting] = useState(() => window.matchMedia('(pointer: fine)').matches);
   const [ready, setReady] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -179,13 +187,39 @@ export default function SourceReader({ course, page, image, quote = '', region, 
 
   // Only scroll the private viewport. Opening a source must not move the
   // question, change focus, or generate an idle animation loop.
+  // Restore remembered zoom & scroll position when returning to a page without a new explicit highlight.
   useEffect(() => {
     const el = viewport.current;
+    if (!ready || !el) return;
     const focus = selection ? selection.box : marker;
-    if (!ready || !el || !focus) return;
-    el.scrollLeft = (focus.x + focus.w / 2) * el.scrollWidth - el.clientWidth / 2;
-    el.scrollTop = (focus.y + focus.h / 2) * el.scrollHeight - el.clientHeight / 2;
-  }, [marker, ready, zoom, selection]);
+    if (focus) {
+      el.scrollLeft = (focus.x + focus.w / 2) * el.scrollWidth - el.clientWidth / 2;
+      el.scrollTop = (focus.y + focus.h / 2) * el.scrollHeight - el.clientHeight / 2;
+      return;
+    }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(posKey) || 'null');
+      if (saved && typeof saved.top === 'number') el.scrollTop = saved.top;
+      if (saved && typeof saved.left === 'number') el.scrollLeft = saved.left;
+    } catch { /* ignore */ }
+  }, [marker, ready, zoom, selection, posKey]);
+
+  useEffect(() => {
+    const el = viewport.current;
+    const savePos = () => {
+      try {
+        sessionStorage.setItem(posKey, JSON.stringify({
+          zoom,
+          top: el?.scrollTop ?? 0,
+          left: el?.scrollLeft ?? 0,
+        }));
+      } catch { /* ignore */ }
+    };
+    savePos();
+    if (!el) return;
+    el.addEventListener('scroll', savePos, { passive: true });
+    return () => el.removeEventListener('scroll', savePos);
+  }, [posKey, zoom]);
 
   useEffect(() => {
     if (!image || (!marker && matched)) reveal(panel.current?.parentElement?.querySelector('mark'));
@@ -257,7 +291,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
     setEditing(null);
     setSaved(ids.length);
     try {
-      const current = await apiPost<SourcePage>('page', { course, id: page.id });
+      const current = await apiPost<SourcePage>('source_context', { course, id: page.id });
       if (alive.current && current.scope_id === page.scope_id && current.page_version === page.page_version) {
         setLinks(current.linked_cards || []);
       }

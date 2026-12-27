@@ -24,6 +24,7 @@ def public_page(row):
 
 def search(db, course, query, limit=20):
     from .retrieval import rank, window
+    from .verification import Pool
 
     if not isinstance(query, str):
         raise ValueError("Expected search text")
@@ -42,8 +43,11 @@ def search(db, course, query, limit=20):
         (json.dumps(selected), course),
     )
     results = []
+    pool = Pool(db, course)
     for row in rows:
         doc = public_page(row)
+        if doc["id"] in pool.pages:
+            pool.sanitize(db, [doc])
         body = doc.pop("body") or ""
         doc.update(
             excerpt=window(body, terms, 200, offset=passages.get(row["id"], 0)),

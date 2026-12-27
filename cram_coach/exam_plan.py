@@ -220,8 +220,13 @@ def seed(db, course, now, count, en):
 
 def supplement(db, course, now, needs, chosen, model, context_limit=None):
     """Stage candidate questions in memory so a failed blueprint leaves no rows."""
+    from .verification import Pool, fingerprint
+
+    protected = Pool(db, course)
     candidates = {}
     for row in _pages(db, course, now):
+        if row["id"] in protected.pages:
+            continue
         candidates.setdefault(row["id"], dict(row))
         if len(candidates) >= min(100, 6 * needs.total()):
             break
@@ -229,7 +234,7 @@ def supplement(db, course, now, needs, chosen, model, context_limit=None):
         return []
     seen = {identity(q) for q in chosen}
     profile = memory.context(db, course)
-    pool = list(candidates.values())
+    pool = protected.sanitize(db, list(candidates.values()))
     staged = []
     for batch in range((needs.total() + 2) // 3):
         count = min(needs.total(), 3)
@@ -258,7 +263,7 @@ def supplement(db, course, now, needs, chosen, model, context_limit=None):
             cards.parse_json(text).get("questions"), pages
         )[:count]:
             kind = "any" if "any" in needs else question_type(q)
-            if needs[kind] and identity(q) not in seen:
+            if needs[kind] and identity(q) not in seen and fingerprint(q["stem"]) not in protected.protected:
                 seen.add(identity(q))
                 staged.append(q)
                 needs[kind] -= 1

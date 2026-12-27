@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, ChevronDown, ChevronRight, ClipboardCheck, Flag, Layers, Route, Sparkles } from 'lucide-react';
+import { ArrowRight, Award, ChevronDown, ChevronRight, ClipboardCheck, Flag, Flame, Route, Sparkles } from 'lucide-react';
 import { BADGE_ASSETS } from '@/lib/assets';
 import { readSubmittedExams } from '@/lib/v5Helpers';
 import { playSound } from '@/lib/prismSound';
 import { percent } from '@/lib/today';
-import { NumberFlow } from '@/components/ui/NumberFlow';
 import type { CourseInfo, DashboardResponse, Lang } from '@/lib/types';
 
 type Props = {
@@ -16,18 +15,17 @@ type Props = {
   onResumeExam: (id: number) => void;
   onOpenMock: () => void;
   onRunLens: (lensId: string, opts?: { conceptId?: number | null; topic?: string }) => void;
-  onJumpToFsrs: () => void;
 };
 
-export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcept, onResumeExam, onOpenMock, onRunLens, onJumpToFsrs }: Props) {
+export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcept, onResumeExam, onOpenMock, onRunLens }: Props) {
   const zh = lang === 'zh';
-  const { t0_mastery: t0, course, due_count, recommended, resume, red_count } = dashboard;
+  const { t0_mastery: t0, course, recommended, resume, red_count } = dashboard;
   const submitted = useMemo(() => readSubmittedExams(course), [course, resume]);
   const [cleared, setCleared] = useState(false);
   const latest = submitted[0];
   const badges = [
-    [BADGE_ASSETS.t0_100, zh ? 'T0 全掌握' : 'All T0 mastered', t0.total > 0 && t0.mastered >= t0.total && !t0.red_card],
-    [BADGE_ASSETS.redcard_zero, zh ? 'T0 复测过关' : 'T0 cleared', t0.mastered > 0 && !t0.red_card],
+    [BADGE_ASSETS.t0_100, zh ? 'T0 原题全部通过间隔复测' : 'All T0 originals passed spaced retests', t0.total > 0 && t0.mastered >= t0.total && !t0.red_card],
+    [BADGE_ASSETS.redcard_zero, zh ? '通过 T0 复测且无红牌' : 'T0 retests passed without red cards', t0.mastered > 0 && !t0.red_card],
     [BADGE_ASSETS.streak_7, zh ? '连续复习 7 天' : '7-day streak', (streak ?? 0) >= 7],
     [BADGE_ASSETS.mock_ace, zh ? '模考达到 85%' : 'Mock score ≥ 85%', submitted.some(x => x.score != null && x.total_points > 0 && x.score / x.total_points >= .85)],
     [BADGE_ASSETS.cybersec_guard, zh ? '开启信息安全课' : 'Opened a security course', courses.some(c => c.template === 'cybersec_ops')],
@@ -44,20 +42,17 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
   }, [course, t0.total, t0.red_card, t0.mastered]);
   return <>
     <section className="nw-sheet nw-progress" data-testid="study-progress">
-      <h2 className="nw-section-title">{zh ? '已学内容复习' : 'Review learned material'}</h2>
-      {!due_count && <p className="nw-caption">{zh ? '今天没有到期卡片。每学通一节，核心知识、易错点和关联原题会自动加入复习。'
-        : 'No reviews due. Passing a lesson adds key ideas, pitfalls and linked exercises.'}</p>}
-      <button className="nw-review-link" onClick={onJumpToFsrs} data-testid="dashboard-review">
-        <Layers /><span>{zh ? '到期卡片' : 'Due cards'}</span><NumberFlow value={due_count} /><ChevronRight />
-      </button>
+      <h2 className="nw-section-title">{zh ? '复习记录' : 'Review history'}</h2>
+      {!!streak && <p className="nw-streak"><Flame />{zh ? `连续复习 ${streak} 天` : `${streak}-day review streak`}</p>}
       {!!t0.total && !!(t0.green || t0.red_card || t0.mastered) && <>
         <div className="nw-t0">
-          <p>{t0.cram_24h_mode ? (zh ? 'T0 首次闭卷通过' : 'T0 passed once') : (zh ? 'T0 已掌握' : 'T0 mastered')}
+          <p>{t0.cram_24h_mode ? (zh ? 'T0 首次闭卷通过' : 'T0 passed once') : (zh ? 'T0 间隔复测通过' : 'T0 spaced retests passed')}
             <strong>{t0.green} / {t0.total}</strong></p>
           <progress max={t0.total} value={t0.green} aria-label={zh ? 'T0 完成比例' : 'T0 progress'} />
           <p>{percent(t0.pass_rate)}<span className={t0.red_card ? 'red' : ''}><Flag />{zh ? 'T0 红牌 ' : 'Red cards '}{t0.red_card}</span></p>
         </div>
-        {cleared && <p className="nw-milestone" role="status"><Award />{zh ? '本课 T0 红牌清零' : 'T0 red cards cleared'}</p>}
+        {cleared && <p className="nw-milestone" role="status"><span className="nw-coach-avatar" data-pose="cheer" aria-hidden="true" />
+          {zh ? '本课 T0 红牌清零' : 'T0 red cards cleared'}</p>}
         <details className="nw-details">
           <summary>{zh ? '真题复测' : 'Retests'}<ChevronDown /></summary>
           <div className="nw-density-text">

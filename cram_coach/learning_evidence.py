@@ -1,0 +1,230 @@
+"""Learner-owned evidence. No model IDs, prompts, or provider state."""
+
+from datetime import UTC, datetime, timedelta
+
+from . import mastery
+
+TAGS = {
+    "prerequisite": ("前置缺失", "先用一道简短问题确认必需的前置知识。"),
+    "recognition": ("不会选题型", "对比两道表面相似但解法不同的题，先问判别信号。"),
+    "condition": ("漏条件", "只改一个限定词，用正反两例检验边界。"),
+    "derivation": ("推导中断", "给出上一步，让学生补出下一步和依据。"),
+    "calculation": ("计算失误", "逐行核对代入、符号、单位和反算。"),
+    "hint_dependence": ("依赖提示", "逐轮撤去提示，最后要求从空白起步。"),
+    "english": ("英文题意误解", "先让学生用中文复述英文题的限定词和所求量。"),
+}
+LEGACY = {
+    "forgot_formula": "prerequisite",
+    "no_idea": "prerequisite",
+    "wrong_method": "recognition",
+    "choice": "recognition",
+    "guessed": "recognition",
+    "omission": "condition",
+    "misread": "condition",
+    "too_slow": "derivation",
+    "calc_error": "calculation",
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS learning_state(
+    concept_id INTEGER PRIMARY KEY, course TEXT NOT NULL,
+    verified_at TEXT, verified_via TEXT, reason TEXT, due_at TEXT, failures INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS remedial_due ON learning_state(course,due_at);
+CREATE TABLE IF NOT EXISTS error_causes(
+    id INTEGER PRIMARY KEY, course TEXT NOT NULL, concept_id INTEGER NOT NULL,
+    attempt_id INTEGER UNIQUE, review_log_id INTEGER UNIQUE, tag TEXT NOT NULL,
+    origin TEXT NOT NULL, corrected INTEGER NOT NULL DEFAULT 0, occurred_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cause_history ON error_causes(course,concept_id,id);
+"""
+
+
+def topic(db, course, cid):
+    if type(cid) is not int or not 0 < cid < 2**63:
+        raise ValueError("Invalid concept id")
+    node = db.execute(
+        "SELECT * FROM concepts WHERE course=? AND id=? AND active", (course, cid)
+    ).fetchone()
+    if not node:
+        raise LookupError("Unknown concept")
+    return node
+
+
+def _tag(value):
+    if not isinstance(value, str) or value not in TAGS:
+        raise ValueError("Invalid cause tag")
+    return value
+
+
+def infer(tag, response="", *, hinted=False):
+    if hinted:
+        return "hint_dependence"
+    if tag in TAGS:
+        return tag
+    if any(word in response for word in ("英文", "英语", "翻译", "单词")):
+        return "english"
+    if any(word in response for word in ("题型", "选方法", "起步")):
+        return "recognition"
+    if any(word in response for word in ("没学过", "忘了", "不懂定义")):
+        return "prerequisite"
+    return LEGACY.get(tag, "derivation")
+
+
+def record(
+    db,
+    course,
+    cid,
+    reason,
+    *,
+    tag=None,
+    attempt_id=None,
+    review_log_id=None,
+    origin="automatic",
+    now=None,
+):
+    """A miss is due soon, never a synthetic FSRS event or a new lesson."""
+    if cid is None:
+        return
+    now = now or datetime.now(UTC)
+    if tag:
+        changed = db.execute(
+            """INSERT INTO error_causes(course,concept_id,tag,attempt_id,review_log_id,
+               origin,occurred_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+            (
+                course,
+                cid,
+                _tag(tag),
+                attempt_id,
+                review_log_id,
+                origin,
+                now.isoformat(),
+            ),
+        ).rowcount
+        if not changed:
+            return
+    due = now + timedelta(minutes=5 if reason == "miss" else 10)
+    db.execute(
+        """INSERT INTO learning_state(course,concept_id,reason,due_at,failures)
+           VALUES(?,?,?,?,1) ON CONFLICT(concept_id) DO UPDATE SET
+           verified_at=NULL,verified_via=NULL,reason=excluded.reason,
+           due_at=CASE WHEN due_at>? THEN min(due_at,excluded.due_at) ELSE excluded.due_at END,
+           failures=failures+1 WHERE course=excluded.course""",
+        (course, cid, reason, due.isoformat(), now.isoformat()),
+    )
+
+
+def passed(db, course, cid, via):
+    db.execute(
+        """INSERT INTO learning_state(course,concept_id,verified_at,verified_via)
+           VALUES(?,?,?,?) ON CONFLICT(concept_id) DO UPDATE SET
+           verified_at=excluded.verified_at,verified_via=excluded.verified_via,
+           reason=NULL,due_at=NULL,failures=0 WHERE course=excluded.course""",
+        (course, cid, datetime.now(UTC).isoformat(), via),
+    )
+    db.execute(
+        "UPDATE concepts SET mastery=3,mastery_level=5 WHERE id=? AND course=?",
+        (cid, course),
+    )
+
+
+def states(db, course):
+    return {
+        row["concept_id"]: dict(
+            verified_mastery=bool(row["verified_at"]),
+            verified_via=row["verified_via"],
+            verified_at=row["verified_at"],
+            in_remediation=bool(row["reason"]),
+        )
+        for row in db.execute("SELECT * FROM learning_state WHERE course=?", (course,))
+    }
+
+
+EMPTY_STATE = dict(
+    verified_mastery=False, verified_via=None, verified_at=None, in_remediation=False
+)
+
+
+def queue(db, course, args):
+    now = datetime.now(UTC).isoformat()
+    due_only = mastery.flag(args, "due_only")
+    rows = db.execute(
+        """SELECT s.concept_id,c.chapter,c.title,s.reason,s.due_at,s.failures,
+           (SELECT tag FROM error_causes e WHERE e.course=s.course
+             AND e.concept_id=c.id AND e.tag!='' ORDER BY id DESC LIMIT 1) tag
+           FROM learning_state s JOIN concepts c ON c.id=s.concept_id AND c.course=s.course
+           WHERE s.course=? AND c.active AND s.reason IS NOT NULL
+             AND (NOT ? OR s.due_at<=?) ORDER BY s.due_at,s.failures DESC,c.id""",
+        (course, due_only, now),
+    )
+    items = [dict(row, due=row["due_at"] <= now) for row in rows]
+    return dict(items=items, due_count=sum(x["due"] for x in items), total=len(items))
+
+
+def context(db, course, cid):
+    # Feed only the taxonomy and the learner's corrections, never raw answers or notes.
+    return [
+        dict(tag=tag, label=TAGS[tag][0], count=n, intervention=TAGS[tag][1])
+        for tag, n in db.execute(
+            """SELECT tag,count(*) FROM error_causes
+               WHERE course=? AND concept_id=? AND tag!=''
+               GROUP BY tag ORDER BY max(corrected) DESC,count(*) DESC,max(id) DESC LIMIT 3""",
+            (course, cid),
+        )
+        if tag in TAGS
+    ]
+
+
+def profile(db, course, args):
+    cid = args.get("concept_id")
+    if cid is not None:
+        topic(db, course, cid)
+    limit, offset = args.get("limit", 50), args.get("offset", 0)
+    if (
+        type(limit) is not int
+        or not 1 <= limit <= 200
+        or type(offset) is not int
+        or offset < 0
+    ):
+        raise ValueError("Invalid pagination")
+    where = """ FROM error_causes e JOIN concepts c ON c.course=e.course AND c.id=e.concept_id
+                WHERE e.course=? AND c.active AND e.tag!='' AND (? IS NULL OR e.concept_id=?)"""
+    values = (course, cid, cid)
+    counts = dict(
+        db.execute("SELECT e.tag,count(*)" + where + " GROUP BY e.tag", values)
+    )
+    items = [
+        dict(row, corrected=bool(row["corrected"]))
+        for row in db.execute(
+            "SELECT e.*,c.title" + where + " ORDER BY e.id DESC LIMIT ? OFFSET ?",
+            (*values, limit, offset),
+        )
+    ]
+    return dict(
+        items=items,
+        counts=counts,
+        total=sum(counts.values()),
+        tags={k: v[0] for k, v in TAGS.items()},
+    )
+
+
+def correct(db, course, args):
+    """Correct/dismiss a suggestion without rewriting the original grading history."""
+    tag = args["tag"]
+    if tag is not None:
+        _tag(tag)
+    if "id" not in args:
+        cid = topic(db, course, args["concept_id"])["id"]
+        record(db, course, cid, "self_report", tag=_tag(tag), origin="student")
+    else:
+        eid = args["id"]
+        if type(eid) is not int or not 0 < eid < 2**63:
+            raise ValueError("Invalid cause id")
+        row = db.execute(
+            """UPDATE error_causes SET tag=?,corrected=1
+               WHERE course=? AND id=? AND concept_id IN
+               (SELECT id FROM concepts WHERE course=? AND active) RETURNING concept_id""",
+            (tag or "", course, eid, course),
+        ).fetchone()
+        if not row:
+            raise LookupError("Unknown cause")
+        cid = row[0]
+    return profile(db, course, {"concept_id": cid})

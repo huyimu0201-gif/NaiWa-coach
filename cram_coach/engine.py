@@ -109,11 +109,16 @@ def choose(
 
 
 def variant(db, q, en, heat):
-    return insert_variant(db, q, change_condition(db, q, en, heat))
+    from .verification import Pool
+
+    protected = Pool(db, q["course"]).protected
+    return insert_variant(db, q, change_condition(db, q, en, heat, protected=protected))
 
 
-def change_condition(db, q, en, heat):
+def change_condition(db, q, en, heat, *, protected=()):
     """Plan without writing. The tutor can keep the answer private until grading."""
+    from .verification import fingerprint
+
     if not q["answer"]:
         raise ValueError("A verified reference is required")
     # Choose a single operand, or a single recall position in a reference sequence.
@@ -123,9 +128,14 @@ def change_condition(db, q, en, heat):
         m = calc[0]
         idx = 3 if focus in ("units", "factor", "乘数") and m[2] not in "÷/" else 1
         delta = int(m[3]) if m[2] in "÷/" else 1
-        replacement = str(int(m[idx]) + delta)
+        for factor in range(1, 7):
+            replacement = str(int(m[idx]) + delta * factor)
+            stem = q["stem"][: m.start(idx)] + replacement + q["stem"][m.end(idx) :]
+            if not protected or fingerprint(stem) not in protected:
+                break
+        else:
+            raise ValueError("No disjoint training variant")
         change = dict(before=m[idx], after=replacement)
-        stem = q["stem"][: m.start(idx)] + replacement + q["stem"][m.end(idx) :]
         revised = arithmetic(stem)
         if not revised:
             raise ValueError("Cannot verify this variant")
@@ -180,6 +190,8 @@ def change_condition(db, q, en, heat):
         answer = parts[number]
         if not norm(answer):
             raise ValueError("Cannot verify this point")
+    if protected and fingerprint(stem) in protected:
+        raise ValueError("Reserved verification variant")
     return dict(stem=stem, options=q["options"], answer=answer, change=change)
 
 
@@ -412,8 +424,10 @@ def save_attempt(
 
 def sheet_lines(db, course, mode, heat, en):
     from .mock_exam import cheatsheet_lines
+    from .verification import Pool
 
     lines = []
+    pool = Pool(db, course)
     if mode == "closed":
         lines.extend(f"{k} × {n}" for k, n in heat.most_common())
     lines.extend(cheatsheet_lines(db, course, en))
@@ -432,7 +446,7 @@ def sheet_lines(db, course, mode, heat, en):
         where p.course=? order by case when ?='closed' then coalesce(miss.n,0) end desc,p.filename,p.num""",
         (course, course, mode),
     ):
-        text = p["title"] if mode == "open" else p["anchor"]
+        text = p["title"] if mode == "open" or p["id"] in pool.pages else p["anchor"]
         lines.append(f"{text} {citation(p)}")
     return lines
 
@@ -592,7 +606,7 @@ def sync_mastery(db, q, concept, remaining):
 
 
 def record_attempt(db, q, concept, options):
-    from . import srs
+    from . import learning_evidence, srs
 
     course = q["course"]
     attempt = db.execute(
@@ -639,6 +653,15 @@ def record_attempt(db, q, concept, options):
             if k in options
         },
     )
+    if concept and (score != 100 or level < 4):
+        cause = learning_evidence.infer(
+            tag or attempt["mistake_tag"], attempt["response"],
+            hinted=bool(attempt["assisted"] or options.get("used_hint")),
+        )
+        learning_evidence.record(
+            db, course, concept, "miss" if score != 100 else "assisted" if attempt["assisted"] else "uncertain",
+            tag=cause, attempt_id=attempt["id"],
+        )
     db.execute(
         """INSERT OR IGNORE INTO card_media(card_id,media_id)
         SELECT ?,media_id FROM practice_details WHERE attempt_id=? AND media_id IS NOT NULL""",
@@ -883,6 +906,10 @@ def study(db, course, action, **kw):
             (current, step, intuition, concept, json.dumps(queue), course),
         )
         q = question()
+        if q and step == 1:
+            from .verification import expose
+
+            expose(db, course, [q["stem"]])
     score = db.execute(
         "select round(avg(score)) from attempts where course=?", (course,)
     ).fetchone()[0]

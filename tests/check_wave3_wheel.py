@@ -17,6 +17,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from tempfile import TemporaryDirectory
 from urllib.request import ProxyHandler, Request, build_opener
 from zipfile import ZipFile
@@ -24,7 +25,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "6.1.0"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
 COMMANDS = ("naiwa-coach", "cram-coach")
 
 

@@ -22,7 +22,10 @@ class Parser(argparse.ArgumentParser):
 
 
 def arguments():
-    p = Parser(prog="naiwa-coach")
+    p = Parser(
+        prog="naiwa-coach",
+        epilog="Use desktop for Windows WebView2 or --web as an alias for serve.",
+    )
 
     def common(q):
         q.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
@@ -32,7 +35,7 @@ def arguments():
     common(p)
     commands = p.add_subparsers(dest="action", required=True)
     base = (
-        "mcp serve demo demo_clear courses setup ingest ingest_preview doctor settings check_update status next submit-intuition "
+        "mcp serve desktop demo demo_clear courses setup ingest ingest_preview doctor settings check_update status next submit-intuition "
         "grade confidence variant tag cheatsheet search info issues ask page graph export-anki audio_brief "
         "sync folders tree index coach_mode overview dashboard exam_lock paper_sources paper_split "
         "practice_reveal drill t0_mastery t0_attempt"
@@ -218,14 +221,15 @@ def arguments():
                 default=None,
                 help="Only knowledge-base and question-bank text",
             )
-        if name == "serve":
+        if name in {"serve", "desktop"}:
             q.add_argument(
                 "--lan", action="store_true", help="Enable PIN-paired mobile sync"
             )
             q.add_argument("--cert", help="Trusted TLS certificate chain (PEM)")
             q.add_argument("--key", help="TLS private key file (PEM)")
-            q.add_argument("--no-open", action="store_true")
-            q.add_argument("--port", type=int, default=8765)
+            if name == "serve":
+                q.add_argument("--no-open", action="store_true")
+            q.add_argument("--port", type=int, default=8765 if name == "serve" else None)
             q.add_argument(
                 "--demo",
                 action="store_true",
@@ -289,7 +293,10 @@ def arguments():
         }.get(name)
         if arg:
             q.add_argument(arg)
-    return {k: v for k, v in vars(p.parse_args()).items() if v is not None}
+    argv = sys.argv[1:]
+    if "--web" in argv and ("--" not in argv or argv.index("--web") < argv.index("--")):
+        argv[argv.index("--web")] = "serve"
+    return {k: v for k, v in vars(p.parse_args(argv)).items() if v is not None}
 
 
 def run_model(data, course, **args):
@@ -335,7 +342,7 @@ def main():
             from .mcp_server import serve
 
             return serve(data)
-        if action == "serve":
+        if action in {"serve", "desktop"}:
             from .web import server
 
             tls = None
@@ -344,6 +351,17 @@ def main():
 
                 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 tls.load_cert_chain(a["cert"], a["key"])
+            if action == "desktop":
+                from .desktop import run
+
+                return run(
+                    data,
+                    port=a.get("port"),
+                    demo=a["demo"],
+                    lan=a["lan"],
+                    tls=tls,
+                    machine=machine,
+                )
             with server(data, a["port"], lan=a["lan"], tls=tls) as srv:
                 if a["demo"]:
                     handle(data, "demo")

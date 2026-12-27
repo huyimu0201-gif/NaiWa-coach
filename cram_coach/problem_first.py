@@ -320,7 +320,10 @@ def _model_variant(q, item):
 
 
 def _variant(db, q, rule, item, route, *, ops=False):
-    if pair := _worked_pair(q, rule):
+    from .verification import Pool, fingerprint
+
+    protected = Pool(db, q["course"]).protected
+    if (pair := _worked_pair(q, rule)) and fingerprint(pair["stem"]) not in protected:
         return pair
     answer = engine.reference(q)[0]
     # For a multi-part case, supply one known requirement and keep all remaining
@@ -347,14 +350,16 @@ def _variant(db, q, rule, item, route, *, ops=False):
         if len(parts) == 1:
             answer = plan[0]["reference"]
     try:
-        return engine.change_condition(db, q | dict(answer=answer), False, {}) | dict(
+        return engine.change_condition(db, q | dict(answer=answer), False, {}, protected=protected) | dict(
             verified=True
         )
     except ValueError:
         pass
     if item:
         try:
-            return _model_variant(q, item)
+            candidate = _model_variant(q, item)
+            if fingerprint(candidate["stem"]) not in protected:
+                return candidate
         except ValueError:
             route["warning"] = "模型变式无法确认只改变一项条件，已改用本地核验。"
     # A missing or inconsistent key must never result in an invented numeric solution.

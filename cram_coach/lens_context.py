@@ -96,6 +96,8 @@ def _other(nodes, node, target, cross):
 
 
 def _question(db, course, qid):
+    from .verification import Pool
+
     row = db.execute(
         """SELECT q.id,q.concept_id,q.stem,q.options,q.page_id,q.answer,q.analysis,
         EXISTS(SELECT 1 FROM paper_reveals r WHERE r.question_id=q.id)
@@ -105,7 +107,7 @@ def _question(db, course, qid):
         FROM active_questions q WHERE q.course=? AND q.id=?""",
         (course, qid),
     ).fetchone()
-    if not row:
+    if not row or qid in Pool(db, course).held:
         raise LookupError("Unknown question")
     return row
 
