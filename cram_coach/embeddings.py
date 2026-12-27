@@ -80,6 +80,26 @@ class _Route:
         ).digest()
 
 
+def local_model(entry):
+    """Classify one Ollama tag identically for retrieval and desktop discovery."""
+    from . import providers
+
+    if not isinstance(entry, dict) or entry.get("remote_host"):
+        return None
+    name = entry.get("name") or entry.get("model")
+    if (
+        not isinstance(name, str)
+        or not providers.MODEL_ID_RE.fullmatch(name)
+        or re.search(r"[:-]cloud\b", name, re.I)
+    ):
+        return None
+    capabilities = entry.get("capabilities")
+    embedding = (
+        isinstance(capabilities, list) and "embedding" in capabilities
+    ) or bool(_EMBED_MODEL.search(name) and "rerank" not in name.lower())
+    return name, embedding
+
+
 def _discover(url):
     from . import providers
 
@@ -97,20 +117,12 @@ def _discover(url):
             return route
         result = providers._probe_json(target, prefix + "/api/tags", 0.04)
         route = None
-        for entry in result.get("models", []):
-            if not isinstance(entry, dict):
-                continue
-            name = entry.get("name") or entry.get("model")
-            if not isinstance(name, str) or not providers.MODEL_ID_RE.fullmatch(name):
-                continue
-            # Avoid cloud-backed Ollama routes even if listed on localhost.
-            if entry.get("remote_host") or re.search(r"[:-]cloud\b", name, re.I):
-                continue
-            if _EMBED_MODEL.search(name) or "embedding" in entry.get(
-                "capabilities", []
-            ):
+        tags = result.get("models")
+        for entry in tags if isinstance(tags, list) else []:
+            model = local_model(entry)
+            if model and model[1]:
                 route = _Route(
-                    "local", name, url, revision=str(entry.get("digest", ""))
+                    "local", model[0], url, revision=str(entry.get("digest", ""))
                 )
                 break
         if len(_LOCAL) >= 32:

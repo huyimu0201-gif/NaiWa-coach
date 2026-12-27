@@ -238,10 +238,10 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
       </div>
       <div className="study-tree-tools">
         <button type="button" className="study-quiet" onClick={onIndex}>
-          <RefreshCw size={14} aria-hidden />{zh ? '本地分章' : 'Re-index'}
+          <RefreshCw size={14} aria-hidden />{zh ? '重新分章' : 'Re-index'}
         </button>
         <button type="button" className="study-quiet" onClick={onMerge}>
-          <Wand2 size={14} aria-hidden />{zh ? 'AI 归并' : 'AI merge'}
+          <Wand2 size={14} aria-hidden />{zh ? 'AI 整理章节' : 'Organize with AI'}
         </button>
       </div>
     </div>

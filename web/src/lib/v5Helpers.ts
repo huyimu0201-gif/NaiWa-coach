@@ -333,17 +333,12 @@ export function resetOnboardingDone(): void {
   }
 }
 
-/**
- * Only auto-open onboarding on true first run:
- * no persisted completion/skip flag AND no user-created courses.
- */
+/** The guide is always opt-in, including on a fresh or demo-only library. */
 export function shouldAutoOpenOnboarding(
-  courses: ReadonlyArray<{ is_demo?: boolean }>,
-  skipParam = false,
+  _courses: ReadonlyArray<{ is_demo?: boolean }>,
+  _skipParam = false,
 ): boolean {
-  if (skipParam) return false;
-  if (isOnboardingDone()) return false;
-  return !courses.some((c) => !c.is_demo);
+  return false;
 }
 
 export function readDemoCourses(): string[] {

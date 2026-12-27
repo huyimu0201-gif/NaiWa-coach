@@ -1,4 +1,6 @@
 .nw-today { max-width: 1360px; --gap: var(--space-section); }
+.nw-empty-course { padding: var(--surface-pad); }
+.nw-empty-course h2 { font-weight: 620; font-size: 20px; margin-bottom: 16px; }
 .nw-today :where(h1,h2,h3,b,strong) { overflow-wrap: anywhere; }
 .nw-today svg:not(.nw-landscape, .nw-dial svg) { width: 17px; height: 17px; flex-shrink: 0; stroke-width: 1.8; }
 .nw-today-heading { margin-block: 0 var(--space-section); }

@@ -302,6 +302,9 @@ export interface ModelInfo {
 }
 
 export interface DoctorEntry {
+  installed?: boolean;
+  running?: boolean;
+  embedding_models?: string[];
   auth_status?: 'authenticated' | 'unauthenticated' | 'unknown';
   models_timeout?: boolean;
   login_command?: string;

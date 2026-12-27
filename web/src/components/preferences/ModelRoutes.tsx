@@ -1,21 +1,25 @@
-import { ArrowUpRight, Database, Layers3, Search, SlidersHorizontal } from 'lucide-react';
-import type { DoctorResult, Lang, SettingsConfig } from '@/lib/types';
+import { ArrowUpRight, Copy, Database, Layers3, RefreshCw, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
+import { ModelCombobox } from './ModelCombobox';
+import { copyCommand } from './ConnectionOptions';
+import { teacherStatus } from '@/lib/teacherSetup';
+import type { DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
 import { MODEL_ROLE_META } from '@/lib/i18n';
 import { SectionTitle, Toggle } from './Panel';
 import {
-  changeEmbedding, validEndpoint, destination, isEmbedding, modelProvider, providerName, PROVIDERS,
+  clearRoleOverrides, roleIsCustom, changeEmbedding, validEndpoint, destination, isEmbedding, modelProvider, providerName, PROVIDERS,
   type EmbeddingRoute, type ModelRole,
 } from './modelPrivacy';
 
 type RoutesProps = {
   draft: SettingsConfig;
+  preset?: ProviderPreset;
   saved: SettingsConfig;
   report: DoctorResult | null;
   lang: Lang;
   update: (changes: Partial<SettingsConfig>) => void;
 };
 
-function ModelFields({ draft, saved, report, lang, update, role, label }: RoutesProps & {
+function ModelFields({ draft, saved, report, lang, update, role, label, preset }: RoutesProps & {
   role: ModelRole; label: string;
 }) {
   const zh = lang === 'zh';
@@ -39,7 +43,6 @@ function ModelFields({ draft, saved, report, lang, update, role, label }: Routes
   const levels = savedAgy ? [savedAgy[2]] : detail?.effort_levels ?? (provider === 'agy' && info?.models?.length
     ? [] : info?.effort_levels ?? (effort ? [effort] : []));
   const supportsEffort = (detail ?? info)?.supports_effort !== false && levels.length > 0;
-  const models = info?.models?.filter(id => !isEmbedding(id)) ?? [];
   return (
     <div className="nw-form-stack">
       <label className="nw-form-field">
@@ -56,17 +59,11 @@ function ModelFields({ draft, saved, report, lang, update, role, label }: Routes
       </label>
       {provider !== 'offline' && (
         <div className="nw-form-model">
-          <label className="nw-form-field">
-            <span>{zh ? '模型名称' : 'Model ID'}</span>
-            <input type="text" className="nw-form-input nw-form-code" data-testid={`settings-${modelKey}`} list={`models-${role}`}
-              value={draft[modelKey] ? displayModel ?? draft[modelKey] : ''}
-              onChange={e => update({ [modelKey]: e.target.value, [effortKey]: '' })}
-              autoComplete="off" spellCheck={false}
-              placeholder={(displayModel ?? fallback) || (zh ? '选择或输入名称' : 'Choose or enter an ID')} />
-            <datalist id={`models-${role}`}>
-              {models.map(id => <option key={id} value={id} />)}
-            </datalist>
-          </label>
+          <ModelCombobox lang={lang} label={zh ? '选择模型' : 'Model'} testId={'settings-' + modelKey}
+            provider={provider} info={info} preset={provider === 'openai' ? preset : undefined}
+            value={draft[modelKey] ? displayModel ?? draft[modelKey] : ''}
+            onChange={value => update({ [modelKey]: value, [effortKey]: '' })}
+            placeholder={(displayModel ?? fallback) || undefined} />
           {supportsEffort && (
             <label className="nw-form-field">
               <span>{zh ? '思考强度' : 'Effort'}</span>
@@ -84,21 +81,25 @@ function ModelFields({ draft, saved, report, lang, update, role, label }: Routes
   );
 }
 
-export function PrivacyOptions(props: RoutesProps & { onConnections: () => void; hasKey: boolean }) {
+export function PrivacyOptions(props: RoutesProps & {
+  onConnections: () => void; hasKey: boolean; section: 'models' | 'search' | 'privacy';
+  onDetect: () => void; detecting: boolean;
+}) {
   const { draft, lang, update, report, onConnections, hasKey } = props;
   const zh = lang === 'zh';
   const route = draft.embedding_provider || (draft.embedding_model ? 'local' : '');
   const manual = route === 'local' || route === 'openai';
   const remote = route === 'openai';
-  const vision = modelProvider(draft, 'vision');
-  const embeddingModels = report?.[remote ? 'openai' : 'ollama']?.models?.filter(isEmbedding) ?? [];
+  const vision = teacherStatus(draft, report, lang, 'vision');
+  const localEmbeddings = report?.ollama?.embedding_models ?? report?.ollama?.models?.filter(isEmbedding) ?? [];
+  const embeddingModels = remote ? report?.openai?.models?.filter(isEmbedding) ?? [] : localEmbeddings;
   const routes = new Set(['core', 'light', ...MODEL_ROLE_META.map(r => r.id)]
     .filter(role => role !== 'vision' || draft.vision).map(role => modelProvider(draft, role as ModelRole)));
   const usesApi = routes.has('openai');
   const usesCli = Array.from(routes).some(p => !['local', 'offline', 'openai'].includes(p));
   return (
     <>
-      <section className="nw-form-card">
+      {props.section === 'models' && <section className="nw-form-card">
         <SectionTitle icon={Layers3} action={<button type="button" className="nw-form-button plain" onClick={onConnections}>
           {zh ? '管理连接' : 'Manage connections'}<ArrowUpRight size={15} aria-hidden />
         </button>}>
@@ -114,12 +115,15 @@ export function PrivacyOptions(props: RoutesProps & { onConnections: () => void;
           {usesCli && <p>{zh ? 'CLI 在电脑上运行，也可能将上述内容发送至其登录的服务。' :
             'CLIs run here and may forward prompts, answers or course excerpts to a connected provider.'}</p>}
           {!usesApi && !usesCli && (zh
-            ? '本机服务通过回环地址访问。关闭模型后仍可练习本地题库。可在「角色与预算」单独设置不同任务使用的模型。'
+            ? '本机服务通过回环地址访问。关闭模型后仍可练习本地题库。可在「任务与角色覆盖」单独设置不同任务使用的模型。'
             : 'Local services use loopback. You can still study offline with models off. Choose task-specific models in Roles & limits.')}
         </div>
-      </section>
-      <section className="nw-form-card">
-        <SectionTitle icon={Search}>{zh ? '语义检索' : 'Semantic search'}</SectionTitle>
+      </section>}
+      {props.section === 'search' && <><section className="nw-form-card">
+        <SectionTitle icon={Search}>{zh ? '检索与索引' : 'Search & indexing'}</SectionTitle>
+        <p className="nw-form-help">{zh
+          ? '语义检索能找到用词不同、意思相近的讲义段落。不安装 Ollama 也能用内置本地关键词检索正常上课。'
+          : 'Semantic search finds similar ideas in different words. Built-in keyword search works without Ollama.'}</p>
         <label className="nw-form-field">
           <span className="sr-only">{zh ? '向量服务' : 'Embedding service'}</span>
           <select data-testid="settings-embedding-provider"
@@ -171,23 +175,46 @@ export function PrivacyOptions(props: RoutesProps & { onConnections: () => void;
             : 'Full-text search works without embeddings. Add 2–12 tab-separated synonyms per line to glossary.tsv in the data folder. The vector cache stores hashes and vectors.'}</p>
         </details>
       </section>
-      <section className="nw-form-card nw-form-list">
-        <Toggle testId="settings-vision-toggle" title={zh ? '视觉识图' : 'Image recognition'}
+      <section className="nw-form-card">
+        <SectionTitle icon={Database} action={<button type="button" className="nw-form-button" data-testid="search-redetect"
+          onClick={props.onDetect} disabled={props.detecting}><RefreshCw size={15} className={props.detecting ? 'animate-spin' : ''} />
+          {zh ? '重新检测' : 'Check again'}</button>}>
+          {zh ? '本机语义检索' : 'On-device semantic search'}
+        </SectionTitle>
+        {localEmbeddings.length > 0 ? <p className="nw-form-help" role="status">
+          {zh ? '已找到嵌入模型 · ' : 'Installed · '}{localEmbeddings.join(' · ')}
+        </p> : <>
+          <p className="nw-form-help" role="status">{report?.ollama?.running || report?.ollama?.available
+            ? (zh ? '已连接 Ollama。还需要一个嵌入模型。' : 'Ollama is running. Add an embedding model.')
+            : (zh ? '如需升级检索，请先从官网下载并打开 Ollama。' : 'For semantic search, download and open Ollama first.')}</p>
+          <p className="nw-form-help">{zh ? '在终端运行下方命令，下载完成后点「重新检测」。' : 'Run this in a terminal, then check again after the download.'}</p>
+          <code className="nw-mcp-text">ollama pull bge-m3</code>
+          <div className="nw-form-actions">
+            <a className="nw-form-button" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">
+              {zh ? '官网下载' : 'Download Ollama'}<ArrowUpRight size={14} /></a>
+            <button type="button" className="nw-form-button primary" data-testid="copy-embedding-command"
+              onClick={() => copyCommand('ollama pull bge-m3', zh ? '命令已复制' : 'Command copied', lang)}>
+              <Copy size={15} />{zh ? '复制下载命令' : 'Copy command'}</button>
+          </div>
+        </>}
+      </section></>}
+      {props.section === 'privacy' && <section className="nw-form-card nw-form-list">
+        <Toggle testId="settings-vision-toggle" title={zh ? '允许 AI 看图' : 'Image recognition'}
           checked={!!draft.vision} onChange={vision => update({ vision })}>
-          {zh ? '截图、手写作答和获准识别的扫描页会送到视觉模型。封存试卷须单独授权。'
+          {zh ? '将你选择的截图、手写作答和扫描页交给 AI 识别。封存试卷须单独授权。'
             : 'Screenshots, handwritten work and approved scans go to the vision model. Sealed papers need separate consent.'}
           {draft.vision && <span className="block mt-1">
-            {vision === 'offline'
-              ? (zh ? '尚未启用视觉模型，请在「角色」中选择。' : 'Choose a vision model under Roles.')
-              : <>{zh ? '发送至 ' : 'Destination '}{destination(draft, 'vision', lang)}</>}
+            {!vision.configured
+              ? (zh ? '请在高级设置中为看图选择 AI 老师。' : 'Choose a vision model under Roles.')
+              : <>{zh ? '发送至 ' : 'Destination '}{vision.destination}</>}
           </span>}
         </Toggle>
-        <Toggle testId="settings-cache-toggle" title={zh ? '本机缓存模型回复' : 'Cache model replies locally'}
+        <Toggle testId="settings-cache-toggle" title={zh ? '在本机保留 AI 回复' : 'Cache model replies locally'}
           checked={draft.cache_enabled !== false} onChange={cache_enabled => update({ cache_enabled })}>
-          {zh ? '回复可能含课内资料。最多保留 30 天、2,048 条或 64 MiB。判分和手写作答不缓存，缓存不随备份导出。'
+          {zh ? '回复可能含课内资料。最多保留 30 天、2,048 条或 64 MB。判分和手写作答不保留，这些回复不会随备份导出。'
             : 'Replies may include private material. Kept up to 30 days, 2,048 replies or 64 MiB. Grading and handwriting are excluded. Backups omit caches.'}
         </Toggle>
-      </section>
+      </section>}
     </>
   );
 }
@@ -198,23 +225,36 @@ export function RoleOptions(props: RoutesProps) {
   return (
     <>
       <section className="nw-form-card">
-        <SectionTitle icon={SlidersHorizontal}>{zh ? '任务分工' : 'Task routing'}</SectionTitle>
+        <SectionTitle icon={SlidersHorizontal} action={<button type="button" className="nw-form-button"
+          data-testid="settings-roles-reset" disabled={!MODEL_ROLE_META.some(r => roleIsCustom(draft, r.id))}
+          onClick={() => update(clearRoleOverrides())}>
+          <RotateCcw size={15} />{zh ? '全部恢复为全局设置' : 'Reset all to global'}
+        </button>}>{zh ? '任务与角色覆盖' : 'Task overrides'}</SectionTitle>
         <p className="nw-form-help">{zh ? '默认沿用主模型。单独关闭某个角色后，这类任务仅使用本地规则。' :
           'Roles inherit the core model by default. Turning a role off keeps its tasks on local rules.'}</p>
         <div className="nw-form-list">
-          {MODEL_ROLE_META.map(role => (
+          {MODEL_ROLE_META.map(role => {
+            const custom = roleIsCustom(draft, role.id);
+            const names = { index: '整理讲义', reasoning: '讲解与主评', vision: '看图与手写识别', auxiliary: '辅助阅卷' };
+            return (
             <details key={role.id} className="nw-form-stack">
               <summary>
-                {role[lang]} <span className="nw-form-help ml-1">· {providerName(modelProvider(draft, role.id), lang)}</span>
+                {zh ? names[role.id] : role.en}
+                <span className="nw-role-state" data-custom={custom}>
+                  {custom ? (zh ? '已单独设置' : 'Customized') : (zh ? '跟随全局设置' : 'Follows global')}
+                </span>
               </summary>
               <p className="nw-form-help">{zh ? role.descZh : role.descEn}</p>
+              {custom && <button type="button" className="nw-form-button plain" onClick={() => update(clearRoleOverrides([role.id]))}>
+                <RotateCcw size={14} />{zh ? '恢复为全局设置' : 'Use global settings'}</button>}
               <ModelFields {...props} role={role.id} label={zh ? '提供方' : 'Provider'} />
               {modelProvider(draft, role.id) !== 'offline' && <p className="nw-form-help">
                 {zh ? '任务数据将发送至 ' : 'Task data goes to '}{destination(draft, role.id, lang)}
                 {role.id === 'vision' && !draft.vision && (zh ? '（视觉识图已关闭）' : ' (vision disabled)')}
               </p>}
             </details>
-          ))}
+            );
+          })}
         </div>
       </section>
       <section className="nw-form-card">

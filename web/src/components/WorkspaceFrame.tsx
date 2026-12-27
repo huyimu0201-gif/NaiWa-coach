@@ -75,7 +75,7 @@ export function WorkspaceFrame(props: Props) {
   useEffect(() => {
     if (!menu) return;
     const outside = (event: Event) => {
-      if (!(event.target instanceof Element) || event.target.closest('[data-menu]')?.getAttribute('data-menu') !== menu) {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-menu="' + menu + '"]')) {
         setMenu(null);
       }
     };
@@ -369,6 +369,10 @@ export function WorkspaceFrame(props: Props) {
 
         {!inWorkspace && (
           <>
+            <button type="button" className="nw-icon" data-testid="welcome-library-btn"
+              aria-label={zh ? '课程库' : 'Library'} title={zh ? '课程库' : 'Library'} onClick={() => onNavigate('library')}>
+              <LibraryBig />
+            </button>
             <button
               type="button"
               data-testid="util-settings"

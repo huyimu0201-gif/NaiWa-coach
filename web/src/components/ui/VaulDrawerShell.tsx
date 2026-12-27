@@ -10,6 +10,7 @@ export interface VaulDrawerShellProps {
   open: boolean;
   onClose: () => void;
   overlayId: string;
+  aboveDialog?: boolean;
   testId?: string;
   side?: 'right' | 'left' | 'bottom';
   maxWidthClass?: string;
@@ -30,6 +31,7 @@ export function VaulDrawerShell({
   open,
   onClose,
   overlayId,
+  aboveDialog,
   testId,
   side = 'right',
   maxWidthClass = 'max-w-2xl',
@@ -40,7 +42,7 @@ export function VaulDrawerShell({
 }: VaulDrawerShellProps) {
   const ref = useRef<HTMLElement>(null);
   useDialogFocus(ref, open);
-  const { zClass } = useOverlayLayer(overlayId, 'drawer', open, onClose);
+  const { zClass } = useOverlayLayer(overlayId, aboveDialog ? 'onboarding' : 'drawer', open, onClose);
   const reduced = Boolean(useReducedMotion());
   const [prefs] = usePrismPrefs();
   const instant = reduced || prefs.motion === 'off';

@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import unquote, parse_qs
 from . import course_package, digest, mobile, time_machine
 from .lan import Pairing
+from .local_tools import McpCheck
+from . import material_uploads
 from threading import Thread, Event, Condition
 from dataclasses import dataclass, field
 from . import exam_kit, exports, media, mock_exam, snapshots, sprint
@@ -710,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.restore()
         if self.allowed() and self.path.startswith("/upload/"):
             return self.upload()
+        if self.allowed() and self.desktop() and self.path.startswith("/api/materials?"):
+            return self.upload_material()
         if (
             not self.allowed()
             or self.headers.get_content_type() != "application/json"
@@ -765,8 +769,14 @@ class Handler(BaseHTTPRequestHandler):
                 )
             ):
                 raise ValueError("Reserved parameter")
+            if action == "ingest" or (action == "start" and p.get("task") == "ingest"):
+                self.server.materials.claim(p)
             if action == "start":
                 out = jobs.start(p)
+            elif action == "mcp_test":
+                if p.keys() - {"course"}:
+                    raise ValueError("This check takes no parameters")
+                out = self.server.mcp_check.run(jobs.data)
             elif action == "active_jobs":
                 out = jobs.active(p)
             elif action in ("poll", "cancel", "pause", "resume"):
@@ -910,6 +920,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send(dict(error="Restore failed"), 500)
 
+    def upload_material(self):
+        if self.headers.get_content_type() != "application/octet-stream":
+            return self.reject_post()
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= material_uploads.FILE_LIMIT:
+                self.close_connection = True
+                return self.send(dict(error="material_size"), 413)
+            payload = self.rfile.read(length)
+            if len(payload) != length:
+                raise ValueError("Incomplete file")
+            params = parse_qs(
+                self.path.partition("?")[2], keep_blank_values=True,
+                strict_parsing=True, errors="strict", max_num_fields=2,
+            )
+            if (
+                "name" not in params
+                or params.keys() - {"name", "batch"}
+                or any(len(v) != 1 for v in params.values())
+            ):
+                raise ValueError("Invalid material fields")
+            result = self.server.materials.add(
+                params["name"][0], payload, params.get("batch", [None])[0]
+            )
+        except (TypeError, ValueError):
+            return self.send(dict(error="invalid_material"), 400)
+        except OSError:
+            return self.send(dict(error="material_storage"), 500)
+        return self.send(result)
+
     def upload(self):
         match = re.fullmatch(r"/upload/([^/?]+)", self.path)
         mime = self.headers.get_content_type()
@@ -943,6 +983,8 @@ class StudyServer(ThreadingHTTPServer):
         self.pairing = Pairing() if lan else None
         self.scheme = "https" if tls else "http"
         self.pool = ConnectionPool(data)
+        self.mcp_check = McpCheck()
+        self.materials = material_uploads.Uploads(data)
         self._maintenance_at = 0
         self._maintenance_thread = None
         super().__init__(
@@ -983,6 +1025,8 @@ class StudyServer(ThreadingHTTPServer):
             )
 
     def server_close(self):
+        self.mcp_check.close()
+        self.materials.close()
         try:
             super().server_close()
         finally:

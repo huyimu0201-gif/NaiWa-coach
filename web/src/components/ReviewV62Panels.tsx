@@ -4,6 +4,7 @@ import { isUnusableVerification, useVerificationDraft, verificationFeedback } fr
 import {
   AlertCircle, ArrowRight, CheckCircle2, Clock3, Loader2, RefreshCw, ShieldCheck, Shuffle, Tag, Undo2,
 } from 'lucide-react';
+import { ShareStudy } from './ShareStudy';
 import { studyApi } from '@/lib/api';
 import { ERROR_PROFILE_TAGS, errorProfileTagLabel } from '@/lib/i18n';
 import { choiceRows, submitKey } from '@/lib/studyFlow';
@@ -651,6 +652,9 @@ export function ErrorProfilePanel({
                 </p>
               </div>
               <div className="study-row">
+                <ShareStudy lang={lang}
+                  value={{ question: item.title, answer: '', mistake: errorProfileTagLabel(item.tag, lang, profile.tags) }}
+                  record={item.attempt_id || item.review_log_id ? { course, id: item.id } : undefined} />
                 <select
                   aria-label={zh ? `更改 ${item.title} 的错因` : `Retag ${item.title}`}
                   value={item.tag}

@@ -5,6 +5,7 @@ import { MASTERY_LEVELS, MISTAKE_TAGS } from '@/lib/i18n';
 import { choiceText, displayResponse, displayWording } from '@/lib/studyFlow';
 import type { Lang, PracticeState } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { ShareStudy } from './ShareStudy';
 import { Timing } from './PracticeControls';
 import { LineChecks, StudyComparison } from './StudyPrimitives';
 import { InlineMediaText } from './ui/InlineMediaText';
@@ -58,6 +59,10 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
       >
         <Timing data={state.srs} lang={lang} />
       </StudyComparison>
+      <ShareStudy lang={lang} value={{
+        question: state.stem, options: retest.options ? [retest.options] : undefined,
+        answer: displayResponse(state, retest.toDisplay), reference: retest.toDisplay(state.answer),
+      }} />
       {state.page_id && (
         <div className="study-row">
           <button type="button" className="study-secondary" disabled={busy} onClick={onVerify}

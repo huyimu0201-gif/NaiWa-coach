@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "naiwa-coach"
-version = "6.2.0"
+version = "6.3.0"
 dependencies = [
     "fsrs>=6.3.4,<7", "genanki>=0.13.1,<0.14", "tzlocal>=5",
     "pypdfium2>=5", "Pillow>=10", "pypdf", "python-docx", "python-pptx",

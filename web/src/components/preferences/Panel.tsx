@@ -1,14 +1,14 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, BookOpen, Cable, FileStack, FolderOpen, FolderPlus, Layers, Package, PanelsTopLeft,
-  Settings2, ShieldCheck, SlidersHorizontal, X, type LucideIcon,
+  GraduationCap, Smartphone, Settings2, ShieldCheck, SlidersHorizontal, X, type LucideIcon,
 } from 'lucide-react';
 import type { Lang } from '@/lib/types';
 import '@/styles/settings.css';
 
 type Tab<T extends string> = { id: T; label: string; compact?: string };
 const tabIcons: Record<string, LucideIcon> = {
-  privacy: ShieldCheck, roles: Layers, connections: Cable, general: PanelsTopLeft,
+  teacher: GraduationCap, devices: Smartphone, advanced: SlidersHorizontal, privacy: ShieldCheck, roles: Layers, connections: Cable, general: PanelsTopLeft,
   import: FolderPlus, folders: FolderOpen, papers: FileStack, snapshot: Archive, naiwa: Package,
 };
 type PanelProps<T extends string> = {

@@ -7,6 +7,7 @@ Screenshots, when requested, contain only data from the bundled demo / this test
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 import json
 import re
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from bench_v5 import demo_server
+from bench_v5 import demo_server, workspace_command
 from playwright.sync_api import Page, expect, sync_playwright
 
 INIT = """
@@ -32,9 +33,17 @@ window.addEventListener('securitypolicyviolation', e => console.error('CSP', e.v
 """
 
 # Compute sRGB contrast using the actual nested foreground/background colours.
-# Only visible text nodes on flat surfaces count. Gradients need visual inspection.
+# On sparse glass panels, sample the rendered background with text hidden.
 CONTRAST = """
-() => {
+async screenshot => {
+    let pixels;
+    if (screenshot) {
+        const bytes = Uint8Array.from(atob(screenshot), c => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+        pixels = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', {willReadFrequently:true});
+        pixels.drawImage(bitmap, 0, 0);
+        bitmap.close();
+    }
     const style = new Map();
     function css(el) {
         if (!style.has(el)) style.set(el, getComputedStyle(el));
@@ -71,7 +80,19 @@ CONTRAST = """
             if (parseFloat(c.opacity)<.99 || (back[3]<1 && c.backgroundImage!=='none') || !bg) {ok=false;break}
             back = blend(back,bg);
         }
-        if (!ok || back[3]<.999) continue;
+        if (!ok || back[3]<.999) {
+            if (!pixels || !front || !el.checkVisibility({checkOpacity:true})) continue;
+            const range = document.createRange();
+            range.selectNodeContents(t);
+            const rect = range.getBoundingClientRect();
+            const x = Math.floor(rect.x + rect.width/2), y = Math.floor(rect.y + rect.height/2);
+            if (!el.contains(document.elementFromPoint(x,y))) continue;
+            let opacity = 1;
+            for (let a=el; a; a=a.parentElement) opacity *= parseFloat(css(a).opacity);
+            if (opacity < .99) continue;
+            const [r,g,b] = pixels.getImageData(x,y,1,1).data;
+            back = [r,g,b,1];
+        }
         const x=l(blend(front, back)), y=l(back), ratio=Math.max(x/y,y/x);
         const px = parseFloat(css(el).fontSize);
         const large = px>=24 || (parseFloat(css(el).fontWeight)>=700 && px>=18.667);
@@ -155,19 +176,52 @@ class Workspace:
             assert not self.samples[name], (name, self.samples)
         if audit:
             self.audits[name] = page.evaluate(CONTRAST)
+            if self.audits[name]["checked"] <= 10:
+                fill = page.evaluate("document.documentElement.style.webkitTextFillColor")
+                try:
+                    page.evaluate("document.documentElement.style.webkitTextFillColor = 'transparent'")
+                    background = page.screenshot(scale="css")
+                finally:
+                    page.evaluate("value => document.documentElement.style.webkitTextFillColor = value", fill)
+                self.audits[name] = page.evaluate(CONTRAST, b64encode(background).decode("ascii"))
             assert self.audits[name]["checked"] > 10, self.audits[name]
         if self.output:
             page.screenshot(path=self.output / (name + ".png"))
         print(name, self.audits.get(name, {}), flush=True)
         assert not self.errors, self.errors
 
+    def open_lessons(self):
+        self.page.locator("summary").filter(has_text="章节目录与 30 秒摸底").click()
+        self.tid("lesson-path").wait_for()
+
+    def open_insights(self):
+        self.page.locator("summary").filter(
+            has_text="复习记录、考前预测与里程碑"
+        ).click()
+        self.tid("study-progress").wait_for()
+        self.tid("exam-readiness").wait_for()
+
+    def open_mock(self):
+        self.tid("nav-practice").click()
+        self.tid("review-open-mock").click()
+        self.tid("mock-setup").wait_for()
+
     def start(self):
         p, t = self.page, self.tid
         p.goto(self.url + "/?no_onboarding=1", wait_until="networkidle")
         t("priority-queue").wait_for()
+        expect(t("primary-nav").get_by_role("button")).to_have_count(3)
+        expect(
+            t("today-primary-card").get_by_test_id("dashboard-primary-cta")
+        ).to_have_text("学习本节")
+        expect(t("today-due-track")).to_contain_text("今日没有到期卡片")
+        self.open_lessons()
+        self.open_insights()
         expect(t("lesson-path")).to_contain_text("跟老师按章学")
-        expect(t("dashboard-primary-cta")).to_have_text("跟老师上课")
-        expect(t("study-progress")).to_contain_text("今天没有到期卡片")
+        expect(t("lesson-path").get_by_test_id("dashboard-primary-cta")).to_have_text(
+            "跟老师上课"
+        )
+        expect(t("study-progress")).to_contain_text("复习记录")
         expect(t("chapter-coverage")).to_be_visible()
         assert (
             self.post("priority_queue", course="Orbit", minutes=1)["postponed_count"]
@@ -209,10 +263,13 @@ class Workspace:
                 expect(t("theme-popover")).to_have_count(0)
             expect(p.locator("html")).to_have_attribute("data-theme", theme)
             self.settle("today-" + theme)
-            t("all-courses").click()
+            t("course-switcher").click()
+            expect(p.locator(".nw-course-pop")).to_contain_text("Orbit")
+            expect(p.locator(".nw-course-pop")).to_contain_text("Harbor")
             p.wait_for_timeout(460)
             self.audits[theme + "-expanded"] = p.evaluate(CONTRAST)
-            t("all-courses").click()
+            t("course-switcher").click()
+            expect(p.locator(".nw-course-pop")).to_have_count(0)
         t("util-theme").click()
         t("density-compact").click()
         t("island-motion-off").click()
@@ -228,11 +285,14 @@ class Workspace:
         expect(p.locator("main h1")).to_have_text("Today")
         t("util-lang").click()
         p.keyboard.press("Escape")
+        t("topbar-more").click()
         t("island-focus-toggle").click()
         t("focus-zen-toggle").click()
         expect(t("nav-dashboard")).not_to_be_visible()
         p.keyboard.press("Escape")
         expect(t("nav-dashboard")).to_be_visible()
+        self.open_lessons()
+        self.open_insights()
         t("fit-details").click()
         t("fit-srs").click()
         expect(t("fit-result")).to_contain_text("0 / 20")
@@ -247,7 +307,7 @@ class Workspace:
         t("save-exam-date").click()
         expect(t("emergency-mode")).to_contain_text("冲刺模考")
         expect(t("emergency-mode").get_by_label("核心考点顺序")).to_contain_text(
-            t("next-lesson").inner_text()
+            t("lesson-path").get_by_test_id("next-lesson").inner_text()
         )
         expect(t("lesson-depth")).to_have_text("从头讲透")
         t("set-exam-date").click()
@@ -316,13 +376,18 @@ class Workspace:
         t("priority-queue").wait_for()
         actual = self.post("exam_readiness", course="Orbit")
         assert actual["metrics"]["calibrated_reviews"] > 0, actual
+        self.open_insights()
         expect(t("calibration-gap")).not_to_have_text("—")
         expect(t("mean-solve")).not_to_have_text("—")
+        t("forecast-explain").click()
+        expect(t("exam-readiness").get_by_role("table")).to_be_visible()
+        self.open_lessons()
         self.settle("after-practice")
 
     def tools(self):
         p, t = self.page, self.tid
-        p.keyboard.press("Alt+5")
+        p.keyboard.press("Alt+2")
+        t("course-graph-Orbit").click()
         t("graph-topic").first.wait_for()
         self.settle("graph")
         t("graph-filter").fill("2 ×")
@@ -331,16 +396,38 @@ class Workspace:
         expect(t("graph-path-list")).to_be_visible()
         t("graph-tab-mindmap").click()
         expect(t("graph-mindmap-canvas")).to_be_visible()
-        t("nav-vision").click()
+        workspace_command(p, "截图解题")
         expect(p.locator("main h1")).to_have_text("截图解题")
         self.settle("vision")
         t("util-theme").click()
         t("util-replay-onboarding").click()
-        for number in range(1, 6):
-            t(f"onboarding-step-{number}").wait_for()
-            t("onboarding-next-btn").click()
-        expect(t("onboarding-step-6")).to_contain_text("naiwa-coach")
-        t("onboarding-finish-btn").click()
+        guide = p.get_by_role("dialog", name="使用指南")
+        expect(guide).to_contain_text("从一小节开始")
+        expect(guide).to_contain_text("阅读和答题都不用连接 AI")
+        expect(guide).not_to_contain_text(re.compile(r"stdio|MCP|JSON|CLI|Ollama"))
+        expect(t("onboarding-atlas-btn")).to_be_enabled()
+        expect(guide.get_by_role("button", name="信息安全示例课")).to_be_enabled()
+        expect(t("onboarding-open-import-btn")).to_be_enabled()
+        t("onboarding-open-settings-btn").click()
+        expect(guide).to_have_count(0)
+        expect(t("teacher-status")).to_be_visible()
+        t("settings-tab-devices").click()
+        expect(t("settings-lan-pair-btn")).to_be_enabled()
+        t("settings-tab-advanced").click()
+        t("advanced-automation").click()
+        expect(t("mcp-prompt")).to_contain_text("naiwa-coach")
+        expect(t("mcp-prompt")).to_contain_text("list_courses")
+        t("mcp-developer").click()
+        examples = p.locator("#mcp-instructions pre")
+        expect(examples).to_have_count(4)
+        expect(examples.nth(0)).to_contain_text("codex mcp add naiwa-coach")
+        expect(examples.nth(1)).to_contain_text("claude mcp add naiwa-coach")
+        assert "naiwa-coach" in json.loads(examples.last.inner_text())["mcpServers"]
+        t("settings-tab-general").click()
+        t("settings-replay-onboarding-btn").click()
+        expect(guide).to_be_visible()
+        t("onboarding-skip-btn").click()
+        expect(guide).to_have_count(0)
         t("nav-dashboard").click()
         t("priority-queue").wait_for()
         token = "OrbitRecall42"
@@ -399,7 +486,7 @@ class Workspace:
 
     def exam(self):
         p, t = self.page, self.tid
-        t("nav-mock").click()
+        self.open_mock()
         t("mock-mode-closed").click()
         t("mock-dur-60").click()
         self.settle("mock-setup")
@@ -411,8 +498,10 @@ class Workspace:
         expect(t("mock-submit-btn")).to_have_text("立即交卷")
         self.settle("narrow-exam", idle=False)
         p.set_viewport_size(dict(width=1440, height=960))
-        expect(t("nav-tutor")).to_be_disabled()
-        expect(t("util-search")).to_be_disabled()
+        expect(t("nav-library")).to_be_disabled()
+        expect(t("nav-practice")).to_be_disabled()
+        expect(t("course-switcher")).to_be_disabled()
+        expect(t("util-search")).to_have_count(0)
         assert not p.evaluate(PASTE, ["CannotCapture", False])
         p.keyboard.press("Control+k")
         expect(t("search-modal")).to_have_count(0)
@@ -425,7 +514,9 @@ class Workspace:
         t("mock-submit-btn").click()
         t("mock-report").wait_for(timeout=20_000)
         expect(t("mock-final-score")).to_be_visible()
-        expect(t("nav-tutor")).to_be_enabled()
+        expect(t("nav-library")).to_be_enabled()
+        expect(t("nav-practice")).to_be_enabled()
+        expect(t("util-search")).to_be_enabled()
         self.settle("mock-report")
         t("nav-dashboard").click()
         t("priority-queue").wait_for()
@@ -436,7 +527,7 @@ class Workspace:
         t("budget-input").press("Enter")
         t("postponed").locator("summary").click()
         expect(t("postponed")).to_contain_text("今日时间不足")
-        t("nav-mock").click()
+        self.open_mock()
         t("mock-reopen-report-btn").first.click()
         expect(t("mock-report")).to_be_visible()
 
@@ -453,13 +544,15 @@ class Workspace:
         other.goto(self.url + "/?no_onboarding=1", wait_until="networkidle")
         u = companion.tid
         u("nav-practice").click()
+        u("practice-tab-drill").click()
         u("practice-intuition-input").fill("先核对计量单位")
         u("practice-intuition-submit").click()
         u("practice-answer-input").fill("保留这一行草稿")
-        u("util-capture").click()
+        workspace_command(other, "快速收录")
         u("capture-text").fill("第二个标签页")
         p.bring_to_front()
-        t("util-backups").click()
+        t("nav-library").click()
+        t("library-backups").click()
         t("backup-health").wait_for()
         t("backup-retry").click()
         t("snapshot-create").click()
@@ -499,6 +592,7 @@ class Workspace:
             !sessionStorage.cc_draft_Orbit && sessionStorage.cc_draft_Orbit_1 === "preserve" """)
         expect(u("course-switcher")).to_contain_text(name)
         u("nav-practice").click()
+        u("practice-tab-drill").click()
         expect(u("practice-answer-input")).to_have_value("保留这一行草稿")
         assert not other.evaluate("!!sessionStorage.cc_draft_Orbit")
         other.set_viewport_size(dict(width=390, height=844))
@@ -508,7 +602,7 @@ class Workspace:
         toggle.click()
         expect(nova).to_contain_text("已归档")
         expect(t("nav-practice")).to_be_disabled()
-        expect(t("nav-graph")).to_be_enabled()
+        expect(nova.get_by_test_id("course-graph-" + name)).to_be_enabled()
         toggle.click()
         expect(nova).not_to_contain_text("已归档")
         expect(t("nav-practice")).to_be_enabled()
@@ -629,12 +723,14 @@ class Workspace:
         expect(t("start-plan-item")).to_have_count(2)
         t("start-plan-item").last.click()
         t("topic-plan").wait_for()
+        t("live-open-check").click()
         expect(t("tutor-reply-input")).to_be_editable()
         t("tutor-reply-input").fill("从底边中点作高")
         t("topic-plan-next").click()
         t("priority-queue").wait_for()
         t("open-exercises").click()
         t("start-plan-item").last.click()
+        t("live-open-check").click()
         expect(t("tutor-reply-input")).to_have_value("从底边中点作高")
         assert self.post("exam_readiness", course=name)["review_streak"] == 0
         t("nav-dashboard").click()

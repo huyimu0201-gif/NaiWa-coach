@@ -226,6 +226,10 @@ def _plan(db, data, course, args):
             dict(page_id=c["page_id"], cite=c["cite"], tier="T1", quote=c["stem"][:600])
         )
     if not sources:
+        # The desktop reader can show the existing, sanitized concept preview
+        # even for a scan or a question with no usable teaching text.
+        if args.get("allow_read_only") is True:
+            return None
         raise LookupError("No source text")
     verification.expose(db, course, (c["stem"] for c in checks))
     if len(checks) < 3:
@@ -564,6 +568,8 @@ def _open(db, data, course, args):
             # The same concept may now refer to a new edition after a sync.
             pass
     lesson = _plan(db, data, course, args)
+    if lesson is None:
+        return {"read_only": True}
     node = learn.topic(db, course, cid)
     sid = db.execute(
         """INSERT INTO tutor_sessions(course,concept_id,current_step,status,lesson_json)

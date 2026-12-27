@@ -21,6 +21,16 @@ export function modelProvider(settings: SettingsConfig, role: ModelRole) {
   return role === 'core' || role === 'light' ? settings[role] : settings[`${role}_provider`] || settings.core;
 }
 
+export const overrideRoles: DoctorRole[] = ['index', 'reasoning', 'vision', 'auxiliary'];
+
+export function roleIsCustom(settings: SettingsConfig, role: DoctorRole) {
+  return Boolean(settings[`${role}_provider`] || settings[`${role}_model`] || settings[`${role}_effort`]);
+}
+
+export function clearRoleOverrides(roles = overrideRoles): Partial<SettingsConfig> {
+  return Object.fromEntries(roles.flatMap(role => ['provider', 'model', 'effort'].map(field => [role + '_' + field, ''])));
+}
+
 export function hasModel(settings: SettingsConfig | null | undefined, role: ModelRole) {
   if (!settings || (role === 'vision' && !settings.vision)) return false;
   const provider = modelProvider(settings, role);

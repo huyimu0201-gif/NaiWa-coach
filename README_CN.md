@@ -6,30 +6,29 @@
 
 不需要注册账号。导入、全文检索、基础判分、排程和备份都能在本机完成。
 
-![奶蛙在科研工作台前](docs/assets/github-hero.webp)
+[**下载 Windows x64 桌面版**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0-py3-none-any.whl) · [Python 源码包](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0.tar.gz) · [发布说明与 SHA-256 校验值](docs/V6_3_RELEASE.md)
 
-## v6.2.0 有哪些变化
+![NaiWa Coach 新版封面，选择文件、选择文件夹和离线示例课均可直接打开](docs/assets/welcome-v63-zh.jpg)
 
-从「今天」「课程」「复习」三个入口开始。首页把已学内容、到期复习和独立掌握分开记录。
+## v6.3.0 有哪些变化
 
-- **验证自己能否独立解题**　在课堂点「我应该会，直接考我」，优先使用普通练习中留出的未见原题，也可使用能在本地核验的变式。「跨章盲测」暂时隐藏出处，先写判断依据或起步式，再作答。
-- **回到卡住的那一步**　短时补救队列与间隔复习分开安排。七类错因支持手动纠正，方便区分题型识别、漏看条件和计算失误等问题。
-- **只分享一门课**　三级 `.naiwa` 课程包默认包含课程结构与核验资料，个人进度需主动勾选。分享前请检查题干、答案、解析与来源信息。更新课程会保留接收方进度及复习计划。
-- **在 Windows 上学习**　Win11 无边框融合顶栏支持拖拽与贴靠，现代文件夹选择器可直接输入路径。奶蛙灵动岛在设置抽屉上方显示讲课和模型状态。白陶、深曜石、水晶、羊皮纸各有独立插画与毛玻璃面板。
-- **按需连接模型**　内置 OpenAI、DeepSeek、Claude、豆包、通义千问、Gemini、OpenRouter 和 Groq 八家预设。在本机识别服务商，保存前可核对模型和目标地址。
+- **打开就能上一节课。** 空白学习库直接显示「NaiWa Coach · 你的专属学习私教」。点「暂时没有资料？用离线示例课先体验」，就能读 Atlas 讲义、答一道题。首次使用无需配置 AI 或配对手机。
+- **带上自己的课件。** 首页、课程库新建和课程详情追加都支持拖入文件或文件夹、多选 PDF、PPTX、DOCX，或直接选择文件夹。导入后再选考试时间和复习目标，也可以「跳过，直接开看」。
+- **需要讲解时再连接。** 「设置 → AI 老师」显示连接状态和对话去向。可选八家在线服务或这台电脑上的工具。模型可以自动选择、点选推荐项或手动输入。连接失败时可继续阅读，学习记录保留。
+- **自己决定分享什么。** 错题和复习中的「分享给 AI」只复制题目与作答，检查后再粘贴。「高级设置」集中管理任务覆盖、检索、连接与助手接入，单独设置的任务可一次恢复为跟随全局。
 
-![Windows 11 上的深曜石主题与 Atlas 示例课，今天页分开展示到期复习和独立掌握](docs/assets/today-v62-zh.jpg)
+![AI 老师设置中展开通义千问的模型推荐列表，尚未填写密钥](docs/assets/teacher-v63-zh.jpg)
+
+「今天」「课程」「复习」三个入口保留。可继续用保留题与跨章盲测检验掌握程度，用补救队列和七类错因回看薄弱点，或用三级 `.naiwa` 课程包分享一门课。个人进度默认不分享。[查看 v6.2 学习功能](docs/V6_2_RELEASE.md)。
 
 ## 下载与试用
 
-[Windows x64 桌面版](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/naiwa_coach-6.2.0-py3-none-any.whl) · [发布说明与校验值](docs/V6_2_RELEASE.md)
-
-**Windows 桌面版**　双击 `NaiWa-Coach.exe` 启动，使用系统 WebView2，无需另装 Python。在下载目录用 PowerShell 执行 `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` 可单独试用示例库。升级前先备份学习库，关闭旧窗口。
+**Windows 桌面版**　双击 `NaiWa-Coach.exe`，从封面打开离线示例课。桌面版使用系统 WebView2，无需另装 Python。要在单独的学习库体验全部示例课，可在下载目录用 PowerShell 执行 `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library`。升级前先备份学习库，关闭旧窗口。
 
 **Python 3.11 及以上**　在虚拟环境中切换到 wheel 下载目录。此包通过浏览器使用，原生宿主随 EXE 提供。
 
 ```sh
-python -m pip install ./naiwa_coach-6.2.0-py3-none-any.whl
+python -m pip install ./naiwa_coach-6.3.0-py3-none-any.whl
 naiwa-coach serve --demo
 ```
 
@@ -92,7 +91,7 @@ naiwa-coach audio_brief -c Orbit --source today --lang zh --format txt
 
 ## 导入讲义与真题
 
-点击「导入」预览目录，检查遗漏、重复、加密或损坏的文件，再确认课程与优先级。真题和必考范围标为 T0，普通讲义标为 T1，补充阅读标为 T2。题卷和答案卷可以分别选择。封存试卷只有显式选择识别后才交给视觉模型。
+Windows 桌面端用「选择文件夹」绑定原目录，日后可同步更新。拖入资料、多选文件和浏览器选择文件夹会创建本机副本，原件修改后请重新添加。预览时检查遗漏、重复、加密或损坏的文件，再确认课程与优先级。真题和必考范围标为 T0，普通讲义标为 T1，补充阅读标为 T2。题卷和答案卷可以分别选择。封存试卷只有显式选择识别后才交给视觉模型。
 
 ```sh
 naiwa-coach ingest_preview ./notes
@@ -149,7 +148,7 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 
 ### 选择模型与检索方式
 
-基础学习可保持离线。在「设置 → 模型与隐私」查看角色和数据去向，在「连接」中配置服务。`naiwa-coach doctor` 可以检查本机命令。主动测试连接可能访问选定服务。
+基础学习可保持离线。在「设置 → AI 老师」选择服务并检查对话去向。在「高级设置」查看任务与角色覆盖、检索与索引或连接管理。`naiwa-coach doctor` 可以检查本机命令。主动测试连接可能访问选定服务。
 
 | 选择 | 数据去向 |
 | --- | --- |
@@ -163,11 +162,11 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 
 ## 快捷键与外观
 
-**Ctrl+K** 搜索课程、原页或命令，输入 `> ` 只查命令。**Alt+1、Alt+2、Alt+3** 依次打开今天、课程和复习。**Esc** 关闭当前层，支持的输入框用 **Ctrl+Enter** 提交。刷题时用空格推进或翻面，揭晓后按 **0–5** 自评。「外观与偏好」可切换四套主题、舒适或紧凑密度、提示音和动效。
+**Ctrl+K** 搜索课程、原页或命令，输入 `> ` 只查命令。**Alt+1、Alt+2、Alt+3** 依次打开今天、课程和复习。**Esc** 关闭当前层，支持的输入框用 **Ctrl+Enter** 提交。刷题时用空格推进或翻面，揭晓后按 **0–5** 自评。「设置 → 通用外观」可切换四套主题、舒适或紧凑密度、提示音和动效。
 
 ## 接入智能体与本地开发
 
-通过 `naiwa-coach mcp` 启动本地 stdio 服务。[智能体指南](AGENT_GUIDE.md) 提供门控、排程和写入示例，[配套技能](skills/cram-coach/SKILL.md) 沿用原目录。
+在「设置 → 高级设置 → 开发者与自动化」可复制给 AI 助手的接入指令，或切换到开发者模式。通过 `naiwa-coach mcp` 启动本地 stdio 服务。[智能体指南](AGENT_GUIDE.md) 提供门控、排程和写入示例，[配套技能](skills/cram-coach/SKILL.md) 沿用原目录。
 
 ```json
 {"mcpServers":{"naiwa-coach":{"command":"naiwa-coach","args":["mcp"]}}}

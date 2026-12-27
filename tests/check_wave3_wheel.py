@@ -151,6 +151,22 @@ def exercise(url, target):
     )
 
 
+def stop_test_server(server):
+    """Release the temporary library before its directory is removed."""
+    if server.poll() is None:
+        if os.name == "nt":
+            # Both venv and PyInstaller can run the server in a child.
+            subprocess.run(
+                ["taskkill", "/PID", str(server.pid), "/T", "/F"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            server.terminate()
+    server.wait(timeout=20)
+
+
 def smoke(wheel, folder):
     target = folder / "site"
     env = {
@@ -211,8 +227,6 @@ assert Path(cram_coach.__file__).resolve().is_relative_to(Path(sys.argv[1]).reso
     assert "出处索引" in (folder / "audio_brief.md").read_text("utf8")
     print("Both launchers, temporary demo, status, rescue and UTF-8 script OK")
     with subprocess.Popen(
-        # Terminate the Python server itself, without leaving a child behind
-        # an executable launcher on Windows.
         [
             sys.executable,
             "-m",
@@ -234,8 +248,7 @@ assert Path(cram_coach.__file__).resolve().is_relative_to(Path(sys.argv[1]).reso
             assert re.fullmatch(r"http://127\.0\.0\.1:\d+", url)
             exercise(url, target)
         finally:
-            server.terminate()
-            server.wait(timeout=15)
+            stop_test_server(server)
 
 
 if __name__ == "__main__":

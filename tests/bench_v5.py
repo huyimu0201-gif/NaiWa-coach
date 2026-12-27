@@ -236,6 +236,15 @@ window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
 """
 
 
+def workspace_command(page, title):
+    """Open a secondary view or tool through the actual desktop command palette."""
+    page.get_by_test_id("util-search").click()
+    palette = page.get_by_test_id("search-modal")
+    palette.get_by_role("combobox").fill("> " + title)
+    palette.get_by_text(title, exact=True).click()
+    palette.wait_for(state="hidden")
+
+
 def browser_check(url):
     from playwright.sync_api import sync_playwright
 
@@ -252,10 +261,31 @@ def browser_check(url):
             else None,
         )
         page.on("pageerror", lambda error: errors.append(error.name))
-        page.on("console", lambda msg: errors.append(msg.type) if msg.type == "error" else None)
+        page.on(
+            "console",
+            lambda msg: errors.append(msg.type) if msg.type == "error" else None,
+        )
         page.add_init_script(INIT)
         page.goto(url + "/?no_onboarding=1", wait_until="networkidle")
         page.get_by_test_id("dashboard-view").wait_for()
+
+        def navigate(name):
+            if name == "dashboard":
+                page.get_by_test_id("nav-dashboard").click()
+                page.get_by_test_id("dashboard-view").wait_for()
+            elif name == "mock":
+                page.get_by_test_id("nav-practice").click()
+                page.get_by_test_id("review-open-mock").click()
+                page.get_by_test_id("mock-create-btn").wait_for()
+            elif name == "tutor":
+                workspace_command(page, "分步精讲")
+                page.get_by_test_id("live-transcript").wait_for()
+            elif name == "graph":
+                workspace_command(page, "知识图谱")
+                page.get_by_test_id("graph-view").wait_for()
+            else:
+                raise ValueError(name)
+
         page.wait_for_timeout(3000)
         page.evaluate("calls.raf=0")
         page.wait_for_timeout(3000)
@@ -266,7 +296,7 @@ def browser_check(url):
             page.mouse.wheel(0, 120)
             page.wait_for_timeout(60)
         for name in ["tutor", "graph", "mock"]:
-            page.get_by_test_id("nav-" + name).click()
+            navigate(name)
             page.wait_for_timeout(1200)
             if name != "mock":
                 page.wait_for_timeout(1800)
@@ -290,7 +320,7 @@ def browser_check(url):
         print("countdown", start, "->", end, delta)
         # Exercise all four views while each is mounted with a live open exam.
         for name in ["dashboard", "tutor", "graph"]:
-            page.get_by_test_id("nav-" + name).click()
+            navigate(name)
             page.wait_for_timeout(2500)
             timer = page.get_by_test_id("island-mock-timer")
             first = "".join(timer.inner_text().split())
@@ -303,18 +333,35 @@ def browser_check(url):
             # Positive control on the same mounted view. Real input must be
             # observed even if the lazy boundary itself does not render again.
             if name == "tutor":
+                start_count = counts["TutorView"]
+                menu = page.get_by_test_id("tutor-overflow-btn")
+                menu.click()
+                page.get_by_test_id("tutor-lab-toggle").wait_for()
+                page.wait_for_function("n => counts.TutorView > n", arg=start_count)
+                page.get_by_test_id("tutor-lab-toggle").click()
+                page.get_by_test_id("tutor-stream").wait_for()
                 hint = page.get_by_test_id("tutor-hint-btn")
                 if hint.count() and hint.first.is_enabled():
-                    start_count = counts["TutorView"]
+                    lab_count = page.evaluate("counts.TutorView")
                     hint.first.click()
-                    page.wait_for_function("n => counts.TutorView > n", arg=start_count)
-                    print("tutor interaction observed:", page.evaluate("counts.TutorView") - start_count)
-        # Current builds paint static fluting with CSS. Archived distributions
+                    page.wait_for_function("n => counts.TutorView > n", arg=lab_count)
+                print(
+                    "tutor interaction observed:",
+                    page.evaluate("counts.TutorView") - start_count,
+                )
+        # Current builds paint the welcome illustration with CSS. Archived distributions
         # can still use a canvas and must pause it outside the viewport.
         page.get_by_test_id("util-home").click()
-        backdrop = page.locator(".fluted-backdrop :is(.cc-fluted,canvas)").first
+        backdrop = page.locator(
+            '[data-testid="welcome-dropzone"], .fluted-backdrop :is(.cc-fluted,canvas)'
+        ).first
         backdrop.wait_for()
         animated = backdrop.evaluate("el => el.tagName === 'CANVAS'")
+        if backdrop.get_attribute("data-testid") == "welcome-dropzone":
+            assert backdrop.evaluate(
+                "el => getComputedStyle(el, '::before').backgroundImage.includes('url(')"
+            )
+            assert page.get_by_test_id("welcome-files").evaluate("el => el.multiple")
         page.wait_for_timeout(3000)
         # Positive control for the frame counter even on an entirely static page.
         assert page.evaluate("""async () => {

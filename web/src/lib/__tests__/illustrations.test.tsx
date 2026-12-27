@@ -1,23 +1,25 @@
 import { expect, it } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { WelcomeView } from '../../components/WelcomeView';
+import { StudentStart } from '../../components/StudentStart';
 import { OnboardingModal } from '../../components/OnboardingModal';
 import { LibraryView } from '../../views/LibraryView';
-import { COVER_ASSETS, getHeroAssetForTheme, ONBOARDING_ASSETS } from '../assets';
+import { COVER_ASSETS, ONBOARDING_ASSETS } from '../assets';
 import { useWorkspace, WorkspaceProvider } from '../workspaceStore';
 import type { CourseInfo } from '../types';
 
 const noop = () => {};
 const done = async () => {};
 
-it('keeps the themed welcome hero and shows local course and guide thumbnails', () => {
+it('opens on materials and an offline sample in every theme, without a setup wizard', () => {
   for (const theme of ['alabaster', 'obsidian', 'crystal', 'warm'] as const) {
-    const html = renderToStaticMarkup(<WelcomeView theme={theme} lang="en" hasAtlasDemo={false} loadingDemo={false}
+    const html = renderToStaticMarkup(<StudentStart theme={theme} lang="en" hasAtlasDemo={false} loadingDemo={false}
       onStartDemo={noop} onStartSentinel={noop} onOpenImport={noop} onReplayOnboarding={noop} onLibrary={noop} />);
-    for (const src of [getHeroAssetForTheme(theme), COVER_ASSETS.stem, COVER_ASSETS.mathPhys,
-      COVER_ASSETS.cybersec, ONBOARDING_ASSETS[0]]) {
-      expect(html).toContain('src="' + src + '"');
+    for (const id of ['welcome-files', 'welcome-dropzone', 'welcome-pick-folder', 'welcome-demo-btn']) {
+      expect(html).toContain('data-testid="' + id + '"');
     }
+    expect(html).toContain('multiple=""');
+    expect(html).not.toContain('role="dialog"');
+    expect(html.replace(/<[^>]*>/g, '')).not.toMatch(/onboarding|Ollama|stdio|JSON|MCP|\bCLI\b/i);
   }
 });
 

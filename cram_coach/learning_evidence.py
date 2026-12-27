@@ -206,6 +206,68 @@ def profile(db, course, args):
     )
 
 
+def error_context(db, course, args):
+    """Read just one submitted response, never its page, notes or card back."""
+    from .verification import fingerprint
+
+    eid = args.get("id")
+    if set(args) != {"id"} or type(eid) is not int or not 0 < eid < 2**63:
+        raise ValueError("Invalid cause id")
+    item = db.execute(
+        """SELECT e.attempt_id,e.review_log_id,e.concept_id FROM error_causes e
+           JOIN concepts c ON c.id=e.concept_id AND c.course=e.course AND c.active
+           WHERE e.id=? AND e.course=? AND e.tag!=''
+             AND (e.attempt_id IS NULL) != (e.review_log_id IS NULL)""",
+        (eid, course),
+    ).fetchone()
+    if not item:
+        raise LookupError("No submitted response")
+    if item["attempt_id"] is not None:
+        row = db.execute(
+            """SELECT qid,response FROM attempts
+               WHERE id=? AND course=? AND length(trim(response))>0""",
+            (item["attempt_id"], course),
+        ).fetchone()
+    else:
+        # A self-rating has no typed response. A submitted mock can have one,
+        # but an unfinished exam draft and private review notes stay out.
+        row = db.execute(
+            """SELECT s.question_id AS qid,s.front,
+                  coalesce((SELECT i.student_answer FROM mock_items i
+                    JOIN mock_exams m ON m.id=i.exam_id
+                    WHERE i.review_log_id=l.id AND i.question_id=s.question_id
+                    AND m.course=s.course AND m.status='submitted'),'') AS response
+               FROM review_logs l JOIN available_cards s ON s.id=l.card_id
+               WHERE l.id=? AND s.course=? AND s.concept_id=? AND l.attempt_id IS NULL""",
+            (item["review_log_id"], course, item["concept_id"]),
+        ).fetchone()
+        if row and row["qid"] is None and row["front"]:
+            return dict(question=row["front"], answer="")
+    if not row:
+        raise LookupError("No submitted response")
+    q = db.execute(
+        """SELECT q.stem,q.options,q.answer,
+               EXISTS(SELECT 1 FROM courses WHERE name=q.course AND current=q.id AND step<5)
+               OR EXISTS(SELECT 1 FROM mock_items i JOIN mock_exams m ON m.id=i.exam_id
+                    WHERE m.course=q.course AND i.question_id=q.id AND m.status='active') gated
+           FROM active_questions q WHERE q.course=? AND q.id=?
+             AND NOT EXISTS(SELECT 1 FROM paper_sealed WHERE page_id=q.page_id)""",
+        (course, row["qid"]),
+    ).fetchone()
+    if not q or not q["stem"] or db.execute(
+        """SELECT 1 FROM verification_trials WHERE course=? AND outcome IS NULL
+           AND (question_id=? OR fingerprint=?)""",
+        (course, row["qid"], fingerprint(q["stem"])),
+    ).fetchone():
+        raise LookupError("No released question")
+    result = dict(question=q["stem"], answer=row["response"])
+    if q["options"]:
+        result["options"] = q["options"].splitlines()
+    if q["answer"] and not q["gated"]:
+        result["reference"] = q["answer"]
+    return result
+
+
 def correct(db, course, args):
     """Correct/dismiss a suggestion without rewriting the original grading history."""
     tag = args["tag"]

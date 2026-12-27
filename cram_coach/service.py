@@ -132,6 +132,16 @@ def handle(data, action, course="", *, _pool=None, **args):
         return check_update()
     if action == "settings":
         return providers.settings(data) | {"current_version": __version__}
+    if action in ("local_tools", "mcp_info", "mcp_test"):
+        from . import local_tools
+
+        if args:
+            raise ValueError("This check takes no parameters")
+        if action == "local_tools":
+            return local_tools.available(data)
+        if action == "mcp_info":
+            return local_tools.mcp_info(data)
+        return local_tools.McpCheck().run(data)
     if action in ("provider_presets", "configure_provider"):
         from .providers import presets
 
@@ -297,7 +307,8 @@ def handle(data, action, course="", *, _pool=None, **args):
             sprint.guard(db, course, action, args)
             return material_health.report(db, course, args)
         if action in verification.ACTIONS:
-            db.execute("BEGIN" if action in ("remediation_queue", "error_profile") else "BEGIN IMMEDIATE")
+            readonly = action in ("remediation_queue", "error_profile", "error_context")
+            db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
             sprint.guard(db, course, action, args)
             return verification.dispatch(db, course, action, args)
         if action == "audio_brief":
@@ -589,7 +600,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
         return learn.request(data, course, task, event, on_delta=on_delta, **kwargs)
     if task == "doctor":
         return providers.doctor(cancel=event, data=data, **_doctor_options(kwargs))
-    if task in ("test", "test_light"):
+    if task in ("test", "test_light", "test_teacher"):
         material = {}
     else:
         if task not in ("bridge", "explain", "grade", "variant", "rubric", "diagnose"):
@@ -765,7 +776,7 @@ def import_course(
             or any(type(i) is not int or i not in available for i in chosen)
         ):
             raise ValueError("Choose bound folders")
-        folders = [available[i] for i in chosen]
+        folders = [Path(available[i]) for i in chosen]
     tier_batch = args.pop("_tier_batch", [])
     if action in ("ingest", "sync"):
         for root in dict.fromkeys(folders):

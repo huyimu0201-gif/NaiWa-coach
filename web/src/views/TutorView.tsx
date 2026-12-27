@@ -6,7 +6,8 @@ import {
   MoreHorizontal, PanelLeftClose, Pencil, RefreshCw, Send, Sparkles, Star, X, Zap,
 } from 'lucide-react';
 import { apiPost, ApiError, getMediaUrl } from '@/lib/api';
-import { canReadScans, hasModel, modelProvider, providerName } from '@/components/preferences/modelPrivacy';
+import { useTeacher } from '@/lib/teacher';
+import { canReadScans } from '@/components/preferences/modelPrivacy';
 import { EMPTY_ASSETS } from '@/lib/assets';
 import { isVerifiedMastery, MASTERY_LEVELS, MISTAKE_TAGS, TUTOR_STEPS } from '@/lib/i18n';
 import { computeWorkspaceState } from '@/lib/streamStability';
@@ -197,7 +198,8 @@ export function TutorView({
   const [archivedConcepts, setArchivedConcepts] = useState<ConceptSummary[]>([]);
   const [quickChecksState, setQuickChecksState] = useState<Record<number, { hint: boolean; answer: boolean }>>({});
 
-  const reasoningEnabled = hasModel(settings, 'reasoning');
+  const teacher = useTeacher();
+  const reasoningEnabled = teacher.configured;
   const visionEnabled = canReadScans(settings);
 
   const conceptMap = useMemo(() => {
@@ -355,8 +357,10 @@ export function TutorView({
     setHighlightCite(null);
     setQuickChecksState({});
 
-    async function resume(id: number): Promise<TutorResponse | null> {
-      if (!problemLab) return apiPost<TutorResponse>('tutor_live', { course, id });
+    async function resume(id: number): Promise<TutorResponse | { read_only: true }> {
+      if (!problemLab) return apiPost<TutorResponse | { read_only: true }>('tutor_live', {
+        course, id, allow_read_only: true,
+      });
       return apiPost<TutorResponse>('lesson_start', { course, id, tutor_mode: 'gated', resume_lab: true });
     }
 
@@ -373,10 +377,11 @@ export function TutorView({
         const response = pending ?? await resume(id);
         if (stale() || !response) return;
         if (pending) setProblemLab(!pending.live);
-        loadedConceptKeyRef.current = `${course}:${id}`;
         setDetail(detail);
         setNoteDraft(detail.note ?? '');
         setActivePageId(detail.pages[0]?.id ?? null);
+        if ('read_only' in response) return;
+        loadedConceptKeyRef.current = `${course}:${id}`;
         applyTutorResponse(response);
         if (id !== selectedConceptId) onSelectConcept(id);
       } catch (error) {
@@ -410,7 +415,8 @@ export function TutorView({
   });
   const variantOpen = isProblemFirst && problemPhase === 'variant';
   const assistanceRequired = gate.waiting || variantOpen;
-  const sourceAvailable = !loadingTutor && !!tutor && (!assistanceRequired || sourceSessionId === tutor.session.id);
+  const readingOnly = !tutor && !!detail && detail.concept.id === selectedConceptId;
+  const sourceAvailable = !loadingTutor && (readingOnly || (!!tutor && (!assistanceRequired || sourceSessionId === tutor.session.id)));
   const spatial = computeWorkspaceState({
     checking: checkingState,
     sourceOpen: sourceAvailable && sourceMode !== null,
@@ -427,8 +433,8 @@ export function TutorView({
   }, [checkingState, closeSource]);
 
   const handleOpenCitation = async (pageId: number, cite?: string, quote = '') => {
-    if (submitting || loadingTutor || !tutor) return;
-    if (assistanceRequired && !sourceAvailable) {
+    if (submitting || loadingTutor || (!tutor && !readingOnly)) return;
+    if (tutor && assistanceRequired && !sourceAvailable) {
       if (gate.waiting || (!wasAssisted(tutor) && gate.canHint)) {
         if (!await runTutorWrite('tutor_hint', { peeked_answer: true })) return;
       }
@@ -546,7 +552,7 @@ export function TutorView({
     if (hasPhoto && !visionEnabled) {
       setVariantSubmitError({
         code: 'vision_unavailable', hasPhoto: true,
-        message: zh ? '视觉模型未启用。照片仍在本机，可启用识图或仅提交文字。'
+        message: zh ? '还没开启 AI 看图。照片仍在本机，可在学习与资料隐私里开启，也可以只提交文字。'
           : 'Vision is off. The photo is still local. Enable vision or submit text only.',
       });
       return;
@@ -653,18 +659,11 @@ export function TutorView({
     const token = epoch.current;
     if (selectedConceptId === null) return;
     setMenuOpen(false);
-    if (!reasoningEnabled) {
-      toast.info(
-        lang === 'zh'
-          ? '推理模型已关闭，可在设置中启用，或使用「复制离线提示词」'
-          : 'Enable the reasoning model in Settings or copy the offline prompt.',
-      );
-      return;
-    }
+    if (!teacher.request()) return;
     await onRunAsyncJob<TutorResponse>(
       'tutor_start',
       { course, id: selectedConceptId, mode: 'interactive' },
-      lang === 'zh' ? '正在用推理模型重新生成互动精讲…' : 'Regenerating interactive lesson...',
+      lang === 'zh' ? 'AI 老师正在重新讲解…' : 'Regenerating interactive lesson...',
       (res) => {
         if (token !== epoch.current) return;
         applyTutorResponse(res);
@@ -710,14 +709,7 @@ export function TutorView({
   };
 
   const handleMergeOutline = async () => {
-    if (!hasModel(settings, 'index')) {
-      toast.info(
-        lang === 'zh'
-          ? 'AI 归并需要启用索引模型。也可用「重新分章」在本机处理。'
-          : 'Enable the indexing model to merge, or use Re-index for local indexing.',
-      );
-      return;
-    }
+    if (!teacher.request('indexing')) return;
     await onRunIndexJob(
       'index',
       { course, index_mode: 'ai', recognize_scans: false },
@@ -1037,13 +1029,19 @@ export function TutorView({
               type="button"
               className="study-lineage-trigger"
               aria-expanded={lineageOpen}
-              onClick={() => setLineageOpen(v => !v)}
+              onClick={() => {
+                if (onOpenGraph && !currentConceptPrereqs.length && !currentConceptDependents.length) onOpenGraph();
+                else setLineageOpen(v => !v);
+              }}
             >
-              <span>{zh ? `前置 ×${currentConceptPrereqs.length}` : `Prereqs ×${currentConceptPrereqs.length}`}</span>
-              <span aria-hidden>·</span>
-              <strong>{detail?.concept.title || conceptMap.get(selectedConceptId)?.title}</strong>
-              <span aria-hidden>·</span>
-              <span>{zh ? `后续 ×${currentConceptDependents.length}` : `Next ×${currentConceptDependents.length}`}</span>
+              {!currentConceptPrereqs.length && !currentConceptDependents.length ?
+                <span>{zh ? '查看知识图谱' : 'Knowledge map'}</span> : <>
+                <span>{zh ? `先修考点 · ${currentConceptPrereqs.length}` : `Prereqs · ${currentConceptPrereqs.length}`}</span>
+                <span aria-hidden>·</span>
+                <strong>{detail?.concept.title || conceptMap.get(selectedConceptId)?.title}</strong>
+                <span aria-hidden>·</span>
+                <span>{zh ? `后续考点 · ${currentConceptDependents.length}` : `Next · ${currentConceptDependents.length}`}</span>
+              </>}
               {isVerifiedMastery(conceptMap.get(selectedConceptId)?.verified_mastery ?? detail?.concept.verified_mastery) && (
                 <>
                   <span aria-hidden>·</span>
@@ -1109,6 +1107,29 @@ export function TutorView({
             <div className="study-loading" role="status">
               <Loader2 size={18} className="animate-spin" />{zh ? '正在读取学习进度…' : 'Loading lesson…'}
             </div>
+          ) : readingOnly ? (
+            <article className="study-stack" data-testid="lesson-reading">
+              <header>
+                <h2 className="study-prompt">{zh ? '先读原始资料' : 'Read the original material'}</h2>
+                <p className="study-caption">{zh
+                  ? '这部分还没有足够的文字来讲解。你可以查看原页，或在课程里补充讲义。'
+                  : 'There is too little text for a lesson. Open a source page or add notes to this course.'}</p>
+              </header>
+              {pagesForMd.map(page => (
+                <section className="study-reading-page" key={page.id}>
+                  {page.body.trim() && <p>{page.body}</p>}
+                  <button type="button" className="study-secondary"
+                    onClick={() => handleOpenCitation(page.id, `(${page.filename} p.${page.num})`)}>
+                    <FileText size={15} />{zh ? '查看原页' : 'View source'} · {page.filename} p.{page.num}
+                  </button>
+                </section>
+              ))}
+              {nextTopic && <div className="study-row">
+                <button type="button" className="study-quiet" onClick={() => onSelectConcept(nextTopic.id)}>
+                  {zh ? '下一个考点' : 'Next topic'} · {nextTopic.title}<ArrowRight size={15} />
+                </button>
+              </div>}
+            </article>
           ) : !tutor ? (
             <div className="study-empty">
               <EmptyIllustration src={EMPTY_ASSETS.desk} />
@@ -1487,7 +1508,7 @@ export function TutorView({
                           {settings && reasoningEnabled && (!gate.waiting || problemPhase === 'solve' || variantPhoto) && (
                             <small className="study-caption">
                               {zh ? '核对时可将作答和必要的课程内容发送到 ' : 'Checking may send your answer and relevant course content to '}
-                              {providerName(modelProvider(settings, 'reasoning'), lang)}
+                              {teacher.destination}
                             </small>
                           )}
                         </>
@@ -1572,7 +1593,7 @@ export function TutorView({
                           : zh ? '追问不会推进当前步骤。' : 'Follow-ups stay on this step.'}
                         {settings && reasoningEnabled && (
                           <span>{zh ? '问题和相关上下文将发送到 ' : ' Your question and relevant context will go to '}
-                            {providerName(modelProvider(settings, 'reasoning'), lang)}</span>
+                            {teacher.destination}</span>
                         )}
                       </p>
                       <DraftSlot store={followupCompareTargetDraft}>{(followupCompareTarget) => (

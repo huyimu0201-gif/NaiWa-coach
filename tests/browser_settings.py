@@ -25,7 +25,7 @@ import json
 import sys
 
 from PIL import Image
-from cram_coach import providers
+from cram_coach import local_tools, providers
 
 
 def model(path, task, material, cancel=None, **opts):
@@ -43,13 +43,16 @@ def doctor(*args, **opts):
 
 providers.run = model
 providers.doctor = doctor
+local_tools.available = lambda data: {}
 root = Path(sys.argv[1]).parent
 for name in ["notes", "papers", "later", "term/Mechanics", "term/Optics"]:
     folder = root / name
     folder.mkdir(parents=True)
     if name == "notes":
         Image.new("RGB", (120, 160), "blue").save(folder / "question.png")
-        (folder / "forces.md").write_text("# Kinematics\nQ: Define acceleration?", "utf8")
+        (folder / "forces.md").write_text(
+            "# Kinematics\nVelocity changes over time.\nQ: Define acceleration?", "utf8"
+        )
     elif name == "papers":
         Image.new("RGB", (90, 130), "green").save(folder / "exam.pdf")
         Image.new("RGB", (140, 145), "red").save(folder / "answers.pdf")
@@ -103,12 +106,27 @@ class Drawers:
     def calls(self, action):
         return [request for request in self.requests if request.get("action") == action]
 
+    def open_import(self):
+        self.click("topbar-more")
+        self.click("util-import")
+        expect(self.tid("drawer-dropzone")).to_be_visible()
+
     def preferences(self):
         tid = self.tid
         self.click("util-settings")
+        expect(tid("settings-tab-teacher")).to_have_attribute("aria-selected", "true")
+        expect(tid("teacher-status")).to_be_visible()
+        expect(tid("settings-embedding-provider")).to_have_count(0)
+        assert not self.calls("doctor") and not self.calls("save")
+        tid("settings-tab-teacher").press("ArrowRight")
+        expect(tid("settings-tab-privacy")).to_be_focused()
         tid("settings-tab-privacy").press("ArrowRight")
-        expect(tid("settings-tab-roles")).to_be_focused()
-        tid("settings-tab-roles").press("Home")
+        expect(tid("settings-tab-devices")).to_be_focused()
+        tid("settings-tab-devices").press("Home")
+        expect(tid("settings-tab-teacher")).to_be_focused()
+        tid("settings-tab-teacher").press("End")
+        expect(tid("settings-tab-advanced")).to_be_focused()
+        self.click("advanced-search")
         route = tid("settings-embedding-provider")
         route.select_option("")
         expect(tid("settings-embedding-disclosure")).to_contain_text("回环")
@@ -120,7 +138,8 @@ class Drawers:
         route.select_option("local")
         expect(tid("settings-embedding-model")).to_have_value("")
         route.select_option("offline")
-        self.click("settings-tab-connections")
+        self.click("advanced-back")
+        self.click("advanced-connections")
         key, api = tid("settings-api-key"), tid("settings-base-url")
         endpoint = api.input_value()
         key.fill("temporary-fixture")
@@ -138,24 +157,32 @@ class Drawers:
         local.fill(initial)
         self.click("settings-doctor")
         expect(tid("settings-probe-result")).to_contain_text("Ollama")
+        expect(tid("settings-probe-result")).to_contain_text("fixture-vision")
         assert self.calls("doctor")[-1]["api_key"] == ""
         self.click("settings-tab-privacy")
         self.click("settings-vision-toggle")
         self.click("settings-cache-toggle")
-        self.click("settings-tab-roles")
+        self.click("settings-tab-advanced")
+        self.click("advanced-roles")
         vision = tid("settings-vision_provider")
         vision.locator("xpath=ancestor::details").locator("summary").click()
         vision.select_option("local")
+        tid("settings-vision_model").fill("fixture-vision")
+        tid("settings-vision_model").press("Tab")
         self.click("settings-save-btn")
+        expect(tid("settings-save-btn")).to_have_count(0)
         self.click("settings-tab-privacy")
         expect(tid("settings-cache-toggle")).to_be_enabled()
         expect(tid("settings-cache-toggle")).to_have_attribute("aria-checked", "false")
         saved = self.calls("save")[-1]
         assert saved["values"]["cache_enabled"] is False
         assert saved["values"]["vision_provider"] == "local"
+        assert saved["values"]["vision_model"] == "fixture-vision"
         assert saved["values"]["vision"] is True
         assert "api_key" not in saved
-        # Sample only a static interval after the finite drawer transition.
+        # A save toast can leave during the sample on a busy machine. Wait
+        # for it to exit before counting frames on the idle drawer.
+        expect(self.page.locator("[data-sonner-toast]")).to_have_count(0)
         self.page.wait_for_timeout(850)
         self.page.evaluate("window.frameRequests = 0")
         self.page.wait_for_timeout(1000)
@@ -179,15 +206,48 @@ class Drawers:
 
     def materials(self):
         tid = self.tid
-        self.click("util-import")
+        self.open_import()
         tid("import-name").fill("Nova")
         tid("import-folder-0").fill(str(self.root / "notes"))
+        expect(tid("material-layers")).to_be_visible()
+        expect(tid("ingest-index-auto")).to_have_attribute("aria-pressed", "true")
+        expect(tid("import-exam-date")).to_have_count(0)
+        self.click("ingest-index-ai")
+        expect(tid("settings-drawer")).to_contain_text("已选资料会保留")
+        self.click("settings-return")
+        expect(tid("settings-drawer")).to_have_count(0)
+        expect(tid("import-name")).to_have_value("Nova")
+        expect(tid("import-folder-0")).to_have_value(str(self.root / "notes"))
+        expect(tid("ingest-index-auto")).to_have_attribute("aria-pressed", "true")
+        assert not [r for r in self.calls("start") if r.get("task") == "ingest"]
         tid("ingest-recognize-scans").check()
         tid("import-paper-source").check()
         expect(tid("ingest-recognize-scans")).to_have_count(0)
         tid("import-paper-source").uncheck()
         expect(tid("ingest-recognize-scans")).not_to_be_checked()
         assert self.job("import-submit-btn", "ingest")["new_only"]
+        expect(tid("study-goals")).to_contain_text("Nova")
+        expect(tid("study-skip")).to_be_enabled()
+        self.click("study-exam-3")
+        expect(tid("study-exam-3")).to_have_attribute("aria-pressed", "true")
+        self.click("study-goal-master")
+        expect(tid("study-goal-master")).to_have_attribute("aria-pressed", "true")
+        self.click("study-skip")
+        expect(tid("import-drawer")).to_have_count(0)
+        expect(tid("live-transcript")).to_be_visible()
+        assert not [r for r in self.calls("setup") if r.get("course") == "Nova"]
+        # An untranscribed image still opens in the reader, without a fake
+        # checkpoint or any automatic image upload.
+        topics = self.page.locator('[data-testid^="outline-concept-"]')
+        topics.filter(has_text="question").first.click()
+        expect(tid("lesson-reading")).to_contain_text("question.png")
+        tid("lesson-reading").get_by_role("button", name="查看原页").click()
+        expect(tid("source-split-pane")).to_be_visible()
+        tid("source-split-pane").get_by_role("button", name="收起原页").click()
+        expect(tid("source-split-pane")).to_have_count(0)
+        topics.filter(has_text="Kinematics").first.click()
+        expect(tid("live-transcript")).to_be_visible()
+        self.open_import()
         expect(tid("import-append")).to_contain_text("Nova")
         self.click("import-tab-folders")
         tid("file-tiers-panel").locator(
@@ -282,7 +342,7 @@ class Drawers:
             expect(self.tid("import-drawer")).to_have_count(0)
             assert self.restores[-1] == f"/restore/{path}?replace=1"
             assert not self.calls("snapshot_create")
-            self.click("util-import")
+            self.open_import()
             self.click("import-tab-snapshot")
         assert self.api("setup", course="AddedAfterExport")["ok"]
         self.transfer("all", library)
@@ -307,7 +367,7 @@ class Drawers:
         )
 
     def semester(self):
-        self.click("util-import")
+        self.open_import()
         self.tid("import-folder-0").fill(str(self.root / "term"))
         self.click("semester-preview")
         expect(self.tid("semester-courses")).to_contain_text("Mechanics")
@@ -315,6 +375,15 @@ class Drawers:
         self.job("import-submit-btn", "ingest", count=2)
         assert {"Mechanics", "Optics"} <= self.course_names()
         print("Semester preview and two-course import OK")
+
+    def refresh_courses(self):
+        self.page.keyboard.press("Escape")
+        self.click("nav-library")
+        expect(self.tid("course-details-Mechanics")).to_be_visible()
+        assert self.api("setup", course="OtherWindow")["ok"]
+        self.page.get_by_role("button", name="刷新列表", exact=True).click()
+        expect(self.tid("course-details-OtherWindow")).to_be_visible()
+        print("Library refresh picks up courses created in another client")
 
 
 def main():
@@ -340,6 +409,7 @@ def main():
             drawer.papers()
             drawer.snapshots()
             drawer.semester()
+            drawer.refresh_courses()
             assert not drawer.errors, drawer.errors
             print("No page errors, console errors, or external browser requests")
         finally:

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from bench_v5 import demo_server
+from bench_v5 import demo_server, workspace_command
 from browser_wave2 import CONTRAST, Workspace
 from playwright.sync_api import expect, sync_playwright
 
@@ -83,11 +83,27 @@ def audit_theme(browser, url, shots, index, theme, problems, rows):
         if errors:
             problems.append((key, errors))
             print("Check", key, errors[:4], flush=True)
-        if shots and (errors or name in {"pocket", "tutor", "today", "mock"}):
+        if shots and (
+            errors
+            or name
+            in {"pocket", "tutor", "today", "mock", "welcome", "import", "settings"}
+        ):
             p.screenshot(path=shots / f"{theme}-{name}.png")
         assert not w.errors, w.errors
 
     sample("today", "priority-queue")
+    w.open_lessons()
+    sample("chapters", "chapter-coverage")
+    w.open_insights()
+    sample("forecast", "exam-readiness")
+    t("open-exercises").click()
+    sample("exercises", "focus-pack")
+    commands = {
+        "cheatsheet": "速查表",
+        "memory": "学情记忆",
+        "lenses": "认知透镜",
+        "capture": "快速收录",
+    }
     for control, panel in (
         ("cheatsheet", "cheatsheet-drawer"),
         ("memory", "memory-drawer"),
@@ -98,12 +114,35 @@ def audit_theme(browser, url, shots, index, theme, problems, rows):
         ("capture", "quick-capture"),
         ("search", "search-modal"),
     ):
-        t("util-" + control).click()
+        if control in commands:
+            workspace_command(p, commands[control])
+        else:
+            if control in {"lanPairing", "import"}:
+                t("topbar-more").click()
+            t("util-" + control).click()
         sample(control, panel)
         if control == "settings":
-            for tab in ("roles", "connections", "general"):
+            expect(t("teacher-status")).to_be_visible()
+            for tab in ("privacy", "devices", "general", "advanced"):
                 t("settings-tab-" + tab).click()
                 sample("settings-" + tab, panel)
+            for item in (
+                "roles",
+                "search",
+                "models",
+                "local",
+                "connections",
+                "automation",
+            ):
+                t("advanced-" + item).click()
+                sample("settings-" + item, "advanced-back")
+                t("advanced-back").click()
+            t("settings-tab-teacher").click()
+            expect(t("teacher-status")).to_be_visible()
+        if control == "import":
+            expect(t("drawer-dropzone")).to_be_visible()
+            expect(t("drawer-files")).to_have_attribute("multiple", "")
+            expect(t("native-pick-folder-0")).to_be_enabled()
         p.keyboard.press("Tab")
         p.keyboard.press("Shift+Tab")
         assert t(panel).evaluate("el=>el.contains(document.activeElement)"), control
@@ -114,18 +153,32 @@ def audit_theme(browser, url, shots, index, theme, problems, rows):
     t("density-compact").click()
     p.keyboard.press("Escape")
     sample("compact", "priority-queue")
-    for view, marker in (
-        ("tutor", "tutor-reply-input"),
-        ("practice", "practice-tab-drill"),
-        ("vision", "vision-provider"),
-        ("graph", "graph-view"),
-        ("mock", "mock-create-btn"),
-        ("library", "library-courses"),
-    ):
-        t("nav-" + view).click()
-        sample(view, marker)
+    t("today-primary-card").get_by_test_id("dashboard-primary-cta").click()
+    sample("tutor", "live-transcript")
+    t("live-open-check").click()
+    sample("quick-check", "tutor-reply-input")
+    t("tutor-overflow-btn").click()
+    t("tutor-lab-toggle").click()
+    sample("problem-lab", "tutor-stream")
+    t("nav-practice").click()
+    sample("practice", "practice-tab-drill")
+    t("practice-tab-drill").click()
+    sample("practice-drill", "practice-tab-drill")
+    workspace_command(p, "截图解题")
+    sample("vision", "vision-provider")
+    workspace_command(p, "知识图谱")
+    sample("graph", "graph-view")
+    w.open_mock()
+    sample("mock", "mock-create-btn")
+    t("nav-library").click()
+    sample("library", "library-courses")
+    expect(t("library-dropzone")).to_be_visible()
+    t("course-details-Orbit").click()
+    sample("append", "append-dropzone")
     t("util-home").click()
     sample("welcome", "welcome-import-btn")
+    expect(t("welcome-pick-folder")).to_be_enabled()
+    expect(t("welcome-demo-btn")).to_be_enabled()
     t("welcome-continue").click()
     t("priority-queue").wait_for()
     p.set_viewport_size(dict(width=768, height=1024))

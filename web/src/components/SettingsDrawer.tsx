@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, BookOpen, Check, Database, Loader2, Smartphone } from 'lucide-react';
-import { apiPost, startDoctorJob } from '@/lib/api';
-import type { DoctorResult, Lang, ModelJobResult, SettingsConfig } from '@/lib/types';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUpRight, BookOpen, Check, ShieldCheck, Loader2, Smartphone } from 'lucide-react';
+import { apiPost, startDoctorJob, studyApi } from '@/lib/api';
+import type { DoctorResult, Lang, ModelJobResult, SettingsConfig, ProviderPreset } from '@/lib/types';
 import { playSound } from '@/lib/prismSound';
 import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { toast } from '@/components/ui/sonner';
 import { ConnectionOptions, copyCommand, type ProbeScope } from './preferences/ConnectionOptions';
 import { PrivacyOptions, RoleOptions } from './preferences/ModelRoutes';
 import { changedSettings, CLI_NAMES, sameEndpoint, validEndpoint } from './preferences/modelPrivacy';
+import type { TeachingTask } from '@/lib/teacher';
+import { presetIdForUrl, teacherDestination, teacherStatus } from '@/lib/teacherSetup';
+import { TopUtilities, type UtilitiesProps } from './TopUtilities';
+import { TeacherSetup } from './preferences/TeacherSetup';
+import { AdvancedMenu, type ExpertPage } from './preferences/AdvancedMenu';
+import { AutomationSetup } from './preferences/AutomationSetup';
+import { LocalSetupGuide } from './preferences/LocalSetupGuide';
 import { Panel, SectionTitle } from './preferences/Panel';
+import '@/styles/student-settings.css';
 
 interface UpdateResult {
   current_version: string;
@@ -69,13 +77,15 @@ function VersionSection({ version, lang }: { version: string; lang: Lang }) {
   );
 }
 
-type SettingsTab = 'privacy' | 'roles' | 'connections' | 'general';
+type SettingsTab = 'teacher' | 'privacy' | 'devices' | 'general' | 'advanced';
 
 export function SettingsDrawer({
   open, onClose, settings, doctor, onDoctorUpdate, onSettingsUpdated, onRunAsyncJob,
-  onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang,
+  onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang, appearance, prompt,
 }: {
   open: boolean;
+  appearance?: Omit<UtilitiesProps, 'lang'>;
+  prompt?: TeachingTask | null;
   onClose: () => void;
   settings: SettingsConfig | null;
   doctor: DoctorResult | null;
@@ -90,7 +100,19 @@ export function SettingsDrawer({
   lang: Lang;
 }) {
   const zh = lang === 'zh';
-  const [tab, setTab] = useState<SettingsTab>('privacy');
+  const [tab, setTab] = useState<SettingsTab>('teacher');
+  const [expert, setExpert] = useState<ExpertPage>('menu');
+  const fields = useRef<HTMLFieldSetElement>(null);
+  const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const jump = (page: ExpertPage) => { setTab('advanced'); setExpert(page); };
+  useLayoutEffect(() => {
+    const page = fields.current?.closest('.nw-form-page');
+    if (page) page.scrollTop = 0;
+  }, [tab, expert]);
+  useEffect(() => {
+    if (tab !== 'advanced' || presets.length) return;
+    void studyApi.providerPresets().then(r => setPresets(r.presets)).catch(() => {});
+  }, [tab, presets.length]);
   const [draft, setDraft] = useState<SettingsConfig | null>(settings);
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
@@ -102,7 +124,8 @@ export function SettingsDrawer({
   const probeController = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setTab('privacy');
+    setTab('teacher');
+    setExpert('menu');
     setError('');
     return () => { probeController.current?.abort(); };
   }, [open]);
@@ -119,6 +142,7 @@ export function SettingsDrawer({
   if (!draft || !settings) return null;
 
   const report = pendingReport ?? doctor;
+  const preset = presets.find(p => p.id === presetIdForUrl(draft.base_url));
   const hasKey = !clearKey && (!!apiKey || (settings.has_api_key && sameEndpoint(draft.base_url, settings.base_url)));
   const dirty = !!apiKey || clearKey || !!Object.keys(changedSettings(settings, draft)).length;
   const disabled = !!probing || saving || testing;
@@ -148,9 +172,16 @@ export function SettingsDrawer({
 
   const save = async (next: SettingsConfig) => {
     if (disabled) return;
-    const fail = (page: SettingsTab, message: string) => { setTab(page); setError(message); };
+    const fail = (page: ExpertPage, message: string) => { jump(page); setError(message); };
+    for (const tier of ['core', 'light'] as const) {
+      const key = `${tier}_model` as const;
+      if ((next[tier] === settings[tier] && next[key] === settings[key]) || next[key]?.trim()) continue;
+      const value = next[tier] === 'openai' ? preset?.model || report?.openai?.default_model
+        : next[tier] === 'local' ? report?.ollama?.default_model : '';
+      if (value) next = { ...next, [key]: value };
+    }
     if (next.embedding_provider === 'openai' && !next.embedding_model?.trim()) {
-      return fail('privacy', zh ? '请填写外部嵌入模型名称，或选择本机检索。' : 'Enter the embedding model ID or select local search.');
+      return fail('search', zh ? '请填写外部嵌入模型名称，或选择本机检索。' : 'Enter the embedding model ID or select local search.');
     }
     if (!validEndpoint(next.local_url, true) || !validEndpoint(next.base_url)) {
       return fail('connections', zh ? '请检查地址。本机服务只允许回环地址，远程服务需要 HTTPS。'
@@ -246,74 +277,150 @@ export function SettingsDrawer({
     }
   };
 
-  const common = { draft, saved: settings, report, update, lang };
+  const configured = (updated: SettingsConfig) => {
+    const next = { ...doctor };
+    delete next.openai;
+    delete next.recommendation;
+    const target = updated.core === 'local' ? 'ollama' : updated.core;
+    if (next[target] && (updated.core !== settings.core || updated.core_model !== settings.core_model)) {
+      next[target] = { ...next[target], verified: false };
+    }
+    onDoctorUpdate(next);
+    setDraft(updated);
+    setApiKey('');
+    setClearKey(false);
+    setError('');
+    onSettingsUpdated(updated);
+  };
+  const verified = (provider: string) => {
+    if (!provider) {
+      const current = teacherStatus(settings, doctor, lang);
+      const name = current.provider === 'local' ? 'ollama' : current.provider;
+      const info = doctor?.[name];
+      if (info) onDoctorUpdate({ ...doctor, [name]: { ...info, verified: false, auth_status: 'unknown' } });
+      return;
+    }
+    const id = provider === 'local' ? 'ollama' : provider;
+    onDoctorUpdate({ ...doctor, [id]: {
+      flags: [], security: '', ...doctor?.[id], available: true, verified: true, auth_status: 'authenticated',
+    } });
+  };
+  const refreshSearch = async () => {
+    if (disabled) return;
+    setProbing('local');
+    setError('');
+    try {
+      const result = await apiPost<DoctorResult>('local_tools');
+      const merged = { ...report, ollama: result.ollama };
+      if (dirty) setPendingReport(merged);
+      else onDoctorUpdate(merged);
+      toast.info(zh ? '已更新本机检索状态' : 'Local search status updated');
+    } catch {
+      setError(zh ? '暂时无法检查本机服务，请稍后重试。' : 'Could not check local search. Please retry.');
+    } finally { setProbing(null); }
+  };
+  const common = { draft, saved: settings, report, update, lang, preset };
+  const routeOptions = { ...common, hasKey, onConnections: () => jump('connections'),
+    onDetect: refreshSearch, detecting: !!probing };
   const close = () => { if (!saving) onClose(); };
-  const actions = [
-    { id: 'library', label: zh ? '课程与时间机器' : 'Courses & backups', open: onOpenLibrary, Icon: Database },
-    { id: 'lan-pair', label: zh ? '手机和平板配对' : 'Pair a phone or tablet', open: onOpenLanPairing, Icon: Smartphone },
-    { id: 'replay-onboarding', label: zh ? '重新查看使用引导' : 'Replay onboarding', open: onReplayOnboarding, Icon: BookOpen },
-  ];
+  const action = (id: string, label: string, go?: () => void) => go && (
+    <button type="button" className="nw-form-button" data-testid={'settings-' + id + '-btn'}
+      disabled={dirty} onClick={() => { close(); go(); }}>{label}<ArrowUpRight size={15} aria-hidden /></button>
+  );
+  const schoolTabs = [
+    { id: 'teacher', label: zh ? 'AI 老师' : 'AI teacher', compact: 'Tutor' },
+    { id: 'privacy', label: zh ? '学习与资料隐私' : 'Study & privacy', compact: 'Privacy' },
+    { id: 'devices', label: zh ? '设备同步' : 'Devices' },
+    { id: 'general', label: zh ? '通用外观' : 'Appearance', compact: 'Theme' },
+    { id: 'advanced', label: zh ? '高级设置' : 'Advanced', compact: 'More' },
+  ] as const;
+  const guidedTabs = schoolTabs.filter(t => t.id === 'teacher' || t.id === 'advanced');
+  const current = teacherStatus(settings, doctor, lang, prompt ?? 'reasoning');
   return (
-    <VaulDrawerShell open={open} onClose={close} overlayId="settings-drawer" testId="settings-drawer"
-      maxWidthClass="max-w-[640px]" panelClassName="nw-form">
-      <Panel<SettingsTab> name="settings" title={zh ? '设置' : 'Settings'} lang={lang}
-        tabs={[
-          { id: 'privacy', label: zh ? '模型与隐私' : 'Models & privacy', compact: 'Models' },
-          { id: 'roles', label: zh ? '角色与预算' : 'Roles & limits', compact: 'Roles' },
-          { id: 'connections', label: zh ? '连接' : 'Connections', compact: 'Connect' },
-          { id: 'general', label: zh ? '通用' : 'General' },
-        ]}
-        active={tab} onTab={setTab} onClose={close} locked={saving}
-        footer={<>
+    <VaulDrawerShell open={open} onClose={close} overlayId="settings-drawer" testId="settings-drawer" aboveDialog={!!prompt}
+      maxWidthClass="max-w-[720px]" panelClassName="nw-form nw-settings">
+      <Panel<SettingsTab> name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
+        tabs={prompt ? guidedTabs : schoolTabs}
+        active={tab} onTab={value => { setTab(value); setExpert('menu'); }} onClose={close} locked={saving}
+        footer={(dirty || !!error || !!prompt || !!probing || testing) && <>
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
           <span role="status" className="nw-form-change">
             {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…') : testing ? (zh ? '测试中…' : 'Testing…')
               : dirty ? (zh ? '尚未保存' : 'Unsaved changes') : ''}
           </span>
-          <button type="button" className="nw-form-button" disabled={saving} onClick={close}>
-            {dirty ? (zh ? '放弃修改' : 'Discard') : (zh ? '关闭' : 'Close')}
+          <button type="button" className={'nw-form-button' + (prompt && current.configured && !dirty ? ' primary' : '')}
+            disabled={saving} onClick={close} data-testid="settings-return">
+            {dirty ? (zh ? '放弃修改' : 'Discard') : prompt ? (zh ? '返回继续' : 'Return') : (zh ? '关闭' : 'Close')}
           </button>
-          <button type="button" className="nw-form-button primary" data-testid="settings-save-btn"
-            disabled={disabled || !dirty} onClick={() => save(draft)}>
+          {dirty && <button type="button" className="nw-form-button primary" data-testid="settings-save-btn"
+            disabled={disabled} onClick={() => save(draft)}>
             {saving ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} aria-hidden />}
             {zh ? '保存设置' : 'Save'}
-          </button>
+          </button>}
         </>}>
-        <fieldset disabled={disabled} className="nw-form-config">
-          {tab === 'privacy' && <PrivacyOptions {...common} hasKey={hasKey} onConnections={() => setTab('connections')} />}
-          {tab === 'roles' && <RoleOptions {...common} />}
-          {tab === 'connections' && <ConnectionOptions {...common}
-            disabled={disabled} probing={probing} dirty={dirty} apiKey={apiKey} hasKey={hasKey} clearKey={clearKey}
-            setKey={(key, clear) => {
-              setApiKey(key);
-              setClearKey(!!clear);
-              invalidate('openai');
-              setError('');
-            }}
-            onQuickConfigured={updated => {
-              setDraft(updated);
-              setApiKey('');
-              setClearKey(false);
-              onSettingsUpdated(updated);
-            }}
-            onProbe={probe} onBind={values => save({ ...draft, ...values })} onTest={testProvider} />}
-          {tab === 'general' && (
-            <>
-              <section className="nw-form-card nw-form-list">
-                {actions.map(({ id, label, open: go, Icon }) => go && (
-                  <div className="nw-form-row" key={id}>
-                    <h3><Icon aria-hidden size={17} />{label}</h3>
-                    <button type="button" className="nw-form-button" data-testid={`settings-${id}-btn`}
-                      aria-label={label} disabled={dirty} onClick={() => { close(); go(); }}>
-                      {zh ? '打开' : 'Open'}<ArrowUpRight size={15} aria-hidden />
-                    </button>
-                  </div>
-                ))}
-                {dirty && <p className="nw-form-help">{zh ? '请先保存改动。' : 'Save your changes first.'}</p>}
-              </section>
-              <VersionSection version={draft.current_version} lang={lang} />
-            </>
-          )}
+        <fieldset ref={fields} disabled={disabled} className="nw-form-config">
+          {tab === 'teacher' && <>
+            {prompt && <p className="nw-form-note">{current.configured
+              ? (zh ? '设置已保存。返回后再点击刚才的操作，才会发送资料。' : 'Saved. Return and repeat the action to share materials.')
+              : prompt === 'indexing'
+                ? (zh ? '让 AI 整理章节需要先连接老师。已选资料会保留，也可以返回用本机整理。' : 'Connect to organize with AI or return to use local organization. Your selection is kept.')
+                : (zh ? '连接后就能请 AI 讲解。你也可以随时返回，继续读讲义和做题。' : 'Connect for explanations or return to your notes and practice at any time.')}</p>}
+            {dirty && <p className="nw-form-help">{zh ? '请先保存设置，再更换 AI 老师。' : 'Save changes before switching teachers.'}</p>}
+            <TeacherSetup lang={lang} settings={settings} report={doctor} disabled={disabled || dirty}
+              onConfigured={configured} onVerified={verified} onSavingChange={setSaving}
+              onRoles={() => jump('roles')} onAdvanced={() => jump('connections')} onLocalGuide={() => jump('local')} />
+          </>}
+          {tab === 'privacy' && <>
+            <section className="nw-form-card">
+              <SectionTitle icon={ShieldCheck}>{zh ? '课程和学习进度保存在本机' : 'Courses and progress are stored on this computer'}</SectionTitle>
+              <p className="nw-form-help">{zh ? '阅读讲义和本地练习无需连接 AI。' : 'Read and practice without AI. '}
+                {current.configured && (zh ? '使用 AI 讲解时，问题、作答与必要的讲义片段由 ' + current.destination + ' 处理。'
+                  : 'AI explanations send questions, answers and relevant excerpts to ' + current.destination + '.')}</p>
+              {draft.embedding_provider === 'openai' && <p className="nw-form-note warn">{zh
+                ? '已选择外部检索，搜索内容和相关课程片段可能发给 ' : 'External search can send queries and excerpts to '}
+                {teacherDestination('openai', '', draft.base_url, lang)}</p>}
+              {action('library', zh ? '课程与时间机器' : 'Courses & backups', onOpenLibrary)}
+            </section>
+            <PrivacyOptions {...routeOptions} section="privacy" />
+          </>}
+          {tab === 'devices' && <section className="nw-form-card">
+            <SectionTitle icon={Smartphone}>{zh ? '在手机或平板上继续学习' : 'Study on a phone or tablet'}</SectionTitle>
+            <p className="nw-form-help">{zh ? '让两台设备连上同一个可信的无线网络，再用手机扫码配对。学习记录仍保存在这台电脑上，使用时请保持奶蛙打开。'
+              : 'Connect both devices to the same trusted Wi-Fi, then scan the pairing code. Keep NaiWa open. Progress stays on this computer.'}</p>
+            {action('lan-pair', zh ? '配对手机或平板' : 'Pair a phone or tablet', onOpenLanPairing)}
+          </section>}
+          {tab === 'general' && <>
+            {appearance && <TopUtilities embedded lang={lang} {...appearance} />}
+            <section className="nw-form-card">
+              <SectionTitle icon={BookOpen} action={action('replay-onboarding', zh ? '打开指南' : 'Open guide', onReplayOnboarding)}>
+                {zh ? '使用指南与离线示例课' : 'Guide & offline lessons'}
+              </SectionTitle>
+            </section>
+            <VersionSection version={draft.current_version} lang={lang} />
+          </>}
+          {tab === 'advanced' && <>
+            <AdvancedMenu page={expert} settings={draft} lang={lang} onPage={jump} />
+            {expert === 'roles' && <RoleOptions {...common} />}
+            {expert === 'models' && <PrivacyOptions {...routeOptions} section="models" />}
+            {expert === 'search' && <PrivacyOptions {...routeOptions} section="search" />}
+            {expert === 'automation' && <AutomationSetup lang={lang} />}
+            {expert === 'local' && <>
+              <LocalSetupGuide lang={lang} report={report} disabled={disabled} detecting={!!probing} onDetect={() => probe('local')} />
+              <button type="button" className="nw-form-button primary" onClick={() => setTab('teacher')}>
+                {zh ? '返回 AI 老师选择服务' : 'Choose a teacher'}
+              </button>
+            </>}
+            {expert === 'connections' && <ConnectionOptions {...common}
+              disabled={disabled} probing={probing} dirty={dirty} apiKey={apiKey} hasKey={hasKey} clearKey={clearKey}
+              setKey={(key, clear) => {
+                setApiKey(key);
+                setClearKey(!!clear);
+                invalidate('openai');
+                setError('');
+              }}
+              onQuickConfigured={configured}
+              onProbe={probe} onBind={values => save({ ...draft, ...values })} onTest={testProvider} />}
+          </>}
         </fieldset>
       </Panel>
     </VaulDrawerShell>

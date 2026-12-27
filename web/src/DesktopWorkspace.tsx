@@ -10,7 +10,8 @@ import { useOverlayGuard } from '@/lib/overlayStack';
 import { markOnboardingDone } from '@/lib/v5Helpers';
 import { toast } from '@/components/ui/sonner';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
-import { WelcomeView } from '@/components/WelcomeView';
+import { StudentStart } from '@/components/StudentStart';
+import { TeacherContext, useTeacherAccess } from '@/lib/teacher';
 import { WorkspacePanels } from '@/components/WorkspacePanels';
 import { WorkspaceFrame } from '@/components/WorkspaceFrame';
 import { DashboardView as DashboardViewComponent } from '@/views/DashboardView';
@@ -690,16 +691,16 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const focus = plan[0];
   const dashboardLocked = courseLocked && view !== 'dashboard' && view !== 'mock';
   const visible = inWorkspace && !bootError;
-  const teachingProvider = settings?.reasoning_provider || settings?.core;
-  const teachingModel = settings?.reasoning_model || (teachingProvider === settings?.core ? settings?.core_model : '');
+  const teacher = useTeacherAccess(settings, lang);
   return (
+    <TeacherContext.Provider value={teacher}>
     <CitationScope course={courseLocked ? '' : course} onOpenPage={showPage}>
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
       onHome={handleGoHome} view={view} onChangeCoachMode={handleChangeCoachMode}
       dueCount={dueCount} remediationCount={remediationCount} sectionTitle={currentConceptTitle}
       liveActivity={view === 'tutor' && liveActivity} onOpenReview={openReview}
-      modelStatus={teachingProvider && [teachingProvider, teachingModel].filter(Boolean).join(' · ')}
+      modelStatus={teacher.ready ? teacher.destination : teacher.status}
       courseLocked={courseLocked} archived={archived}
       onPocket={isDesktopOnPhone ? () => ui.mobileDesktopOverride.set(false) : undefined}
       inWorkspace={visible} jobs={jobs}>
@@ -720,14 +721,15 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   {zh ? '未能连接本地学习库。' : 'Could not reach the local library.'}
                   <button className="nw-btn" onClick={() => void bootstrap()}>{zh ? '重新连接' : 'Reconnect'}</button>
                 </div> : !visible ? (
-                  <WelcomeView theme={theme} lang={lang} loadingDemo={loadingDemo}
+                  <StudentStart theme={theme} lang={lang} loadingDemo={loadingDemo}
                     hasAtlasDemo={courses.some(c => c.is_demo && c.name === 'Atlas')}
                     onStartDemo={handleStartAtlasDemo} onStartSentinel={handleStartSentinelDemo}
-                    onOpenImport={() => ui.panel.set({ kind: 'importer', tab: 'import' })}
+                    onOpenImport={selection => ui.panel.set({ kind: 'importer', tab: 'import', selection })}
                     onReplayOnboarding={() => ui.panel.set({ kind: 'onboarding' })}
                     onLibrary={() => navigate('library')} onContinue={course ? () => navigate('dashboard') : undefined} />
                 ) : view === 'library' ? (
                   <LibraryView onOpenPage={showLibraryPage} courses={courses} course={course} health={health} onHealth={setHealth}
+                    onRefreshCourses={loadCoursesOnly}
                     undoId={undoId} onStudy={handleSelectCourse} onOpenGraph={openGraphForCourse}
                     onOpenLanPairing={openLanPairing} onRunAsyncJob={runAsyncJob}
                     onChange={changeLibrary} initialTab={libraryTab} onTabChange={setLibraryTab} lang={lang} />
@@ -844,13 +846,26 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
           </ErrorBoundary>
         </main>
       </div>
-      <WorkspacePanels key={libraryEpoch} course={course} courses={courses} archived={archived}
+      <WorkspacePanels key={libraryEpoch} appearance={{ theme, onTheme, onToggleLang }} course={course} courses={courses} archived={archived}
         studyVisible={visible} courseLocked={courseLocked} lang={lang}
         settings={settings} outline={outline} lenses={lenses} jobs={jobs} loadingDemo={loadingDemo}
         onStartDemo={startDemo} onClearDemo={clearDemo} onRefreshLenses={loadLenses}
         onSettingsUpdated={s => { setSettings(s); if (course) void refreshOutline(); }}
         onSelectCourse={handleSelectCourse} onView={navigate} onConcept={handleJumpToConcept}
         onLibraryChanged={changeLibrary}
+        onStartStudy={(name, goal) => {
+          if (activeCourse.current !== name) return;
+          ui.panel.set(null);
+          if (goal === 'practice') {
+            setPracticeSubTab('drill');
+            setView('practice');
+            return;
+          }
+          const concepts = outline?.concepts ?? [];
+          const first = goal === 'pass' ? [...concepts].sort((a, b) => b.stars - a.stars)[0] : concepts[0];
+          if (first) handleJumpToConcept(first.id);
+          else setView('dashboard');
+        }}
         onImported={async name => {
           resetCourseScopedState(true);
           dataChanged();
@@ -862,5 +877,6 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         onVision={media => { setInitialMedia(media); navigate('vision'); }} />
     </WorkspaceFrame>
     </CitationScope>
+    </TeacherContext.Provider>
   );
 }

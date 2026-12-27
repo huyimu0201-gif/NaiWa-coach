@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiPost } from '@/lib/api';
-import { hasModel, modelProvider, providerName } from './preferences/modelPrivacy';
+import { useTeacher } from '@/lib/teacher';
 import { getLensAsset } from '@/lib/assets';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -158,7 +158,8 @@ export function LensRunnerModal({
   const [probeRound, setProbeRound] = useState(0);
   const [probeComplete, setProbeComplete] = useState(false);
 
-  const reasoningEnabled = hasModel(settings, 'reasoning');
+  const teacher = useTeacher();
+  const reasoningEnabled = teacher.configured;
   const activeLens = lenses.find((l) => l.id === lensId) ?? null;
   const isSocratic = lensId === 'socratic_probe';
 
@@ -420,9 +421,11 @@ export function LensRunnerModal({
                     checked={useAi}
                     onChange={(e) => setUseAi(e.target.checked)}
                   />
-                  <span>{lang === 'zh' ? '模型推理' : 'Use AI'} · {providerName(modelProvider(settings, 'reasoning'), lang)}</span>
+                  <span>{lang === 'zh' ? 'AI 讲解' : 'Use AI'} · {teacher.destination}</span>
                 </label>
-              ) : null}
+              ) : <button type="button" className="nw-btn quiet" onClick={teacher.open}>
+                {lang === 'zh' ? '开启 AI 老师' : 'Connect AI teacher'}
+              </button>}
 
               {activeLensJob && onCancelJob ? (
                 <button

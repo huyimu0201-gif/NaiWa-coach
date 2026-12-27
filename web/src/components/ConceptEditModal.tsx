@@ -65,7 +65,7 @@ export function ConceptEditModal({
       });
       playSound('snap');
       toast.success(
-        lang === 'zh' ? '考点已更新并锁定 (locked=1)' : 'Concept updated & locked',
+        lang === 'zh' ? '考点已更新并锁定' : 'Concept updated & locked',
       );
       await onSaved();
       onClose();
@@ -115,8 +115,8 @@ export function ConceptEditModal({
             <div className="flex-1 overflow-y-auto p-5 space-y-3.5 text-xs">
               <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--tint)]/55 px-3 py-2 text-[11px] text-[var(--accent)]">
                 {lang === 'zh'
-                  ? '保存后将自动设置 locked=1，后续自动分章与 AI 归并不会覆盖你的手动调整。'
-                  : 'Saving sets locked=1 so automatic indexing and AI merges never overwrite your edits.'}
+                  ? '保存后会锁定本次修改，重新分章或用 AI 整理时也会保留。'
+                  : 'Saving locks these changes so automatic indexing and AI organization keep your edits.'}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

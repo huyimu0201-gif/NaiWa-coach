@@ -82,7 +82,7 @@ export function LensStudioDrawer({
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-      toast.success(lang === 'zh' ? `已导出 ${bundle.lenses.length} 个自定义透镜 JSON` : 'Exported lens JSON');
+      toast.success(lang === 'zh' ? `已导出 ${bundle.lenses.length} 个自定义透镜` : 'Exported lenses');
     } catch (err) {
       toast.error(friendlyError(err).message);
     } finally {
@@ -423,7 +423,7 @@ export function LensStudioDrawer({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-50"
                   >
                     <Upload className="size-3.5 text-[var(--accent)]" />
-                    <span>{lang === 'zh' ? '导入 JSON' : 'Import JSON'}</span>
+                    <span>{lang === 'zh' ? '导入透镜' : 'Import lenses'}</span>
                   </button>
                   <input
                     ref={importInputRef}
@@ -441,7 +441,7 @@ export function LensStudioDrawer({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-50"
                     >
                       <Download className="size-3.5 text-[var(--accent)]" />
-                      <span>{lang === 'zh' ? '导出全部 JSON' : 'Export JSON'}</span>
+                      <span>{lang === 'zh' ? '导出全部透镜' : 'Export lenses'}</span>
                     </button>
                   ) : null}
                 </div>
@@ -475,7 +475,7 @@ export function LensStudioDrawer({
                               type="button"
                               disabled={transferBusy}
                               onClick={() => void handleExportLenses(lens.id, `${lens.title}.lens.json`)}
-                              title={lang === 'zh' ? '导出此透镜 JSON' : 'Export JSON'}
+                              title={lang === 'zh' ? '导出此透镜' : 'Export lens'}
                               className="rounded-lg p-1 text-[var(--mute)] hover:bg-[var(--side)] hover:text-[var(--accent)] cursor-pointer"
                             >
                               <Download className="size-3.5" />

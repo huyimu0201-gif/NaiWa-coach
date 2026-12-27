@@ -21,6 +21,7 @@ ACTIONS = {
     "blind_test",
     "remediation_queue",
     "error_profile",
+    "error_context",
     "correct_error",
     "lesson_skip",
 }
@@ -698,6 +699,8 @@ def dispatch(db, course, action, args):
         return evidence.queue(db, course, args)
     if action == "error_profile":
         return evidence.profile(db, course, args)
+    if action == "error_context":
+        return evidence.error_context(db, course, args)
     if action == "correct_error":
         return evidence.correct(db, course, args)
     if action == "verification_submit":

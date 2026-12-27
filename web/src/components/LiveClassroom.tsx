@@ -18,6 +18,8 @@ import type {
   VerificationCheck, VerificationSubmitResult,
 } from '@/lib/types';
 import { useStore, type createStore } from '@/lib/workspaceStore';
+import { useTeacher } from '@/lib/teacher';
+import { ConnectionRecovery } from './preferences/ConnectionRecovery';
 import { destination, hasModel } from './preferences/modelPrivacy';
 import { StreamMarkdown } from './ui/StreamMarkdown';
 import { toast } from './ui/sonner';
@@ -103,7 +105,11 @@ export function LiveClassroom({
   const streamEndRef = useRef<HTMLDivElement>(null);
   const streamStartRef = useRef<HTMLElement>(null);
 
-  const route = settings && hasModel(settings, 'reasoning') ? destination(settings, 'reasoning', lang) : '';
+  const teacher = useTeacher();
+  const [connectionError, setConnectionError] = useState('');
+  const route = teacher.configured && settings && hasModel(settings, 'reasoning')
+    ? JSON.stringify([destination(settings, 'reasoning', lang), settings.reasoning_provider || settings.core,
+      settings.reasoning_model || settings.core_model]) : '';
   const online = Boolean(route && route === approved);
   const active = useRef<{ handle?: JobHandle; pacer: ReturnType<typeof livePacer>; controller: AbortController } | null>(null);
   const mounted = useRef(false);
@@ -186,6 +192,7 @@ export function LiveClassroom({
     };
     active.current = job;
     setBusy(true);
+    setConnectionError('');
     setPreview('');
     setNotice('');
     function settle() {
@@ -203,14 +210,20 @@ export function LiveClassroom({
         if (!settle()) return;
         if (intent === 'ask') { setQuestion(''); setAsking(false); }
         if (intent === 'answer' || result.session.current_step !== step) draft.set('');
-        if (result.provider === 'offline' && result.warning) setApproved('');
+        if (result.provider === 'offline' && result.warning && (online || intent === 'teach')) {
+          setApproved('');
+          setConnectionError(result.warning);
+        }
         resultRef.current(result);
         if (result.session.current_step !== step && wasFollowing) anchor.current?.scrollIntoView({ block: 'start' });
       }),
       onCancelled: () => { if (settle()) setNotice(zh ? '已停止，保留在上一轮进度。' : 'Stopped at your last saved turn.'); },
       onError: err => {
         if (!settle()) return;
-        setNotice(err.message);
+        if (online || intent === 'teach') {
+          setApproved('');
+          setConnectionError(err.message);
+        } else setNotice(err.message);
         void refresh();
       },
     };
@@ -245,6 +258,7 @@ export function LiveClassroom({
   async function run(intent: LiveIntent) {
     if (active.current || verifyCheck || verifyBusy || skippingLesson) return;
     const message = (intent === 'ask' ? question : intent === 'answer' ? answer : '').trim();
+    if (intent === 'teach' && !teacher.request()) return;
     const useModel = online || (intent === 'teach' && Boolean(route));
     if (intent === 'teach') setApproved(route);
     const payload = { course, session_id: sid, last_turn_id: last, intent, lang, ...(message && { message }) };
@@ -444,9 +458,8 @@ export function LiveClassroom({
             {strategyMeta && (
               <>
                 <span className="tb-dot" aria-hidden>·</span>
-                <span className="tb-strategy" data-testid="knowledge-strategy">
+                <span className="tb-strategy" data-testid="knowledge-strategy" title={zh ? strategy?.teaching : undefined}>
                   {zh ? strategy?.label || strategyMeta.zh : strategyMeta.en}
-                  {zh && strategy?.teaching ? ` · ${strategy.teaching}` : ''}
                 </span>
               </>
             )}
@@ -501,8 +514,8 @@ export function LiveClassroom({
               </button>
             )}
             {!verifyCheck && !route && (
-              <button type="button" className="study-quiet" disabled={busy} onClick={onSettings}>
-                {zh ? '连接 AI' : 'Connect AI'}
+              <button type="button" className="study-quiet" disabled={busy} onClick={teacher.open} data-testid="live-connect">
+                <Sparkles size={14} />{zh ? '开启 AI 老师' : 'Connect AI teacher'}
               </button>
             )}
           </div>
@@ -518,10 +531,12 @@ export function LiveClassroom({
         </div>
       </header>
 
-      {/* Only show external transfer notice when user hasn't started online yet or on warning */}
-      {(notice || tutor.warning) && (
-        <p className="study-caption tb-notice" role="status">{notice || tutor.warning}</p>
-      )}
+      {route && !verifyCheck && !inQuizState && <p className="study-caption tb-notice">
+        {zh ? '使用 AI 细讲时，提问和本节相关资料交给 ' : 'AI explanations share questions and lesson excerpts with '}
+        {teacher.destination}{zh ? ' 处理。' : '.'}
+      </p>}
+      {connectionError ? <ConnectionRecovery lang={lang} error={connectionError} onRecover={onSettings} />
+        : (notice || tutor.warning) && <p className="study-caption tb-notice" role="status">{notice || tutor.warning}</p>}
       {verifyUnavailableReason && (
         <p className="study-caption tb-notice" role="status" data-testid="test-me-unavailable">
           {verifyUnavailableReason}
@@ -800,6 +815,7 @@ export function LiveClassroom({
           ) : check.options && <p className="whitespace-pre-wrap">{check.options}</p>}
           <textarea
             data-testid="tutor-reply-input"
+            autoFocus={!rows.length}
             rows={2}
             value={answer}
             maxLength={12000}

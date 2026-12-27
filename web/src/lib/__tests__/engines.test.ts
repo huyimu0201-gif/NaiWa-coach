@@ -176,7 +176,7 @@ describe('focus controls', () => {
 });
 
 describe('onboarding trigger policy', () => {
-  it('auto-opens only on first run with no user courses and stays silent once skipped or completed', () => {
+  it('never interrupts first use, an existing library or a demo', () => {
     const store = new Map<string, string>();
     const prev = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
@@ -189,8 +189,8 @@ describe('onboarding trigger policy', () => {
     });
     try {
       resetOnboardingDone();
-      expect(shouldAutoOpenOnboarding([])).toBe(true);
-      expect(shouldAutoOpenOnboarding([{ is_demo: true }])).toBe(true);
+      expect(shouldAutoOpenOnboarding([])).toBe(false);
+      expect(shouldAutoOpenOnboarding([{ is_demo: true }])).toBe(false);
       expect(shouldAutoOpenOnboarding([{ is_demo: false }])).toBe(false);
       expect(shouldAutoOpenOnboarding([], true)).toBe(false);
       markOnboardingDone();

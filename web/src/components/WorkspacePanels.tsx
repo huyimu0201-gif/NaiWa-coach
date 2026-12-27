@@ -12,6 +12,9 @@ import { markOnboardingDone } from '@/lib/v5Helpers';
 import type { CourseInfo, IngestStats, Lang, LensMeta, MainView, MediaItem, OutlineResponse, SettingsConfig } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
 import type { LibraryChange } from '@/lib/libraryState';
+import { useTeacher } from '@/lib/teacher';
+import type { UtilitiesProps } from './TopUtilities';
+import type { StartStudy } from '@/lib/materialSelection';
 import { downloadAnkiPackage, downloadObsidianPackage, downloadSnapshot } from '@/lib/api';
 import { toast } from './ui/sonner';
 
@@ -105,6 +108,8 @@ type PanelProps = {
   onConcept: (id: number) => void;
   onLibraryChanged: (change: LibraryChange) => Promise<void>;
   onImported: (name: string, stats?: IngestStats) => Promise<void>;
+  appearance: Omit<UtilitiesProps, 'lang'>;
+  onStartStudy: StartStudy;
   onRefresh: () => void;
   onVision: (media: MediaItem) => void;
 };
@@ -117,6 +122,7 @@ export function WorkspacePanels(props: PanelProps) {
   const tool = useStore(panel);
   const page = useStore(source);
   const doctor = useStore(ui.study.doctor);
+  const teacher = useTeacher();
   const hasOverlay = useOverlayGuard();
   const { runAsyncJob, runIndexJob, handleCancelJob } = jobs;
   const zh = lang === 'zh';
@@ -145,6 +151,15 @@ export function WorkspacePanels(props: PanelProps) {
     } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
   }
 
+  const settingsPanel = (guided: boolean) => (
+    <SettingsDrawer open lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
+      prompt={guided ? teacher.prompt : null} onClose={guided ? teacher.dismiss : close}
+      onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated} onRunAsyncJob={runAsyncJob}
+      onReplayOnboarding={guided ? undefined : () => panel.set({ kind: 'onboarding' })}
+      onOpenLanPairing={guided ? undefined : openLan}
+      onOpenLibrary={guided ? undefined : () => { close(); onView('library'); }} />
+  );
+
   function activeTool(): ReactNode {
     if (!tool) return null;
     const shared = { open: true, onClose: close, lang };
@@ -158,15 +173,14 @@ export function WorkspacePanels(props: PanelProps) {
         onOpenSettings={openSettings} onExportAnki={() => void download('anki')}
         onExportObsidian={() => void download('obsidian')} onExportSnapshot={() => void download('backup')}
         onOpenLanPairing={openLan} onToggleZen={() => ui.zenMode.set(v => !v)} />;
-      case 'settings': return <SettingsDrawer {...shared} settings={settings} doctor={doctor}
-        onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated} onRunAsyncJob={runAsyncJob}
-        onReplayOnboarding={() => panel.set({ kind: 'onboarding' })} onOpenLanPairing={openLan}
-        onOpenLibrary={() => { close(); onView('library'); }} />;
+      case 'settings': return settingsPanel(false);
       case 'onboarding': return <OnboardingModal {...shared} onSkip={finishGuide} onComplete={finishGuide}
         onOpenSettings={openSettings} onStartAtlasDemo={() => props.onStartDemo('Atlas')}
+        onStartSentinelDemo={() => props.onStartDemo('Sentinel')}
         onClearAtlasDemo={() => props.onClearDemo('Atlas')} onOpenImport={openImport}
         hasAtlasDemo={courses.some(c => c.name === 'Atlas' && c.is_demo)} loadingDemo={props.loadingDemo} />;
       case 'importer': return <ImportDrawer {...shared} course={course} settings={settings} courses={courses}
+        selection={tool.selection} onStartStudy={props.onStartStudy}
         hasCourses={courses.length > 0} courseNames={courses.map(c => c.name)} initialTab={tool.tab}
         onImported={props.onImported} onTiersChanged={onRefresh} onRunIndexJob={runIndexJob}
         onLibraryRestored={(target, undoId) => onLibraryChanged({ kind: 'restore', course: target, undoId })} />;
@@ -199,6 +213,7 @@ export function WorkspacePanels(props: PanelProps) {
         onOpenPage={showSource} onJumpToConcept={openConcept} onOpenMemory={openMemory} lang={lang} />
     </SelectionOverlay>}
     <Suspense fallback={null}>{activeTool()}</Suspense>
+    {teacher.prompt && <Suspense fallback={null}>{settingsPanel(true)}</Suspense>}
     {page && !courseLocked && <Suspense fallback={null}>
       <QuickSourcePageModal course={course} pageId={page.pageId} cite={page.cite} cardId={page.cardId} quote={page.quote} region={page.region}
         onClose={() => source.set(null)} onRunAsyncJob={runAsyncJob}

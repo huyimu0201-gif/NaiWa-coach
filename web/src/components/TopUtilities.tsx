@@ -10,14 +10,15 @@ import { formatClock } from '@/lib/utils';
 import { usePrismPrefs } from '@/lib/prismMotion';
 import type { Lang, ThemeName } from '@/lib/types';
 
-type UtilitiesProps = {
+export type UtilitiesProps = {
+  embedded?: boolean;
   theme: ThemeName;
   lang: Lang;
   onTheme: (theme: ThemeName) => void;
   onToggleLang: () => void;
 };
 
-export function TopUtilities({ theme, lang, onTheme, onToggleLang }: UtilitiesProps) {
+export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded }: UtilitiesProps) {
   const zh = lang === 'zh';
   const [prefs, update] = usePrismPrefs();
   const [compact, setCompact] = useState(() => document.documentElement.dataset.density === 'compact');
@@ -29,7 +30,7 @@ export function TopUtilities({ theme, lang, onTheme, onToggleLang }: UtilitiesPr
     setCompact(value);
   }
   return (
-    <section className="nw-popover nw-appearance" data-testid="theme-popover">
+    <section className={embedded ? 'nw-form-card nw-appearance nw-appearance-inline' : 'nw-popover nw-appearance'} data-testid={embedded ? 'settings-appearance' : 'theme-popover'}>
       <h2><Palette />{zh ? '外观与偏好' : 'Appearance'}</h2>
       <div className="nw-theme-list">
         {(['alabaster', 'obsidian', 'crystal', 'warm'] as const).map(key => {
@@ -66,8 +67,8 @@ export function TopUtilities({ theme, lang, onTheme, onToggleLang }: UtilitiesPr
         </button>
         <button className="nw-btn quiet" data-testid="util-lang" onClick={onToggleLang}>
           <Languages /> {zh ? 'English' : '简体中文'}</button>
-        <button className="nw-icon" data-testid="util-replay-onboarding" onClick={() => panel.set({ kind: 'onboarding' })}
-          aria-label={zh ? '打开使用指南' : 'Open guide'}><CircleHelp /></button>
+        {!embedded && <button className="nw-icon" data-testid="util-replay-onboarding" onClick={() => panel.set({ kind: 'onboarding' })}
+          aria-label={zh ? '打开使用指南' : 'Open guide'}><CircleHelp /></button>}
       </div>
     </section>
   );

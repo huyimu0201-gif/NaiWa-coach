@@ -142,7 +142,7 @@ async function request<T>(
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
   'active_jobs',
-  'remediation_queue', 'error_profile', 'material_health', 'provider_presets',
+  'remediation_queue', 'error_profile', 'material_health', 'provider_presets', 'local_tools', 'mcp_info', 'mcp_test', 'error_context',
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
   'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
   'folders', 'issues', 'paper_sources', 'ingest_preview', 'mock_get', 'mock_disputes',

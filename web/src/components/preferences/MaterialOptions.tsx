@@ -2,11 +2,13 @@ import { FileScan, ListTree, Loader2 } from 'lucide-react';
 import type { IngestStats, Lang, PaperSplitResult, SettingsConfig } from '@/lib/types';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
+import { useTeacher } from '@/lib/teacher';
+import { teacherStatus } from '@/lib/teacherSetup';
 import { STAGE_LABELS } from '@/lib/i18n';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
 import {
-  canReadScans, destination, modelProvider, type ImportTask, type IndexMode,
+  canReadScans, type ImportTask, type IndexMode,
 } from './modelPrivacy';
 
 export interface MaterialProps {
@@ -57,13 +59,13 @@ export function ScanConsent({ task, permitted, onChange, lang, settings, marked 
       {settings && available ? (
         <p className={permitted ? 'nw-form-note warn' : 'nw-form-help'}>
           {zh ? '勾选后，符合条件的页面图像会逐页发送至 ' : 'If allowed, eligible page images go to '}
-          <bdi>{destination(settings, 'vision', lang)}</bdi>
+          <bdi>{teacherStatus(settings, null, lang, 'vision').destination}</bdi>
           {task === 'sync' && (zh ? '。只需普通资料时，请改用「重新分章」。'
             : '. Choose Re-index to scan unsealed materials only.')}
         </p>
       ) : (
-        <p className="nw-form-help">{zh ? '如需识别图像，请先在设置中选择视觉模型并启用视觉识图。'
-          : 'Choose a vision provider and enable image recognition in Settings to read scans.'}</p>
+        <p className="nw-form-help">{zh ? '需要读图片时，可在设置中连接 AI 老师并开启识图。'
+          : 'To read scans, connect an AI teacher and enable image reading in Settings.'}</p>
       )}
     </div>
   );
@@ -81,36 +83,42 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
   safe?: boolean;
 }) {
   const zh = lang === 'zh';
+  const teacher = useTeacher();
+  const index = teacherStatus(settings ?? null, null, lang, 'index');
   return (
     <section className="nw-form-card">
-      <SectionTitle icon={ListTree}>{zh ? '分章与识别' : 'Index & scan'}</SectionTitle>
-      <div className="nw-form-radio-row" role="group" aria-label={zh ? '分章方式' : 'Index mode'}>
+      <SectionTitle icon={ListTree}>{zh ? '整理方式' : 'Organize materials'}</SectionTitle>
+      <div className="nw-form-radio-row" role="group" aria-label={zh ? '整理方式' : 'Organize materials'}>
         {([
-          ['auto', '本地自动', 'Local rules'],
-          ['ai', 'AI 全局分章', 'AI course compiler'],
+          ['auto', '在本机整理', 'On this computer'],
+          ['ai', '用 AI 编排课程', 'Organize with AI'],
         ] as const).map(([value, cn, en]) => (
           <button key={value} type="button" aria-pressed={mode === value} className="nw-form-button"
-            data-testid={`${task}-index-${value}`} onClick={() => setMode(value)}>
+            data-testid={`${task}-index-${value}`} onClick={() => {
+              if (value === 'ai' && !teacher.request('indexing')) return;
+              setMode(value);
+              if (value === 'auto') setRecognize(false);
+            }}>
             {zh ? cn : en}
           </button>
         ))}
       </div>
       {mode === 'ai' ? (
-        settings && modelProvider(settings, 'index') !== 'offline'
+        index.configured
           ? <p className="nw-form-note warn">
             {zh ? '按真题与先修关系编排课程。相对路径、文件名、资料分类、抽样内容、题干、页面摘要和大纲会发送至 '
               : 'Build a prerequisite-based course. Relative paths, filenames, classifications, samples, question text, summaries and outline go to '}
-            <bdi>{destination(settings, 'index', lang)}</bdi>
-            {zh ? '。中断后可切换模型，再选「重新分章 → AI 全局分章」接续。' : '. Re-index with AI to resume, even after switching providers.'}
+            <bdi>{index.destination}</bdi>
+            {zh ? '。中断后可在「重新分章」中继续。' : '. Re-index with AI to resume.'}
           </p>
-          : <p className="nw-form-help">{zh ? '索引模型尚未启用，若没有可复用结果，将使用本地规则。'
-            : 'The indexing model is off. Local rules apply if no previous results can be reused.'}</p>
+          : <p className="nw-form-help">{zh ? '请先连接 AI 老师，也可以选择在本机整理。'
+            : 'Connect an AI teacher or choose to organize on this computer.'}</p>
       ) : <p className="nw-form-help">
-        {mode === 'auto' ? (zh ? '根据资料内容在本机分章。' : 'Build the outline from local content.')
+        {mode === 'auto' ? (zh ? '根据资料内容自动分章。' : 'Organize chapters from your materials.')
           : (zh ? '用文件夹结构快速建立目录。' : 'Create a quick outline from folders.')}
-        {!recognize && (zh ? '本次不调用模型。' : ' No model calls for this job.')}
+        {!recognize && (zh ? '无需连接 AI。' : ' No AI needed.')}
       </p>}
-      {!safe && <ScanConsent task={task} lang={lang} settings={settings} permitted={recognize}
+      {!safe && (task !== 'ingest' || canReadScans(settings)) && <ScanConsent task={task} lang={lang} settings={settings} permitted={recognize}
         onChange={setRecognize} marked={marked} />}
     </section>
   );
@@ -144,7 +152,7 @@ export function announceResult(stats: Stats, lang: Lang) {
   if (stats.pages !== undefined) summary.push(zh ? `${stats.pages} 页` : `${stats.pages} pages`);
   if (stats.questions !== undefined) summary.push(zh ? `${stats.questions} 题` : `${stats.questions} questions`);
   if (scans) summary.push(scans.code === 'vision_unavailable'
-    ? (zh ? '视觉模型不可用' : 'Vision unavailable')
+    ? (zh ? '暂时无法看图' : 'Vision unavailable')
     : zh ? `识别 ${scans.recognized}，缓存 ${scans.cached}，待处理 ${scans.pending}，失败 ${scans.failed}，新增 ${scans.questions} 题`
       : `Scanned ${scans.recognized}, cached ${scans.cached}, pending ${scans.pending}, failed ${scans.failed}, added ${scans.questions} questions`);
   if (paper) summary.push(zh ? `试卷识别 ${paper.recognized_pages ?? 0} 页，缓存 ${paper.cached_scans ?? 0}，未读 ${paper.unreadable_pages ?? 0}`
@@ -185,7 +193,7 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
       {scans && (
         <div data-testid="scan-recognition" className={scans.code || scans.failed ? 'nw-form-note warn' : 'nw-form-note good'}>
           <strong>{zh ? '普通资料识别' : 'Unsealed scans'}</strong>
-          {scans.code === 'vision_unavailable' && <p>{zh ? '视觉模型不可用，检查视觉开关与提供方后再试。'
+          {scans.code === 'vision_unavailable' && <p>{zh ? '暂时无法看图。请检查 AI 老师连接，并在「学习与资料隐私」中允许看图。'
             : 'Vision unavailable. Check your vision settings before retrying.'}</p>}
           <p>{zh ? `已识别 ${scans.recognized} 页，命中缓存 ${scans.cached} 页，待处理 ${scans.pending} 页，失败 ${scans.failed} 页，新增 ${scans.questions} 题。`
             : `Scanned ${scans.recognized}, cached ${scans.cached}, pending ${scans.pending}, failed ${scans.failed}, added ${scans.questions} questions.`}</p>
@@ -202,7 +210,11 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
         : `${stats.missing_folders} folders offline. Last valid content kept.`}</p>}
       {!!stats.missing_adapter && <p className="nw-form-note warn">{zh ? `${stats.missing_adapter} 份资料缺少转换器，请尝试先转成 DOCX 或 PPTX。`
         : `${stats.missing_adapter} documents need a reader. Try DOCX or PPTX.`}</p>}
-      {stats.material_health && (
+      {stats.pages === 0 && !stats.unchanged && <p className="nw-form-note warn">
+        {zh ? '没有读到可学习的内容。请检查文件是否为空或受密码保护，也可以换一份讲义。'
+          : 'No readable pages found. Check for empty or password-protected files, or try different notes.'}
+      </p>}
+      {stats.material_health && (stats.pages !== 0 || !!stats.unchanged) && (
         <div data-testid="import-material-health" className="nw-form-note">
           <strong>{zh ? '资料健康摘要' : 'Material health'}</strong>
           <p>
@@ -217,9 +229,9 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
           </p>
         </div>
       )}
-      {stats.new_t0_detected && <p className="nw-form-note">{zh ? '已发现新的 T0 必会资料。' : 'New T0 priority material detected.'}</p>}
+      {stats.new_t0_detected && <p className="nw-form-note">{zh ? '发现新的重点资料。' : 'New priority materials found.'}</p>}
       {(stats.warning || stats.index?.warning) && <p className="nw-form-note warn">{stats.warning || stats.index?.warning}</p>}
-      {stats.index?.paused && <p className="nw-form-note">{zh ? '已保存断点。切换索引模型后，在来源目录选择「重新分章 → AI 全局分章」继续。' : 'Progress saved. Switch models and choose Re-index → AI course compiler to resume.'}</p>}
+      {stats.index?.paused && <p className="nw-form-note">{zh ? '已保存进度。在「来源与分级」选择「重新分章」，再用 AI 编排课程即可继续。' : 'Progress saved. Choose Re-index in Sources, then organize with AI to resume.'}</p>}
       {candidates > 0 && onPapers && (
         <button type="button" className="nw-form-button" onClick={onPapers}>
           {zh ? `确认 ${candidates} 份候选试卷` : `Review ${candidates} candidate papers`}

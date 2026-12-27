@@ -7,6 +7,8 @@ import { apiPost, studyApi } from '@/lib/api';
 import { isVerifiedMastery, KNOWLEDGE_TYPE_META } from '@/lib/i18n';
 import { lessonPath, maxBudget, minBudget, validMinutes } from '@/lib/today';
 import { toast } from '@/components/ui/sonner';
+import { useWorkspace } from '@/lib/workspaceStore';
+import { MaterialPicker } from '@/components/MaterialPicker';
 import type {
   CourseInfo, DashboardResponse, ExamReadiness, Lang, OutlineResponse, OverviewResponse, PriorityItem,
   RemediationQueueResponse,
@@ -85,6 +87,7 @@ function StudySettings({ info, lang, onSave, onClose }: {
 }
 
 export function DashboardView(props: DashboardProps) {
+  const { panel } = useWorkspace();
   const {
     course, courses, dashboard, outline, loading, loadingDemo = false, dataVersion,
     onRefresh, onJumpToTutor, onJumpToFsrs, onCoursesChanged, onPlan, openingPlan,
@@ -317,7 +320,13 @@ export function DashboardView(props: DashboardProps) {
             </div>
           </div>
 
-          <section className="nw-sheet nw-focus-hero" data-testid="today-primary-card">
+          {outline && !orderedConcepts.length && !dashboard.due_count && !remediation?.total ? (
+            <section className="nw-sheet nw-empty-course" data-testid="today-empty-course">
+              <h2>{zh ? '添加资料，开始第一节课' : 'Add materials for your first lesson'}</h2>
+              <MaterialPicker lang={lang} variant="append" appendTo={course}
+                onSelect={selection => panel.set({ kind: 'importer', tab: 'import', selection })} />
+            </section>
+          ) : <section className="nw-sheet nw-focus-hero" data-testid="today-primary-card">
             <div className="nw-focus-copy">
               <p className="nw-eyebrow">{primaryAction.eyebrow}</p>
               <h2 className="nw-focus-title" data-testid="next-lesson">{primaryAction.title}</h2>
@@ -334,7 +343,7 @@ export function DashboardView(props: DashboardProps) {
                 </button>
               </div>
             </div>
-          </section>
+          </section>}
 
           {/* Gentle remediation reminder if any */}
           {remediation && remediation.total > 0 && (

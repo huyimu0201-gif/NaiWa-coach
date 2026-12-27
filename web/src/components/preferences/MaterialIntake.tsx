@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, CalendarDays, FileSearch, FolderOpen, FolderPlus, Loader2, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, CalendarDays, FileSearch, FileText, FolderPlus, Loader2, Plus, Trash2 } from 'lucide-react';
 import { apiPost } from '@/lib/api';
-import { hasNativeFolderPicker, pickNativeFolder } from '@/lib/desktop';
+import { useTeacher } from '@/lib/teacher';
+import { MaterialPicker } from '../MaterialPicker';
+import { materialSize, stageMaterials, suggestedCourseName, type MaterialSelection } from '@/lib/materialSelection';
 import type { CourseInfo, IngestPreview, Lang, MaterialLayer, MaterialPreview } from '@/lib/types';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
@@ -29,8 +31,8 @@ function LayerSummary({ counts, zh }: { counts: MaterialPreview['layers']; zh: b
 type Setup = Pick<CourseInfo, 'template' | 'mode' | 'coach_mode' | 'daily_hours' | 'exam'>;
 const defaults: Setup = { template: 'stem_formula', mode: 'closed', coach_mode: 'strict', daily_hours: 2, exam: null };
 
-function CourseSettings({ setup, change, lang }: {
-  setup: Setup; change: (s: Setup) => void; lang: Lang;
+function CourseSettings({ setup, change, lang, showPlan }: {
+  setup: Setup; change: (s: Setup) => void; lang: Lang; showPlan: boolean;
 }) {
   const zh = lang === 'zh';
   function setDate(days: number) {
@@ -42,6 +44,7 @@ function CourseSettings({ setup, change, lang }: {
   }
   return (
     <section className="nw-form-card">
+      {showPlan && <>
       <SectionTitle icon={CalendarDays}>{zh ? '备考安排' : 'Study plan'}</SectionTitle>
       <div className="nw-form-grid">
         <label className="nw-form-field">
@@ -83,6 +86,7 @@ function CourseSettings({ setup, change, lang }: {
           </select>
         </label>
       </div>
+      </>}
       <label className="nw-form-field">
         <span>{zh ? '学科模板' : 'Subject template'}</span>
         <select className="nw-form-input" value={setup.template} data-testid="import-template"
@@ -99,17 +103,23 @@ function CourseSettings({ setup, change, lang }: {
 type Props = MaterialProps & {
   courses?: CourseInfo[];
   courseNames: string[];
+  selection?: MaterialSelection;
+  onReady: (course: string) => void;
   onClose: () => void;
   active: boolean;
 };
 
 export function MaterialIntake({
   lang, settings, course, courses, courseNames, busy, active, onClose, runTask, notify,
-  onImported, onRun,
+  onImported, onRun, onReady, selection,
 }: Props) {
   const zh = lang === 'zh';
-  const [name, setName] = useState('');
-  const [dirs, setDirs] = useState(['']);
+  const teacher = useTeacher();
+  const [name, setName] = useState(() => selection ? suggestedCourseName(selection, courseNames, lang) : '');
+  const [dirs, setDirs] = useState([selection?.folder ?? '']);
+  const [files, setFiles] = useState<File[]>(selection?.files ?? []);
+  const [copied, setCopied] = useState<number | null>(null);
+  const [appendTarget, setAppendTarget] = useState(selection?.appendTo);
   const [safe, setSafe] = useState(false);
   const [marked, setMarked] = useState(false);
   const [recognize, setRecognize] = useState(false);
@@ -125,6 +135,7 @@ export function MaterialIntake({
   const paths = Array.from(new Set(dirs.flatMap(path => path.split(/\r?\n/))
     .map(p => p.trim().replace(/^"(.+)"$/, '$1')).filter(Boolean)));
   const target = name.trim();
+  const hasMaterials = !!files.length || !!paths.length;
   const existing = !preview && courseNames.includes(target);
   const targetInfo = courses?.find(c => c.name === target);
   const selected = preview?.courses.filter(c => c.selected && c.documents > 0 && !courseNames.includes(c.course)) ?? [];
@@ -160,7 +171,11 @@ export function MaterialIntake({
     setScanning(false);
     setRecognize(false);
     setMode('auto');
-  }, [dirs, safe]);
+    if (!paths.length) {
+      setSafe(false);
+      setMarked(false);
+    }
+  }, [dirs, files, safe]);
 
   useEffect(() => {
     if (!active) {
@@ -177,8 +192,24 @@ export function MaterialIntake({
     setName(value);
   }
 
+  function addMaterials(next: MaterialSelection) {
+    if (!target) setCourseName(suggestedCourseName(next, courseNames, lang));
+    const picked = next.files;
+    if (picked) {
+      // The legacy safe filter only understands question-bank directories.
+      // Preview the expanded selection before confirming a mixed import.
+      if (safe) {
+        setSafe(false);
+        toast.info(zh ? '加入单独文件后会同时整理文件夹内的其他资料，请重新核对范围。'
+          : 'Adding files includes other documents in the folder. Review the updated preview before importing.');
+      }
+      setFiles(old => old.concat(picked));
+    }
+    if (next.folder && !paths.includes(next.folder)) setDirs([...paths, next.folder]);
+  }
+
   async function previewSemester() {
-    if (scanning || paths.length !== 1) return;
+    if (scanning || paths.length !== 1 || files.length || appendTarget) return;
     setRecognize(false);
     setMode('auto');
     if (preview) {
@@ -206,7 +237,8 @@ export function MaterialIntake({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || scanning || waitingForScan || (preview ? !selected.length : !target)) return;
+    if (!ready) return;
+    if (mode === 'ai' && !teacher.request('indexing')) return;
     const fields = showSettings ? {
       template: setup.template, mode: setup.mode, coach_mode: setup.coach_mode,
       daily_hours: setup.daily_hours, ...(setup.exam || editing ? { exam_date: setup.exam } : {}),
@@ -214,7 +246,7 @@ export function MaterialIntake({
     const flags = indexOptions('ingest', mode, recognize && !safe && canReadScans(settings), marked);
     setRecognize(false);
     void runTask(async () => {
-      if (!paths.length) {
+      if (!hasMaterials) {
         await apiPost('setup', { course: target, ...fields });
         await onImported(target);
         toast.success(zh ? '课程已保存' : 'Course saved');
@@ -223,8 +255,17 @@ export function MaterialIntake({
       }
       const targets = preview ? selected.map(c => c.course) : [target];
       const completed = [];
+      const allPaths = [...paths];
+      if (files.length) {
+        setCopied(0);
+        try {
+          allPaths.push(await stageMaterials(files, lang, setCopied));
+        } finally {
+          setCopied(null);
+        }
+      }
       for (const candidate of targets) {
-        const source = preview ? { path: paths[0] + '/' + candidate } : paths.length === 1 ? { path: paths[0] } : { paths };
+        const source = preview ? { path: paths[0] + '/' + candidate } : allPaths.length === 1 ? { path: allPaths[0] } : { paths: allPaths };
         const result = await onRun('ingest', {
           course: candidate, ...source, ...fields, ...flags, safe, paper_source: !safe && marked,
           include_meta: includeMeta,
@@ -241,8 +282,12 @@ export function MaterialIntake({
       if (preview) toast.info(zh ? `已导入 ${completed.length} / ${targets.length} 门课`
         : `Imported ${completed.length} / ${targets.length} courses`);
       if (completed.length) {
-        await onImported(completed[0].name, completed[0].result);
+        const first = completed[0];
+        await onImported(first.name, first.result);
+        if (!preview && !existing && !first.result.index?.paused && first.result.pages > 0) onReady(first.name);
         setDirs(['']);
+        setFiles([]);
+        setAppendTarget(undefined);
         setName('');
         setMarked(false);
         setSafe(false);
@@ -252,11 +297,14 @@ export function MaterialIntake({
     });
   }
 
-  const ready = !busy && !scanning && !waitingForScan && (preview ? !!selected.length : !!target && (!existing || editing || !!paths.length));
+  const ready = !busy && !scanning && !waitingForScan && (preview ? !!selected.length
+    : !!target && targetInfo?.status !== 'archived' && (!appendTarget || existing) && (!existing || editing || hasMaterials));
   return (
     <form onSubmit={submit} className="nw-form-config">
       <fieldset className="nw-form-config" disabled={busy}>
-        {!preview && (
+        {!preview && <MaterialPicker lang={lang} variant="drawer" onSelect={addMaterials}
+          disabled={busy || scanning || !active} appendTo={appendTarget} previous={files} />}
+        {!preview && !appendTarget && (
           <section className="nw-form-card">
             <SectionTitle icon={BookOpen} action={course && courseNames.includes(course) && (
               <button type="button" className="nw-form-button plain truncated" data-testid="import-append"
@@ -265,10 +313,12 @@ export function MaterialIntake({
               </button>
             )}>{zh ? '课程名称' : 'Course name'}</SectionTitle>
             <input className="nw-form-input" type="text" autoComplete="off" aria-label={zh ? '课程名称' : 'Course name'}
-              placeholder={zh ? '例如，线性代数' : 'e.g. Linear Algebra'} data-testid="import-name" required
+              placeholder={zh ? '选好资料后自动填写，也可以自己起名' : 'Choose materials for a suggested name'} data-testid="import-name" required maxLength={120}
               value={name} list="material-courses" onChange={e => setCourseName(e.target.value)} />
             <datalist id="material-courses">{courseNames.map(c => <option key={c} value={c} />)}</datalist>
-            {existing && (
+            {targetInfo?.status === 'archived' ? <p role="alert" className="nw-form-note warn">
+              {zh ? '这门课已归档。请换一个名字，或在课程库取消归档后再追加。' : 'Course archived. Choose another name or unarchive to add materials.'}
+            </p> : existing && (
               <label className="nw-form-option">
                 <input type="checkbox" checked={editing} data-testid="import-edit-config"
                   onChange={e => {
@@ -278,17 +328,41 @@ export function MaterialIntake({
                 <span>{zh ? '同时修改这门课的备考安排' : 'Also change this course’s study plan'}</span>
               </label>
             )}
-            {existing && !editing && <p className="nw-form-help">
+            {existing && !editing && targetInfo?.status !== 'archived' && <p className="nw-form-help">
               {zh ? '仅追加资料，保留原有备考安排。' : 'Adds material and preserves the study plan.'}
             </p>}
           </section>
         )}
+        {!!files.length && <section className="nw-form-card nw-picked" data-testid="picked-materials">
+          <SectionTitle icon={FileText} action={<span className="nw-form-help">
+            {materialSize(files.reduce((n, f) => n + f.size, 0))}
+          </span>}>
+            {zh ? `已选 ${files.length} 份文件` : `${files.length} file${files.length === 1 ? '' : 's'} selected`}
+          </SectionTitle>
+          <ul>
+            {files.map((file, index) => (
+              <li key={index}>
+                <bdi title={file.name}>{file.name}</bdi>
+                <small>{materialSize(file.size)}</small>
+                <button type="button" className="nw-form-button plain icon" aria-label={(zh ? '移除 ' : 'Remove ') + file.name}
+                  onClick={() => setFiles(old => old.filter((_, i) => i !== index))}><Trash2 size={16} aria-hidden /></button>
+              </li>
+            ))}
+          </ul>
+          <p className="nw-form-help">{zh ? '文件会复制到本机学习库。原件改动后，请重新添加。' : 'Your library keeps a local copy. Add the file again if the original changes.'}</p>
+          {!paths.length && <label className="nw-form-option">
+            <input type="checkbox" checked={marked} data-testid="import-paper-source"
+              onChange={e => { setMarked(e.target.checked); setRecognize(false); }} />
+            <span>{zh ? '这些都是真题，整理成试卷' : 'Treat all these files as past papers'}</span>
+          </label>}
+        </section>}
+        {(!files.length || !!paths.length) && (
         <section className="nw-form-card nw-form-folders">
           <SectionTitle icon={FolderPlus} action={
             <button type="button" className="nw-form-button plain" onClick={() => setDirs(old => [...old, ''])}>
               <Plus size={15} aria-hidden />{zh ? '添加目录' : 'Add folder'}
             </button>
-          }>{zh ? '电脑上的资料目录' : 'Local folders'}</SectionTitle>
+          }>{zh ? '资料文件夹' : 'Material folders'}</SectionTitle>
           {dirs.map((dir, index) => (
             <div className="nw-form-inline" key={index}>
               <input type="text" autoComplete="off" spellCheck={false} className="nw-form-input nw-form-code" value={dir}
@@ -304,25 +378,9 @@ export function MaterialIntake({
                   e.preventDefault();
                   setDirs(old => old.flatMap((p, i) => index === i ? lines : [p]));
                 }} />
-              {hasNativeFolderPicker() && (
-                <button
-                  type="button"
-                  className="nw-form-button"
-                  data-testid={`native-pick-folder-${index}`}
-                  onClick={async () => {
-                    const picked = await pickNativeFolder();
-                    if (picked) {
-                      setDirs(old => old.map((p, i) => index === i ? picked : p));
-                    }
-                  }}
-                >
-                  <FolderOpen size={15} aria-hidden />
-                  {zh ? '选择文件夹…' : 'Browse…'}
-                </button>
-              )}
-              {dirs.length > 1 && (
+              {(dirs.length > 1 || dir) && (
                 <button type="button" className="nw-form-button plain icon" aria-label={(zh ? '移除目录 ' : 'Remove folder ') + (index + 1)}
-                  onClick={() => setDirs(old => old.filter((_, i) => i !== index))}>
+                  onClick={() => setDirs(old => old.length === 1 ? [''] : old.filter((_, i) => i !== index))}>
                   <Trash2 size={16} aria-hidden />
                 </button>
               )}
@@ -331,10 +389,10 @@ export function MaterialIntake({
           {!paths.length ? <p className="nw-form-help">{zh
             ? '支持一次粘贴多行路径。新建课程可留空，稍后再补资料。' : 'Paste multiple paths, one per line. You can add material after creating a course.'}</p> : (
             <div className="nw-form-actions">
-              <label className="nw-form-option">
+              {!files.length && <label className="nw-form-option">
                 <input type="checkbox" checked={safe} onChange={e => { setSafe(e.target.checked); if (e.target.checked) setMarked(false); }} />
-                <span>{zh ? '仅导入 MD / TXT 文本' : 'MD / TXT files only'}</span>
-              </label>
+                <span>{zh ? '仅导入题库目录下的 MD / TXT 文本' : 'Only MD / TXT files in question bank folders'}</span>
+              </label>}
               {!preview && !safe && <label className="nw-form-option">
                 <input type="checkbox" checked={marked} data-testid="import-paper-source"
                   onChange={e => { setMarked(e.target.checked); setRecognize(false); }} />
@@ -342,7 +400,7 @@ export function MaterialIntake({
               </label>}
             </div>
           )}
-          {paths.length === 1 && (
+          {paths.length === 1 && !files.length && !appendTarget && (
             <button type="button" className="nw-form-button" data-testid="semester-preview" disabled={scanning}
               onClick={previewSemester}>
               {scanning ? <Loader2 size={16} className="animate-spin" /> : <FileSearch size={16} aria-hidden />}
@@ -410,20 +468,26 @@ export function MaterialIntake({
             </div>
           )}
         </section>
-        {!!paths.length && (
+        )}
+        {hasMaterials && (
           <IndexOptions task="ingest" lang={lang} settings={settings} mode={mode} setMode={setMode}
             recognize={recognize} setRecognize={setRecognize} marked={marked} safe={safe} />
         )}
-        {showSettings && <CourseSettings setup={setup} change={setSetup} lang={lang} />}
+        {showSettings && <details className="nw-form-stack" open={editing || undefined}>
+          <summary>{editing ? (zh ? '备考安排' : 'Study plan') : (zh ? '更多课程选项' : 'More course options')}</summary>
+          <CourseSettings setup={setup} change={setSetup} lang={lang} showPlan={editing || !hasMaterials} />
+        </details>}
       </fieldset>
       <div className="nw-form-sticky-submit">
+        {copied !== null && <span role="status" className="nw-form-help nw-copy-count">
+          {zh ? '正在复制' : 'Copying'} {copied} / {files.length}</span>}
         <button type="button" className="nw-form-button" onClick={onClose}>
           {busy ? (zh ? '后台运行' : 'Run in background') : (zh ? '取消' : 'Cancel')}
         </button>
         <button type="submit" className="nw-form-button primary" data-testid="import-submit-btn" disabled={!ready}>
           {busy && <Loader2 size={16} className="animate-spin" />}
           {preview ? (zh ? `导入 ${selected.length} 门课` : `Import ${selected.length} courses`)
-            : paths.length ? (zh ? '确认并导入' : 'Confirm import')
+            : hasMaterials ? (existing ? (zh ? '追加资料' : 'Add materials') : (zh ? '确认并导入' : 'Confirm import'))
             : existing ? (zh ? '保存课程' : 'Save course') : (zh ? '创建课程' : 'Create course')}
         </button>
       </div>

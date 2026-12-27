@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, X } from 'lucide-react';
 import type { CourseInfo, IngestStats, Lang, PaperSplitResult, SettingsConfig } from '@/lib/types';
+import type { MaterialSelection, StartStudy } from '@/lib/materialSelection';
 import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { toast } from '@/components/ui/sonner';
 import { MaterialIntake } from './preferences/MaterialIntake';
+import { StudyGoals } from './StudyGoals';
 import { announceResult, ImportProgress, MaterialResult, type MaterialProps } from './preferences/MaterialOptions';
 import { MaterialSources } from './preferences/MaterialSources';
 import { PaperSources, SplitItems } from './preferences/PaperSources';
@@ -16,7 +18,7 @@ type Report = { course: string; stats: IngestStats & PaperSplitResult };
 
 export function ImportDrawer({
   open, onClose, course, hasCourses, courses, courseNames, settings, initialTab = 'import',
-  onImported, onLibraryRestored, onRunIndexJob, onTiersChanged, lang,
+  onImported, onLibraryRestored, onRunIndexJob, onTiersChanged, onStartStudy, selection, lang,
 }: {
   open: boolean;
   onClose: () => void;
@@ -26,6 +28,8 @@ export function ImportDrawer({
   courses?: CourseInfo[];
   settings?: SettingsConfig | null;
   initialTab?: ImportDrawerTab;
+  selection?: MaterialSelection;
+  onStartStudy?: StartStudy;
   onImported: MaterialProps['onImported'];
   onLibraryRestored: (course: string | null, undoId?: string) => Promise<void>;
   onRunIndexJob: MaterialProps['onRun'];
@@ -39,6 +43,7 @@ export function ImportDrawer({
   const [restoring, setRestoring] = useState(false);
   const [reports, setReports] = useState<Report[]>([]);
   const [error, setError] = useState('');
+  const [prepared, setPrepared] = useState<string | null>(null);
   const pending = useRef(false);
   const visible = useRef(open);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -51,8 +56,11 @@ export function ImportDrawer({
   }, [initialTab, open]);
 
   useEffect(() => {
-    if (busy || reports.length || error) resultRef.current?.focus();
-  }, [busy, reports, error]);
+    if (busy || reports.length || error || prepared) {
+      resultRef.current?.focus({ preventScroll: true });
+      resultRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+  }, [busy, reports, error, prepared]);
 
   const runTask: MaterialProps['runTask'] = async work => {
     if (pending.current) return;
@@ -75,6 +83,7 @@ export function ImportDrawer({
   function selectPage(next: ImportDrawerTab) {
     if (busy || restoring || next === active) return;
     setTab(next);
+    setPrepared(null);
     setError('');
     setReports([]);
   }
@@ -86,11 +95,7 @@ export function ImportDrawer({
       if (!batch && !visible.current) announceResult(stats, lang);
     },
   };
-  const output = (
-    <div className="nw-form-config nw-form-report" ref={resultRef} tabIndex={-1}>
-      {busy && <ImportProgress lang={lang} />}
-      {error && <p role="alert" className="nw-form-note danger">{error}</p>}
-      {reports.map(({ course: name, stats }) => {
+  const reportItems = reports.map(({ course: name, stats }) => {
         const items = stats.items ?? stats.paper_split?.items;
         return <div key={name} className="nw-form-config">
           <MaterialResult course={name} stats={stats} lang={lang}
@@ -98,10 +103,30 @@ export function ImportDrawer({
               ? () => selectPage('papers') : undefined} />
           {!!items?.length && <SplitItems items={items} lang={lang} />}
         </div>;
-      })}
+      });
+  const close = () => { if (!restoring) onClose(); };
+  const showGoals = !!prepared && !!onStartStudy && active === 'import' && !busy && !error;
+  const output = (
+    <div className="nw-form-config nw-form-report" ref={resultRef} tabIndex={-1}>
+      {busy && <ImportProgress lang={lang} />}
+      {error && <p role="alert" className="nw-form-note danger">{error}</p>}
+      {showGoals ? <>
+        <StudyGoals key={prepared} course={prepared} lang={lang} onRefresh={onTiersChanged}
+          onStart={(name, goal) => {
+            if (!visible.current) return;
+            close();
+            onStartStudy(name, goal);
+          }} />
+        <details className="nw-form-stack">
+          <summary>{zh ? '查看导入明细' : 'View import details'}</summary>
+          {reportItems}
+        </details>
+        <button type="button" className="nw-form-button plain" onClick={() => { setPrepared(null); setReports([]); }}>
+          {zh ? '继续导入资料' : 'Import more materials'}
+        </button>
+      </> : reportItems}
     </div>
   );
-  const close = () => { if (!restoring) onClose(); };
   return (
     <VaulDrawerShell open={open} onClose={close} overlayId="import-drawer" testId="import-drawer"
       maxWidthClass="max-w-[660px]" panelClassName="nw-form">
@@ -120,8 +145,10 @@ export function ImportDrawer({
           id: 'import',
           content: <>
             {active === 'import' && output}
-            <MaterialIntake {...common} active={active === 'import'} courseNames={courseNames} courses={courses}
-              onClose={close} />
+            <div hidden={showGoals}>
+              <MaterialIntake {...common} active={active === 'import' && !showGoals} courseNames={courseNames} courses={courses}
+                selection={selection} onReady={setPrepared} onClose={close} />
+            </div>
           </>,
         }}>
         {active !== 'snapshot' && output}

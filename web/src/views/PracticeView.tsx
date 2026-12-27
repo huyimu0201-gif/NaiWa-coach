@@ -29,6 +29,7 @@ import type {
 } from '@/lib/types';
 import { BlindTestPanel, ErrorProfilePanel, RemediationPanel } from '@/components/ReviewV62Panels';
 import { formatDueRelative, getLocalTimezone } from '@/lib/utils';
+import { ShareStudy } from '@/components/ShareStudy';
 import { planCheckpoint, submitKey, type PracticeFocusPlan } from '@/lib/studyFlow';
 import { HandwritingInput, StudyComparison, StudySteps } from '@/components/StudyPrimitives';
 import { PracticeChoices, ReviewNotes, Timing } from '@/components/PracticeControls';
@@ -1088,6 +1089,9 @@ export function PracticeView({
                     </div>
                   )}
                 </DraftSlot>
+                <ShareStudy key={currentCard.id} lang={lang} value={{
+                  question: currentCard.front, answer: reviewAnswer.get(), reference: currentCard.back,
+                }} />
                 {!occlusion && renderMedia(isVisionCard ? cardMedia.slice(1) : cardMedia, false)}
                 <div className="study-between study-options-row">
                   {currentCard.anchor?.page_id ? (

@@ -380,13 +380,19 @@ def source_dir(db, root):
 
 
 def _source_path(data, root):
+    from . import material_uploads
+
     if not isinstance(root, (str, Path)) or not str(root).strip():
         raise ValueError("Expected a source directory")
+    data = Path(data).expanduser().resolve()
+    if isinstance(root, str) and root.startswith(material_uploads.PREFIX):
+        root = material_uploads.folder(data, root[len(material_uploads.PREFIX) :])
     path = Path(root).expanduser().absolute()
     if not path.is_dir() or any(linked(item) for item in (path, *path.parents)):
         raise ValueError("Expected a regular source directory")
     path = path.resolve()
-    data = Path(data).expanduser().resolve()
+    if material_uploads.managed(data, root) and root == path:
+        return path
     if data.is_relative_to(path) or path.is_relative_to(data):
         raise ValueError("Keep sources separate from study data")
     return path

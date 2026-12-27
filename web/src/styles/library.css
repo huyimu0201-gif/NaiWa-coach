@@ -14,6 +14,8 @@
 .nw-library-name .nw-chip { margin-inline-start: 10px; vertical-align: 1px; }
 .nw-library-name p, .nw-edit p, .nw-backup-summary p { color: var(--mute); margin-top: 4px; font-size: 13px; line-height: 1.7; }
 .nw-course-list { display: grid; gap: var(--row-gap); min-width: 0; }
+.nw-course-details { display: grid; gap: 12px; margin-top: 14px; grid-template-columns: minmax(0, 1fr); }
+.nw-library .nw-picker-library { margin-bottom: 3px; }
 .nw-course-card {
   padding: clamp(12px, 1.6cqw, 18px);
   background:

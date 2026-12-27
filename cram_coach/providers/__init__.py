@@ -133,6 +133,7 @@ TASKS = {
     "explain": "Explain the current step starting with the supplied anchor. Never reveal a solution before an intuition is submitted.",
     "test": "Reply only OK.",
     "test_light": "Reply only OK.",
+    "test_teacher": "Reply only OK.",
 }
 TASKS["diagnostic"] = TASKS["diagnose"]
 
@@ -1129,6 +1130,7 @@ def _request(
             not in {
                 "test",
                 "test_light",
+                "test_teacher",
                 "handwriting",
                 "grade",
                 "mock_grade",

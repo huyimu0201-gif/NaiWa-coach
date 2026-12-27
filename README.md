@@ -4,30 +4,29 @@
 
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
-![NaiWa the frog at the research desk](docs/assets/github-hero.webp)
+[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0-py3-none-any.whl) · [Source distribution](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0.tar.gz) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v6.3.0) · [中文升级指南](docs/V6_3_RELEASE.md)
 
-## What's new in v6.2.0
+![The new NaiWa Coach home screen on Windows with file, folder and offline lesson options](docs/assets/welcome-v63-zh.jpg)
 
-**Today**, **Courses** and **Review** are the three places to start. Today separates what you've studied from what you can solve independently.
+## What's new in v6.3.0
 
-- **Check a topic before spending a whole session on it.** Choose **Test me directly** for an unseen question held out of regular practice, or a locally verifiable variant when available. In a cross-chapter **Blind test**, explain how you'd start before solving. Chapter labels stay hidden until the end.
-- **Come back to a missed step.** A short-term queue brings back missed or deferred topics separately from spaced review. Correct any of seven error labels, from a missing prerequisite to a misread English term.
-- **Share one course.** The three layers of a `.naiwa` file hold course structure, verification material and optional personal progress. Shared files include questions, answers and source references. Progress is off by default. Updating a course keeps the recipient's review schedule.
-- **Study in a native Windows window.** The Windows 11 title bar blends into the workspace and supports dragging and Snap. Use the modern folder picker to import notes. The top island shows live lesson and model status, even with settings open. Alabaster, Obsidian, Crystal and Parchment each have their own NaiWa scene and frosted panels.
-- **Choose a model when needed.** Settings offers presets for OpenAI, DeepSeek, Claude, Doubao, Qwen, Gemini, OpenRouter and Groq. Provider detection runs locally. Check the destination and model before saving.
+- **Start with one lesson.** An empty library opens on the new NaiWa Coach cover. Choose **No materials yet? Try an offline lesson** to read the Atlas handout and answer a question. You can skip account setup, phone pairing and AI configuration.
+- **Bring your own notes.** Drop files or folders, select several PDFs, PPTX slides or DOCX files, or choose a folder. The same controls work when you create a course or add material to one. After import, choose an exam date and study goal, or select **Skip and read now**.
+- **Connect a teacher when you need one.** **Settings → AI teacher** shows the connection status and who will process your questions. Choose from eight online providers or a tool on your computer. Accept the suggested model, pick one from the list or enter a name. You can keep reading if a connection fails.
+- **Keep control of what you share.** **Share with AI** copies a question and your answer for you to review before pasting. **Advanced** groups per-task overrides, search, connections and assistant integration. You can reset all task overrides at once.
 
-![NaiWa Coach v6.2.0 on Windows 11 with the built-in Atlas course, Alabaster theme and separate review and verification counts](docs/assets/today-v62-en.jpg)
+![AI teacher settings with the Qwen recommendation list open and no credentials entered](docs/assets/teacher-v63-zh.jpg)
+
+**Today**, **Courses** and **Review** still organize the study loop. Use held-out questions and cross-chapter blind tests to check recall, revisit mistakes in the repair queue and share a course as a three-layer `.naiwa` package. Personal progress is optional. [See the v6.2 study features](docs/V6_2_RELEASE.md).
 
 ## Download and try the demo
 
-[**Windows x64 desktop**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/NaiWa-Coach.exe) · [**Python wheel**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.2.0/naiwa_coach-6.2.0-py3-none-any.whl) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v6.2.0) · [中文升级指南](docs/V6_2_RELEASE.md)
-
-**Windows desktop.** Double-click `NaiWa-Coach.exe` to launch the WebView2 app. It includes Python. To try the bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and close the old window before upgrading.
+**Windows desktop.** Double-click `NaiWa-Coach.exe`. The app includes Python and uses WebView2. Select the offline lesson on the cover to begin. To try all bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and close the old window before upgrading.
 
 **Python 3.11 or later.** From the folder containing the downloaded wheel, use a virtual environment and run the following commands. The wheel includes the web app and uses your browser. The native Windows host ships with the EXE.
 
 ```sh
-python -m pip install ./naiwa_coach-6.2.0-py3-none-any.whl
+python -m pip install ./naiwa_coach-6.3.0-py3-none-any.whl
 naiwa-coach serve --demo
 ```
 
@@ -86,7 +85,7 @@ naiwa-coach audio_brief -c Orbit --source today --lang en --format txt
 
 ## Bring in your material
 
-Preview a directory with **Import**, review skipped files, then select the course and source tiers. Use T0 for past papers and required content, T1 for lecture notes and T2 for further reading. A question paper and a separate answer document can be split together. Scanned papers require an explicit recognition choice.
+Use **Choose folder** on Windows to keep a source folder available for later sync. Dropped files and folders, individual file selections and browser folder imports create local copies. Add revised copies again when the originals change. Review skipped files and source tiers before importing. Use T0 for past papers and required content, T1 for lecture notes and T2 for further reading. A question paper and a separate answer document can be split together. Scanned papers require an explicit recognition choice.
 
 ```sh
 naiwa-coach ingest_preview ./notes
@@ -143,7 +142,7 @@ The phone stores the pack and pending progress in IndexedDB. Sync sends the resu
 
 ### Pick a connection
 
-Start with local rules. Review **Settings → Connections** and the task routes before enabling any service. The desktop server listens on loopback by default. Keep it for a single trusted user and avoid exposing it through public proxies.
+Start with local rules. Check **Settings → AI teacher** for the current destination. Review **Advanced → Task overrides** and **Advanced → Connections** before enabling a service. The desktop server listens on loopback by default. Keep it for a single trusted user and avoid exposing it through public proxies.
 
 | Route | What can leave the computer |
 | --- | --- |
@@ -161,7 +160,7 @@ Use **Ctrl+K** for cross-course search and commands, `> ` for commands alone, **
 
 ## MCP and development
 
-Use `naiwa-coach mcp` as the local stdio server. The [agent guide](AGENT_GUIDE.md) covers planning, gates and side effects. The [companion skill](skills/cram-coach/SKILL.md) retains its existing directory.
+Open **Settings → Advanced → Developer tools** to copy setup instructions for your assistant or inspect the developer configuration. Use `naiwa-coach mcp` as the local stdio server. The [agent guide](AGENT_GUIDE.md) covers planning, gates and side effects. The [companion skill](skills/cram-coach/SKILL.md) retains its existing directory.
 
 ```json
 {"mcpServers":{"naiwa-coach":{"command":"naiwa-coach","args":["mcp"]}}}

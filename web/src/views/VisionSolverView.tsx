@@ -12,7 +12,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiPost, getMediaUrl, uploadMedia } from '@/lib/api';
-import { canReadScans, destination, modelProvider, providerName } from '@/components/preferences/modelPrivacy';
+import { teacherStatus } from '@/lib/teacherSetup';
+import { canReadScans } from '@/components/preferences/modelPrivacy';
 import { MISTAKE_TAGS, VISION_ERROR_META, mistakeTagLabel } from '@/lib/i18n';
 import type {
   Lang,
@@ -222,7 +223,8 @@ export function VisionSolverView({
     }
   };
 
-  const visionDisabled = !canReadScans(settings);
+  const vision = teacherStatus(settings, null, lang, 'vision');
+  const visionDisabled = !canReadScans(settings) || !vision.configured;
   const busy = solving || savingCard || uploading;
   const zh = lang === 'zh';
   return (
@@ -232,7 +234,7 @@ export function VisionSolverView({
         <button type="button" onClick={onOpenSettings} className="nw-btn" data-testid="vision-provider">
           <Settings2 />
           {visionDisabled || !settings ? (zh ? '设置识图服务' : 'Configure vision') :
-            (zh ? '识图服务 · ' : 'Vision · ') + providerName(modelProvider(settings, 'vision'), lang)}
+            (zh ? '识图服务 · ' : 'Vision · ') + vision.destination}
         </button>
       </header>
       <div className="grid gap-5 lg:grid-cols-[minmax(320px,0.92fr)_minmax(0,1.25fr)] items-start">
@@ -344,10 +346,10 @@ export function VisionSolverView({
 
               <p className="nw-help nw-vision-privacy break-words" data-testid="vision-boundary">
                 {visionDisabled
-                  ? zh ? '图片只保存在本机。启用识图服务后再开始解题。' : 'Images are stored locally. Enable vision before solving.'
+                  ? zh ? '图片只保存在本机。请连接 AI 老师，在「学习与资料隐私」里允许 AI 看图。' : 'Images are stored locally. Enable vision before solving.'
                   : settings && (zh
-                    ? `点击解题后，图片、补充要求和必要的资料片段将发送到 ${destination(settings, 'vision', lang)}。`
-                    : `Solving sends the image, your prompt and relevant excerpts to ${destination(settings, 'vision', lang)}.`)}
+                    ? `点击解题后，图片、补充要求和必要的资料片段将发送到 ${vision.destination}。`
+                    : `Solving sends the image, your prompt and relevant excerpts to ${vision.destination}.`)}
               </p>
                 <button
                   type="button"
@@ -422,10 +424,10 @@ export function VisionSolverView({
                 <div className="space-y-1">
                   <h3 className="text-sm font-bold text-[var(--warn)]">
                     {solution.code === 'vision_unavailable'
-                      ? lang === 'zh' ? '视觉识图不可用 (vision_unavailable)' : 'Vision Unavailable'
+                      ? lang === 'zh' ? '暂时无法识图' : 'Vision Unavailable'
                       : solution.code === 'image_unavailable'
-                        ? lang === 'zh' ? '图片不可用 (image_unavailable)' : 'Image Unavailable'
-                        : lang === 'zh' ? '识图结果核验未通过 (invalid_vision_result)' : 'Invalid Vision Result'}
+                        ? lang === 'zh' ? '无法读取这张图片' : 'Image Unavailable'
+                        : lang === 'zh' ? '暂时无法核实解题结果' : 'Invalid Vision Result'}
                   </h3>
                   <p className="text-sm text-[var(--ink)] leading-relaxed">
                     {solution.warning || VISION_ERROR_META[solution.code]?.[lang]}
@@ -439,7 +441,7 @@ export function VisionSolverView({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-3.5 py-2 text-sm font-semibold text-[var(--solid-ink)] cursor-pointer"
                 >
                   <Settings2 className="size-3.5" />
-                  <span>{lang === 'zh' ? '打开模型与视觉设置' : 'Open Vision Settings'}</span>
+                  <span>{lang === 'zh' ? '打开 AI 老师设置' : 'Open Vision Settings'}</span>
                 </button>
               </div>
             </div>
@@ -529,7 +531,7 @@ export function VisionSolverView({
                 ) : (
                   <div className="rounded-xl border border-[var(--warn)]/35 bg-[var(--warn-tint)]/45 px-3 py-2 text-[13px] text-[var(--warn)]">
                     {lang === 'zh'
-                      ? '模型未提供可核实的课内出处（sources 为空），解答请结合原教材核对。'
+                      ? 'AI 老师未提供可核实的课内出处，解答请结合原教材核对。'
                       : 'No verifiable course sources provided — please double-check with your textbook.'}
                   </div>
                 )}

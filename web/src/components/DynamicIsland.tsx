@@ -70,7 +70,7 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
     : done ? 'done' : visibleFlash ?? 'idle';
   const idleLabel = zh ? '奶蛙' : 'NaiWa';
   const status = locked ? (zh ? '闭卷进行中' : 'Exam in progress')
-    : mood === 'model' ? (zh ? '模型已切换' : 'Model switched')
+    : mood === 'model' ? (zh ? 'AI 老师状态已更新' : 'AI teacher updated')
     : live ? (zh ? '正在讲解' : 'Teaching')
     : jobs.length > 1 ? (zh ? jobs.length + ' 项后台任务' : jobs.length + ' background jobs')
     : jobs[0] ? jobs[0].label
@@ -138,7 +138,7 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
                 <ShieldAlert /><span>{zh ? '卡壳补救' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
               </button>}
               <button type="button" onClick={onModel} title={model}>
-                <Settings2 /><span className="nw-island-model">{model || (zh ? '模型设置' : 'Model settings')}</span><ArrowRight />
+                <Settings2 /><span className="nw-island-model">{model || (zh ? 'AI 老师' : 'AI teacher')}</span><ArrowRight />
               </button>
             </div>
           )}

@@ -25,8 +25,9 @@ import {
 } from 'lucide-react';
 import { apiPost, ApiError, getMediaUrl, MockSaveQueue, uploadMedia } from '@/lib/api';
 import {
-  canReadScans, destination, examSubmission, hasModel, type GradingTier,
+  canReadScans, examSubmission, hasModel, type GradingTier,
 } from '@/components/preferences/modelPrivacy';
+import { teacherStatus } from '@/lib/teacherSetup';
 import { MISTAKE_TAGS, QUESTION_KIND_META, mistakeTagLabel } from '@/lib/i18n';
 import {
   readSubmittedExams,
@@ -1216,7 +1217,7 @@ export function MockExamView({
             >
               <option value="local">{lang === 'zh' ? '本地批改' : 'Local'}</option>
               {lightEnabled && <option value="light">{lang === 'zh' ? '轻量模型' : 'Light'}</option>}
-              {reasoningEnabled && <option value="core">{lang === 'zh' ? '推理模型' : 'Reasoning'}</option>}
+              {reasoningEnabled && <option value="core">{lang === 'zh' ? 'AI 老师' : 'AI teacher'}</option>}
             </select>
           ) : null}
           {dualAvailable && tier !== 'local' && (
@@ -1256,8 +1257,8 @@ export function MockExamView({
               <input type="checkbox" data-testid="mock-read-photos" disabled={submitting}
                 checked={!textOnly} onChange={e => setReadPhotos(e.target.checked)} />
               <span>{lang === 'zh'
-                ? `交卷时将本卷手写照片发给 ${destination(settings, 'vision', lang)} 转写`
-                : `Transcribe this paper’s photos with ${destination(settings, 'vision', lang)} on submission`}</span>
+                ? `交卷时将本卷手写照片发给 ${teacherStatus(settings, null, lang, 'vision').destination} 转写`
+                : `Transcribe this paper’s photos with ${teacherStatus(settings, null, lang, 'vision').destination} on submission`}</span>
             </label>
           )}
           {hasPhoto && textOnly && <p>{lang === 'zh'
@@ -1266,8 +1267,8 @@ export function MockExamView({
           {tier !== 'local' && settings && <p>{lang === 'zh'
             ? '交卷时将题目、评分依据和作答发送到 '
             : 'Submission sends questions, grading criteria and answers to '}
-            {destination(settings, tier === 'core' ? 'reasoning' : 'light', lang)}
-            {dual && ' + ' + destination(settings, 'auxiliary', lang)}
+            {teacherStatus(settings, null, lang, tier === 'core' ? 'reasoning' : 'light').destination}
+            {dual && ' + ' + teacherStatus(settings, null, lang, 'auxiliary').destination}
           </p>}
           {tier === 'local' && !textOnly && <p>{lang === 'zh'
             ? '转写后在本机核分，不调用评分模型。'

@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from zipfile import ZipFile
 
-from check_wave3_wheel import ROOT, VERSION, exercise, inspect_package
+from check_wave3_wheel import ROOT, VERSION, exercise, inspect_package, stop_test_server
 
 
 def check_live(url):
@@ -89,6 +89,9 @@ def smoke(artifact, folder):
         NAIWA_COACH_EMBEDDING_PROVIDER="offline",
         HOME=str(folder),
         USERPROFILE=str(folder),
+        # Keep the one-file launcher extraction inside this disposable test.
+        TMP=str(folder),
+        TEMP=str(folder),
     )
     if artifact.suffix == ".whl":
         inspect_package(artifact)
@@ -151,18 +154,7 @@ runpy.run_module('cram_coach', run_name='__main__')
             check_live(url)
             exercise(url, ROOT)
         finally:
-            if server.poll() is None:
-                if os.name == "nt":
-                    # Both venv and PyInstaller can run the server in a child.
-                    subprocess.run(
-                        ["taskkill", "/PID", str(server.pid), "/T", "/F"],
-                        check=True,
-                        stdout=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                else:
-                    server.terminate()
-            server.wait(timeout=20)
+            stop_test_server(server)
 
 
 if __name__ == "__main__":

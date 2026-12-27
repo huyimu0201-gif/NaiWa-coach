@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { LensRunnerTarget } from '@/components/LensRunnerModal';
 import type { ImportDrawerTab } from '@/components/SearchAndImportModals';
+import type { MaterialSelection } from './materialSelection';
 import type {
   CoachMode, CourseInfo, CourseStatus, CourseStatusResult, EvergreenTarget, LanInfo, MobileSnapshot, NodeDigest,
   ActiveJobState, DoctorResult, DrillFilters, ExamLockInfo, FileTier, HomeSummary, IngestPreview,
@@ -253,7 +254,7 @@ export function createCoachModes() {
  * and intentionally keeps the underlying study / lens draft mounted. */
 export type WorkspacePanel =
   | { kind: 'command' | 'settings' | 'memory' | 'studio' | 'cheatsheet' | 'onboarding' | 'lanPairing' }
-  | { kind: 'importer'; tab: ImportDrawerTab }
+  | { kind: 'importer'; tab: ImportDrawerTab; selection?: MaterialSelection }
   | { kind: 'lens'; target: LensRunnerTarget }
   | { kind: 'bridge'; title: string; prompt: string }
   | { kind: 'nodeDigest'; course: string; conceptId: number; evergreen: boolean }

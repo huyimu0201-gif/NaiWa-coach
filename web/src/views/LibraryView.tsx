@@ -9,6 +9,8 @@ import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } fr
 import { validateNewName, type LibraryChange } from '@/lib/libraryState';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { CourseCover, libraryCoverSources } from '@/components/CourseCover';
+import { MaterialPicker } from '@/components/MaterialPicker';
+import type { MaterialSelection } from '@/lib/materialSelection';
 import { CourseMaterialHealth, NaiwaPackageBar } from '@/components/CourseHealthAndPackage';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/library.css';
@@ -25,6 +27,7 @@ type Props = {
   health: BackupHealth | null;
   undoId: string | null;
   onHealth: (health: BackupHealth) => void;
+  onRefreshCourses?: () => Promise<void>;
   onChange: (change: LibraryChange) => Promise<void>;
   onStudy: (name: string) => void;
   onOpenGraph?: (name: string) => void;
@@ -94,7 +97,7 @@ function CourseEdit({ edit, names, lang, onCancel, onSave }: {
 }
 
 export function LibraryView({
-  course, courses, lang, health, onHealth, undoId, onChange, onStudy,
+  course, courses, lang, health, onHealth, onRefreshCourses, undoId, onChange, onStudy,
   onOpenGraph, onOpenLanPairing, onRunAsyncJob, onOpenPage, initialTab, onTabChange,
 }: Props) {
   const zh = lang === 'zh';
@@ -210,6 +213,7 @@ export function LibraryView({
     });
   }
   const portable = () => panel.set({ kind: 'importer', tab: 'snapshot' });
+  const openMaterials = (selection?: MaterialSelection) => panel.set({ kind: 'importer', tab: 'import', selection });
   const tabs = [
     ['courses', LibraryBig, zh ? '全部课程' : 'Courses', courses.length],
     ['backups', History, zh ? '时间机器' : 'Time machine', health?.snapshots.length],
@@ -223,7 +227,8 @@ export function LibraryView({
       <header className="nw-heading">
         <h1>{zh ? '课程' : 'Courses'}</h1>
         <div className="nw-actions">
-          <button className="nw-icon" aria-label={zh ? '刷新列表' : 'Refresh lists'} disabled={loading || busy} onClick={() => void reload()}>
+          <button className="nw-icon" aria-label={zh ? '刷新列表' : 'Refresh lists'} disabled={loading || busy}
+            onClick={() => void (tab === 'courses' && onRefreshCourses ? perform(onRefreshCourses) : reload())}>
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </button>
           {scope && tab === 'courses' && (
@@ -246,8 +251,8 @@ export function LibraryView({
           {tab === 'backups' ?
             <button className="nw-btn primary" disabled={busy} data-testid="snapshot-create" onClick={createCheckpoint}>
               <Plus />{zh ? '创建快照' : 'Create snapshot'}</button> :
-            <button className="nw-btn primary" disabled={busy} onClick={() => panel.set({ kind: 'importer', tab: 'import' })}>
-              <FolderPlus />{zh ? '导入课程' : 'Import course'}</button>}
+            <button className="nw-btn primary" disabled={busy} onClick={() => openMaterials()}>
+              <FolderPlus />{zh ? '新建课程' : 'New course'}</button>}
         </div>
       </header>
       <div className="nw-tabs" role="group" aria-label={zh ? '管理范围' : 'Library sections'}>
@@ -284,9 +289,9 @@ export function LibraryView({
                 onOpenPage={onOpenPage && ((pageId, cite, quote) => onOpenPage(course, pageId, cite, quote))} />
             </Suspense>
           )}
-          <p className="nw-help">{zh ? '归档会暂停学习和模考，仍可查资料、看图谱或导出。' : 'Archiving pauses study and exams. Search, graphs and export remain available.'}</p>
+          <MaterialPicker lang={lang} variant="library" onSelect={openMaterials} disabled={busy} />
           <div className="nw-course-list">
-            {!courses.length && <p className="nw-blank">{zh ? '还没有课程。可以导入资料，或从时间机器、回收站找回。' : 'Import a course or recover one from backups or trash.'}</p>}
+            {!courses.length && <p className="nw-blank">{zh ? '换了电脑？也可以从备份或回收站找回课程。' : 'You can also recover courses from backups or trash.'}</p>}
             {courses.map((c, index) => {
               const archived = c.status === 'archived';
               const current = course === c.name;
@@ -338,7 +343,11 @@ export function LibraryView({
                   </div>
                 </div>
                 {expandedCourse === c.name && (
-                  <div className="pt-2 space-y-3" data-testid="course-detail-drawer">
+                  <div className="nw-course-details" data-testid="course-detail-drawer">
+                    {archived
+                      ? <p className="nw-help">{zh ? '归档期间仍可查资料、看图谱或导出。取消归档后可以继续学习、考试和追加资料。'
+                        : 'Search, maps and export remain available. Unarchive to resume lessons, exams and imports.'}</p>
+                      : <MaterialPicker lang={lang} variant="append" appendTo={c.name} onSelect={openMaterials} disabled={busy} />}
                     <NaiwaPackageBar
                       course={c.name}
                       lang={lang}

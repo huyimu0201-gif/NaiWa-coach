@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiPost } from '@/lib/api';
-import { hasModel, modelProvider, providerName } from './preferences/modelPrivacy';
+import { useTeacher } from '@/lib/teacher';
 import { useLightboxOpenEffect, useOverlayLayer } from '@/lib/overlayStack';
 import { detectSectionTone } from '@/lib/v5Helpers';
 import type {
@@ -90,7 +90,8 @@ export function LittleTutorOverlay({
     setDrawerOpen(false),
   );
 
-  const reasoningEnabled = hasModel(settings, 'reasoning');
+  const teacher = useTeacher();
+  const reasoningEnabled = teacher.configured;
 
   // V5-09: Close selection pill whenever a lightbox opens
   useLightboxOpenEffect(() => {
@@ -574,15 +575,13 @@ export function LittleTutorOverlay({
                       {lang === 'zh'
                         ? '把选文、问题与必要上下文发给 '
                         : 'Send the selection, question and relevant context to '}
-                      {providerName(modelProvider(settings, 'reasoning'), lang)}
+                      {teacher.destination}
                     </span>
                   </label>
                 ) : (
-                  <div className="text-[10px] text-[var(--mute)]">
-                    {lang === 'zh'
-                      ? '本地离线即时释义模式'
-                      : 'Local offline mode'}
-                  </div>
+                  <button type="button" className="nw-btn quiet" onClick={teacher.open}>
+                    {lang === 'zh' ? '开启 AI 老师' : 'Connect AI teacher'}
+                  </button>
                 )}
 
                 <div className="flex items-end gap-2">
