@@ -1,4 +1,4 @@
-import type { PriorityItem } from './types';
+import type { ConceptSummary, OutlineResponse, PriorityItem } from './types';
 
 export type Energy = 'normal' | 'minimum' | 'rescue';
 
@@ -59,4 +59,42 @@ export const maxBudget = 1440;
 
 export function validMinutes(n: number) {
   return Number.isInteger(n) && n >= minBudget && n <= maxBudget;
+}
+
+export function lessonPath(outline: OutlineResponse) {
+  const chapters = new Map<string, { title: string; lessons: ConceptSummary[]; passed: number }>();
+  const samples: ConceptSummary[] = [];
+  const sprint: ConceptSummary[] = [];
+  let passed = 0;
+  for (const lesson of outline.concepts) {
+    if (!chapters.has(lesson.chapter)) {
+      chapters.set(lesson.chapter, { title: lesson.chapter, lessons: [], passed: 0 });
+    }
+    const chapter = chapters.get(lesson.chapter)!;
+    chapter.lessons.push(lesson);
+    if (lesson.sample) samples.push(lesson);
+    if (lesson.lesson_passed) {
+      chapter.passed++;
+      passed++;
+    } else if (outline.emergency && lesson.core && sprint.length < 3) {
+      sprint.push(lesson);
+    }
+  }
+  // Keep the server's prerequisite order, including the core chain in a sprint.
+  // A self-rating, opened page or high practice score cannot pass a lesson.
+  const next = sprint[0] ?? outline.concepts.find(lesson => !lesson.lesson_passed);
+  const current = next ?? outline.concepts[0];
+  return {
+    chapters: [...chapters.values()],
+    current, passed, samples, sprint,
+    done: !next && passed > 0,
+    chapter: current && chapters.get(current.chapter),
+    coverage: new Map(outline.coverage?.map(row => [row.chapter, row])),
+  };
+}
+
+export function depthLabel(depth: ConceptSummary['depth'], zh: boolean) {
+  if (depth === 'deep') return zh ? '从头讲透' : 'In depth';
+  if (depth === 'brief') return zh ? '重点串讲' : 'Key ideas';
+  return zh ? '循序讲解' : 'Step by step';
 }

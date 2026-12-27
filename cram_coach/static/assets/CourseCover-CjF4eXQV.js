@@ -1,1 +1,0 @@
-import{j as e}from"./react-vendor-3UKmxoTM.js";import{a1 as s}from"./index-BaBu7HtE.js";function i({course:o,sprint:r}){return e.jsx("img",{className:"nw-cover",src:s(o,r),alt:"",width:"112",height:"70",loading:"lazy",decoding:"async"})}export{i as C};

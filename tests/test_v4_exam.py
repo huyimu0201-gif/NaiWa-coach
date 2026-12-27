@@ -205,7 +205,7 @@ def test_weighted_priorities_and_integer_allocation(orbit, tmp_path):
             VALUES ('Orbit',2,'A',0,'choice'),('Orbit',2,'C',100,'')""")
         chosen, _ = exam_plan.draw(conn, "Orbit", now.isoformat(), 3, None)
         assert chosen[0]["id"] == 2 and chosen[0]["weight"] == 2 * chosen[1]["weight"]
-        conn.execute("UPDATE concepts SET stars=3 WHERE id=1")
+        conn.execute("UPDATE concepts SET stars=3,lesson_passed=1 WHERE id=1")
         card = srs._ensure(conn, "Orbit", 1, None, "reasoning", "front", "back", "test")
         conn.execute(
             "UPDATE srs_cards SET due_at=? WHERE id=?",

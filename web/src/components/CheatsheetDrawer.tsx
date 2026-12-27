@@ -147,7 +147,7 @@ export function CheatsheetDrawer({
       const status = await downloadAnkiPackage(course);
       if (status === 'ok') {
         setNeedsFlashcards(false);
-        toast.success(lang === 'zh' ? '已生成闪卡并导出 .apkg' : 'Flashcards generated & .apkg exported');
+        toast.success(lang === 'zh' ? '已导出 .apkg，未学小节不会加入本机复习。' : 'Exported .apkg. Unstudied lessons stay out of local reviews.');
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));

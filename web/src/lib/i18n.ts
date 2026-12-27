@@ -111,8 +111,8 @@ export const STAGE_LABELS: Record<string, { zh: string; en: string }> = {
   scan: { zh: '扫描', en: 'Scan' },
   split: { zh: '拆卷', en: 'Split' },
   pair: { zh: '配图配对', en: 'Pair' },
-  map: { zh: '解析', en: 'Map' },
-  reduce: { zh: '归并', en: 'Reduce' },
+  map: { zh: '编排全课大纲', en: 'Course outline' },
+  reduce: { zh: '跨资料归并', en: 'Linking sources' },
   publish: { zh: '写入', en: 'Publish' },
 };
 
@@ -143,7 +143,7 @@ export const MODEL_ROLE_META: ReadonlyArray<{
     modelKey: 'index_model',
     zh: '索引角色 (Index)',
     en: 'Index Role',
-    descZh: '用于显式 AI 分章 Map/Reduce 整合',
+    descZh: '用于 AI 全局分章、跨资料归并与断点续跑',
     descEn: 'Explicit AI chapter Map/Reduce',
   },
   {

@@ -30,6 +30,7 @@ import { useSourceLayout } from '@/lib/useSourceLayout';
 import { HandwritingInput, StudySteps } from '@/components/StudyPrimitives';
 import { TeachingBlockView, TutorVisualBar } from '@/components/TutorBlocks';
 import { TutorOutline } from '@/components/TutorOutline';
+import { LiveClassroom } from '@/components/LiveClassroom';
 import { TutorTranscript } from '@/components/TutorTranscript';
 import { useAttemptDraft } from '@/lib/useAttemptDraft';
 import { DraftSlot, useDraft } from '@/components/ui/DraftSlot';
@@ -121,6 +122,7 @@ export function TutorView({
   const [tree, setTree] = useState<TreeResponse | null>(null);
   const [detail, setDetail] = useState<ConceptDetail | null>(null);
   const [tutor, setTutor] = useState<TutorResponse | null>(null);
+  const [problemLab, setProblemLab] = useState(false);
   // Avoid decoding the empty-state illustration while the initial lesson is loading.
   const [loadingTutor, setLoadingTutor] = useState(() =>
     Boolean(course && selectedConceptId !== null && (pendingSessionId || isConceptValidForCourse(course, selectedConceptId, outline))),
@@ -245,7 +247,7 @@ export function TutorView({
         toast.error(res.error);
         return;
       }
-      if (res.warning) {
+      if (res.warning && !res.live) {
         toast.warning(res.warning);
       }
       const turns = dedupeTurns(res.turns ?? []);
@@ -334,33 +336,8 @@ export function TutorView({
     setQuickChecksState({});
 
     async function resume(id: number): Promise<TutorResponse | null> {
-      let sid: number | null = null;
-      try {
-        sid = Number(sessionStorage.getItem(`cc_tutor_sid_${course}_${id}`));
-      } catch { /* See above. */ }
-      if (sid && Number.isSafeInteger(sid)) {
-        try {
-          const restored = await apiPost<TutorResponse>('tutor_state', { course, session_id: sid });
-          if (restored.session.concept_id === id) return restored;
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) throw error;
-        }
-      }
-      if (stale()) return null;
-      const graph = await apiPost<{ nodes: Array<{ id: number; tutor_step: number; tutor_completed: boolean }> }>(
-        'graph', { course },
-      );
-      if (stale()) return null;
-      const node = graph.nodes.find(n => n.id === id);
-      if (node && (node.tutor_step > 0 || node.tutor_completed)) {
-        try {
-          return await apiPost<TutorResponse>('tutor_state', { course, id });
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) throw error;
-        }
-      }
-      if (stale()) return null;
-      return apiPost<TutorResponse>('lesson_start', { course, id, tutor_mode: 'gated' });
+      if (!problemLab) return apiPost<TutorResponse>('tutor_live', { course, id });
+      return apiPost<TutorResponse>('lesson_start', { course, id, tutor_mode: 'gated', resume_lab: true });
     }
 
     (async () => {
@@ -375,6 +352,7 @@ export function TutorView({
         if (stale()) return;
         const response = pending ?? await resume(id);
         if (stale() || !response) return;
+        if (pending) setProblemLab(!pending.live);
         loadedConceptKeyRef.current = `${course}:${id}`;
         setDetail(detail);
         setNoteDraft(detail.note ?? '');
@@ -391,7 +369,7 @@ export function TutorView({
       }
     })();
     return () => { epoch.current++; };
-  }, [course, selectedConceptId, pendingSessionId, valid, reload, closeSource]);
+  }, [course, selectedConceptId, pendingSessionId, valid, reload, closeSource, problemLab]);
 
   const lastTurnId = tutor?.turns.length ? tutor.turns[tutor.turns.length - 1].id : undefined;
   const detours = tutor?.detours ?? [];
@@ -405,7 +383,9 @@ export function TutorView({
   useAttemptDraft({
     type: 'tutor', course, clock: solveClock, store: replyTextDraft,
     attempt: !tutor ? undefined : tutor.session.status === 'active'
-      ? [tutor.session.id, tutor.session.current_step, problemPhase, tutor.turns.reduce((id, turn) => turn.role === 'user' ? turn.id : id, 0)].join('/')
+      ? tutor.live ? [tutor.session.id, tutor.session.current_step, tutor.live.phase,
+          tutor.turns.reduce((id, turn) => turn.meta.phase === 'answer' ? turn.id : id, 0)].join('/')
+      : [tutor.session.id, tutor.session.current_step, problemPhase, tutor.turns.reduce((id, turn) => turn.role === 'user' ? turn.id : id, 0)].join('/')
       : null,
   });
   const variantOpen = isProblemFirst && problemPhase === 'variant';
@@ -705,9 +685,9 @@ export function TutorView({
       );
       return;
     }
-    await onRunAsyncJob<{ provider?: string; error?: string }>(
-      'merge',
-      { course },
+    await onRunIndexJob(
+      'index',
+      { course, index_mode: 'ai', recognize_scans: false },
       lang === 'zh' ? 'AI 正在按先修关系归并考点大纲...' : 'Merging course concepts...',
       async (res) => {
         if (res.error) {
@@ -716,7 +696,8 @@ export function TutorView({
         }
         await onRefreshOutline();
         await loadTree();
-        toast.success(lang === 'zh' ? '考点大纲已归并更新' : 'Outline merged');
+        if (res.warning) toast.warning(res.warning);
+        else toast.success(lang === 'zh' ? '考点大纲已归并更新' : 'Outline merged');
       },
     );
   };
@@ -724,7 +705,7 @@ export function TutorView({
   const handleReindexLocal = async () => {
     await onRunIndexJob(
       'index',
-      { course, offline: true, recognize_scans: false, index_mode: 'directory' },
+      { course, offline: true, recognize_scans: false, index_mode: 'auto' },
       lang === 'zh' ? `重新自动分章 · ${course}` : `Re-indexing · ${course}`,
       async (res) => {
         if (res?.error) {
@@ -793,6 +774,8 @@ export function TutorView({
   }, [detail, conceptMap]);
 
   const canPractice = Boolean(tutor?.practice_unlocked || activeCoachMode === 'free');
+  const ordered = outline?.concepts ?? [];
+  const nextTopic = ordered[ordered.findIndex(c => c.id === selectedConceptId) + 1];
   const assisted = tutor && wasAssisted(tutor);
   const lastTurn = tutor?.turns.at(-1);
   const sourceNotice = gate.waiting && lastTurn?.kind === 'hint' && lastTurn.meta.tier == null;
@@ -901,6 +884,13 @@ export function TutorView({
             {detail?.concept.locked ? <Lock size={15} aria-label={zh ? '已锁定' : 'Locked'} /> : null}
           </div>
           <div className="study-row study-utilities">
+            <button type="button" data-testid="tutor-lab-toggle" className="study-quiet" aria-pressed={problemLab}
+              disabled={submitting || loadingTutor} onClick={() => {
+                loadedConceptKeyRef.current = null;
+                setProblemLab(v => !v);
+              }}>
+              {problemLab ? zh ? '回到课堂' : 'Live class' : zh ? '分步做题' : 'Problem lab'}
+            </button>
             <button
               type="button"
               title={zh ? '切换严格或自由模式' : 'Switch coach mode'}
@@ -988,12 +978,14 @@ export function TutorView({
                           <Sparkles size={16} />{zh ? '换个角度解释' : 'Explain another way'}
                         </button>
                       )}
+                      {!tutor?.live && <>
                       <button type="button" onClick={handleRegenerateWithAI}>
                         <RefreshCw size={16} />{zh ? 'AI 重新讲解' : 'Regenerate with AI'}
                       </button>
                       <button type="button" onClick={handleCopyOfflinePrompt}>
                         <Copy size={16} />{zh ? '复制离线提示词' : 'Copy offline prompt'}
                       </button>
+                      </>}
                     </>
                   )}
                   <button type="button" onClick={handleOpenArchive}>
@@ -1036,6 +1028,18 @@ export function TutorView({
                 </button>
               )}
             </div>
+          ) : tutor.live ? (
+            <LiveClassroom key={tutor.session.id} tutor={tutor} pages={pagesForMd} mode={activeCoachMode}
+              settings={settings} lang={lang} draft={replyTextDraft} onSettings={onOpenSettings}
+              onOpenPage={handleOpenCitation} onNextTopic={nextTopic ? () => onSelectConcept(nextTopic.id) : undefined}
+              onResult={result => {
+                applyTutorResponse(result);
+                if (result.session.status === 'completed' && tutor.session.status !== 'completed') {
+                  playSound('crystal');
+                  void onRefreshOutline();
+                  onDataChanged?.();
+                }
+              }} />
           ) : isQuickCard && quickCard ? (
             <div data-testid="quick-card-view" className="study-stack">
               {[
@@ -1650,7 +1654,7 @@ export function TutorView({
                 {zh ? '返回互动精讲' : 'Resume lesson'}<ArrowRight size={15} />
               </button>
             )}
-            {!isCompleted && !isQuickCard && currentStep !== 4 && tutor && (
+            {!isCompleted && !isQuickCard && currentStep !== 4 && tutor && !tutor.live && (
               <button type="button" className="study-quiet study-focus-link" data-testid="tutor-primary-focus" onClick={() => replyRef.current?.focus()}>
                 {zh ? '回到作答区' : 'Focus answer'}<kbd>↵</kbd>
               </button>

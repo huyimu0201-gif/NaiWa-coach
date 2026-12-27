@@ -37,6 +37,7 @@ function fallbackTree(concepts: ConceptSummary[]): Chapter[] {
 }
 
 function masteryColor(summary?: ConceptSummary) {
+  if (summary?.lesson_passed) return 'good';
   const level = summary?.mastery_level;
   if (level != null) return level >= 4 ? 'good' : level <= 2 ? 'danger' : 'warn';
   if (summary?.mastery) return summary.mastery >= 3 ? 'good' : 'warn';
@@ -78,6 +79,7 @@ function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProp
       >
         <i aria-hidden className="study-dot" data-mastery={masteryColor(summary)} />
         <span>{item.title}</span>
+        {Boolean(summary?.lesson_passed) && <small>{zh ? '已通' : 'Passed'}</small>}
         {Boolean(item.locked ?? summary?.locked) && <Lock size={12} aria-label={zh ? '已锁定' : 'Locked'} />}
         {item.stars > 0 && (
           <small aria-label={zh ? `${item.stars} 星` : `${item.stars} stars`}>

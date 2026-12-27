@@ -133,7 +133,10 @@ def test_post_exam_is_per_user_not_a_permanent_evergreen_override(run, tmp_path)
     ]["evergreen"]
 
 
-def test_projection_includes_unseen_cards_and_uses_fractional_days(run, tmp_path):
+def test_projection_includes_unseen_cards_and_uses_fractional_days(
+    run, tmp_path, learned_deck
+):
+    learned_deck()
     now = datetime(2026, 4, 3, 12, tzinfo=UTC)
     card, _ = run("flashcards")["cards"]
     run("setup", exam_date="")

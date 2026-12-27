@@ -165,6 +165,29 @@ class Workspace:
         p, t = self.page, self.tid
         p.goto(self.url + "/?no_onboarding=1", wait_until="networkidle")
         t("priority-queue").wait_for()
+        expect(t("lesson-path")).to_contain_text("跟老师按章学")
+        expect(t("dashboard-primary-cta")).to_have_text("跟老师上课")
+        expect(t("study-progress")).to_contain_text("今天没有到期卡片")
+        expect(t("chapter-coverage")).to_be_visible()
+        assert (
+            self.post("priority_queue", course="Orbit", minutes=1)["postponed_count"]
+            == 0
+        )
+        t("start-placement").click()
+        expect(t("save-placement")).to_be_disabled()
+        samples = t("placement").locator("fieldset")
+        assert 0 < samples.count() <= 5
+        for row in samples.all():
+            row.get_by_text("基本理解").click()
+        t("save-placement").click()
+        expect(t("start-placement")).to_have_text("重新摸底")
+        expect(t("lesson-depth")).to_have_text("循序讲解")
+        t("start-placement").click()
+        for row in samples.all():
+            row.get_by_text("完全不懂").click()
+        t("save-placement").click()
+        expect(t("lesson-depth")).to_have_text("从头讲透")
+        assert not self.post("review_queue", course="Orbit")["cards"]
         assert p.evaluate("""async () => {
             const n=window.rafCalls;
             await new Promise(resolve => requestAnimationFrame(resolve));
@@ -220,9 +243,19 @@ class Workspace:
         expect(t("exam-readiness")).to_contain_text("设置日期后")
         expect(t("projected-retention")).to_have_text("—")
         t("set-exam-date").click()
+        t("exam-date-input").fill((date.today() + timedelta(days=3)).isoformat())
+        t("save-exam-date").click()
+        expect(t("emergency-mode")).to_contain_text("冲刺模考")
+        expect(t("emergency-mode").get_by_label("核心考点顺序")).to_contain_text(
+            t("next-lesson").inner_text()
+        )
+        expect(t("lesson-depth")).to_have_text("从头讲透")
+        t("set-exam-date").click()
         t("exam-date-input").fill((date.today() + timedelta(days=10)).isoformat())
         t("save-exam-date").click()
         expect(t("set-exam-date")).to_contain_text("10 天")
+        expect(t("emergency-mode")).to_have_count(0)
+        t("open-exercises").click()
         t("plan-calendar").click()
         expect(t("panorama").locator(".nw-day")).to_have_count(7)
         t("panorama").get_by_text("下页").click()
@@ -241,24 +274,24 @@ class Workspace:
         expect(t("pack-minutes")).to_contain_text("/ 15")
         t("energy-rescue").click()
         expect(t("pack-minutes")).to_contain_text("/ 3")
-        t("postponed").locator("summary").click()
-        expect(t("postponed")).to_contain_text("今日时间不足")
+        expect(t("postponed")).to_have_count(0)
         t("edit-budget").click()
         t("budget-input").fill("1")
         t("budget-input").press("Enter")
-        expect(t("dashboard-primary-cta")).to_have_text("只做第一步")
+        expect(t("practice-plan-cta")).to_have_text("只做第一步")
         self.settle("rescue")
-        t("dashboard-primary-cta").click()
+        t("practice-plan-cta").click()
         expect(t("practice-plan")).to_contain_text("确认已知")
         t("practice-next-btn").click()
         t("practice-plan-next").click()
+        t("open-exercises").click()
         t("energy-minimum").click()
         expect(t("start-plan-item")).to_have_count(3)
         queue = self.post("priority_queue", course="Orbit", energy="minimum")["queue"]
         p.get_by_text("调整顺序", exact=True).click()
         p.get_by_label(re.compile("^下移 ")).first.click()
         p.get_by_text("完成", exact=True).first.click()
-        t("dashboard-primary-cta").click()
+        t("practice-plan-cta").click()
         t("practice-plan").wait_for()
         assert [a for a in self.actions if a["action"] == "drill"][-1][
             "question_id"
@@ -396,6 +429,13 @@ class Workspace:
         self.settle("mock-report")
         t("nav-dashboard").click()
         t("priority-queue").wait_for()
+        # A marked mock item is now a real review with a tight time budget.
+        t("open-exercises").click()
+        t("edit-budget").click()
+        t("budget-input").fill("1")
+        t("budget-input").press("Enter")
+        t("postponed").locator("summary").click()
+        expect(t("postponed")).to_contain_text("今日时间不足")
         t("nav-mock").click()
         t("mock-reopen-report-btn").first.click()
         expect(t("mock-report")).to_be_visible()
@@ -585,6 +625,7 @@ class Workspace:
             self.post("quick_capture", course=name, text=text)
         p.evaluate("course => localStorage.cc_course = course", name)
         p.reload(wait_until="networkidle")
+        t("open-exercises").click()
         expect(t("start-plan-item")).to_have_count(2)
         t("start-plan-item").last.click()
         t("topic-plan").wait_for()
@@ -592,15 +633,20 @@ class Workspace:
         t("tutor-reply-input").fill("从底边中点作高")
         t("topic-plan-next").click()
         t("priority-queue").wait_for()
+        t("open-exercises").click()
         t("start-plan-item").last.click()
         expect(t("tutor-reply-input")).to_have_value("从底边中点作高")
         assert self.post("exam_readiness", course=name)["review_streak"] == 0
         t("nav-dashboard").click()
-        self.post("flashcards", course=name)
+        deck = self.post("flashcards", course=name)["cards"]
+        assert not self.post("review_queue", course=name)["cards"]
+        for card in deck:
+            self.post("review", course=name, card_id=card["id"], mastery_level=4)
         queue = self.post("priority_queue", course=name)["queue"]
         expected = queue[-1]["card_id"]
         assert expected and expected != queue[0]["card_id"]
         p.reload(wait_until="networkidle")
+        t("open-exercises").click()
         t("start-plan-item").last.click()
         t("card-plan").wait_for()
         t("fsrs-flip-btn").click()

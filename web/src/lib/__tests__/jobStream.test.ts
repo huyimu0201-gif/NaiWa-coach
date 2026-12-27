@@ -26,6 +26,17 @@ afterEach(() => {
 });
 
 describe('Jobs named SSE', () => {
+  it('rediscovers the same compilation without a new POST and accepts its paused frame', async () => {
+    globalThis.fetch = (async () => { throw new Error('unexpected start'); }) as typeof fetch;
+    const progress: number[] = [];
+    const handle = await startModelJob('index', { course: 'Orbit' }, {
+      onPaused: p => progress.push(p!.current),
+    }, { existingJob: 'in-progress', isIndexJob: true });
+    expect(handle.jobId).toBe('in-progress');
+    stream.emit('status', { state: 'paused', progress: { current: 7, total: 16 } });
+    expect(progress).toEqual([7]);
+    handle.close();
+  });
   it('forwards evidence, pauses and deltas, then replaces the draft exactly once', () => {
     const events: unknown[] = [];
     attachJobStream('x/y', {

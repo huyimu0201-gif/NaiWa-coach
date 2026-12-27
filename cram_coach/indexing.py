@@ -5,9 +5,10 @@ from contextlib import closing
 import json
 from pathlib import Path, PurePosixPath
 import re
+from threading import Event
 import unicodedata
 
-from . import cards, learn, outline, providers
+from . import cards, learn, material_tier, outline, providers
 from .db import connect
 
 BATCH = 16
@@ -23,6 +24,25 @@ KEY = re.compile(
     r"^(?:考点|重点|核心概念|定义|定理|Key point|Definition)\s*[:：]\s*(.+)",
     re.M | re.I,
 )
+_FORMAT = re.compile(
+    r"(?:[0-9一二三四五六七八九十第章节册上下全 _./\\()【】-]|"
+    r"(?:主干|课程|辅助|复习|考试|期末|历年|学习|教学|课堂|重点)?"
+    r"(?:课件|讲义|笔记|题库|真题|资料|教材|法规|法条|文档|教案|试题|试卷|习题|习题集|"
+    r"练习|测试|考点|参考|复盘|进度|排期|对话|补充|杂项|其它|其他|评分复盘|冲刺排期)|"
+    r"pptx?|docx?|pdf|md|txt|slides?|notes?|progress|lectures?|index|exams?|questions?|"
+    r"banks?|papers?|quizzes|quiz|practices?|references?|materials?|files?|sources?)+",
+    re.I,
+)
+_FILE = re.compile(
+    r"\.(?:pdf|pptx?|docx?|md|txt|csv|json|png|jpe?g|webp|log|http|sql|sh|py|c)$",
+    re.I,
+)
+
+
+def generic(value):
+    """Directory names and file types do not describe a learning objective."""
+    label = unicodedata.normalize("NFKC", value or "").strip(" #:：")
+    return not label or bool(_FORMAT.fullmatch(label) or _FILE.search(label))
 
 
 def _key(title):
@@ -68,25 +88,15 @@ def _evidence(body):
 
 def map_page(row, directory=False):
     path = PurePosixPath(row["path"] or row["filename"])
-    folder = Path(row["root"] or "").name
     title = row["title"] or path.stem
     body = "" if directory else row["body"] or ""
+    if row["quiz"]:
+        body = material_tier.public_text(body)
     labels = title.split(" / ")
     headings = [m[1].strip() for m in HEADING.finditer(body)][:3]
-    chapter = (
-        path.parts[0]
-        if len(path.parts) > 1
-        else ((folder or path.stem) if directory else labels[0])
-    )
-    section = path.parts[-2] if len(path.parts) > 2 else path.stem
-    if not directory:
-        if len(labels) > 1:
-            chapter, section = labels[0], labels[-1]
-        elif headings:
-            section = headings[0]
-        elif title != chapter:
-            section = title
     explicit = row["anchor"] if row["anchor"] != title else ""
+    if row["quiz"] and explicit:
+        explicit = material_tier.public_text(explicit)
     marked = KEY.search(body)
     excerpts = _evidence(body) if body else []
     topic = (
@@ -98,6 +108,19 @@ def map_page(row, directory=False):
     if not explicit and not marked and not headings and title == path.stem and excerpts:
         if SIGNAL.search(excerpts[0]):
             topic = excerpts[0]
+    if directory:
+        # The explicit legacy file browser retains its physical tree.
+        folder = Path(row["root"] or "").name
+        chapter = path.parts[0] if len(path.parts) > 1 else folder or path.stem
+        section = path.parts[-2] if len(path.parts) > 2 else path.stem
+    else:
+        # Do not inherit a grouping from the filesystem. A heading inside a
+        # handout, unlike its enclosing folder, is valid subject evidence.
+        if generic(topic) and excerpts:
+            topic = next((line for line in excerpts if not generic(line)), topic)
+        cues = ([labels[0]] if len(labels) > 1 else []) + headings + [topic]
+        chapter = next((label for label in cues if not generic(label)), "课程导读")
+        section = topic if not generic(topic) else chapter
     prereqs = [
         x.strip() for m in DEPENDENCY.finditer(body) for x in re.split("[,、，]", m[1])
     ][:8]
@@ -121,6 +144,16 @@ def map_page(row, directory=False):
     )
 
 
+def subject_summary(item):
+    """Keep the old small-document API free of directory and file-type hints."""
+    row = {
+        key: item[key] for key in ("id", "num", "terms", "summary", "prereqs", "stars")
+    }
+    if item.get("named") and not generic(item["title"]):
+        row["title"] = item["title"]
+    return row
+
+
 def _rows(db, course, *, pending=False, directory=False):
     body = "''" if directory else "p.body"
     condition = ""
@@ -131,8 +164,9 @@ def _rows(db, course, *, pending=False, directory=False):
         else:
             condition = "AND coalesce(x.applied,0)=0"
     return db.execute(
-        f"""SELECT p.id,p.num,p.title,p.filename,p.anchor,{body} AS body,f.path,f.root,
-        EXISTS(SELECT 1 FROM questions q WHERE q.page_id=p.id AND q.label='') quiz,x.summary
+        f"""SELECT p.id,p.file_id,p.num,p.title,p.filename,p.anchor,{body} AS body,f.path,f.root,
+        EXISTS(SELECT 1 FROM active_questions q WHERE q.page_id=p.id AND q.label=''
+          AND q.parent IS NULL) quiz,x.summary
         FROM active_pages p LEFT JOIN files f ON f.id=p.file_id
         LEFT JOIN page_maps x ON x.page_id=p.id WHERE p.course=? {condition} ORDER BY p.id""",
         (course,),
@@ -308,7 +342,6 @@ def build(db, course, mode="auto", progress=None):
     directory = mode == "directory"
     progress("map", 0, 0, "")
     # Only page ids and compact map output survive the batch boundary.
-    rows = _rows(db, course, pending=True, directory=directory)
     items = []
     batches = 0
     total = db.execute(
@@ -316,15 +349,37 @@ def build(db, course, mode="auto", progress=None):
                         WHERE p.course=? AND coalesce(x.applied,0)=0""",
         (course,),
     ).fetchone()[0]
+    # Bound the initial local outline too. Subsequent incremental imports keep
+    # the existing graph, notes, sessions and teacher-approved labels intact.
+    if (
+        not directory
+        and total > 128
+        and not db.execute(
+            """SELECT 1 FROM concepts WHERE course=? AND active
+        AND origin NOT IN ('source','directory')""",
+            (course,),
+        ).fetchone()
+    ):
+        from .course_compiler import compile_course
+
+        return compile_course(db, None, course, {}, progress, Event(), local=True)
+    rows = _rows(db, course, pending=True, directory=directory)
+    layers = material_tier.source_layers(db, course)
     while batch := rows.fetchmany(BATCH):
         batches += 1
         for row in batch:
+            if layers.get(row["file_id"]) == "ignore":
+                continue
             progress("map", len(items), total, row["filename"])
             item = (
                 json.loads(row["summary"])
                 if row["summary"] and not directory
                 else map_page(row, directory)
             )
+            if not directory and generic(item["chapter"]):
+                item["chapter"] = (
+                    item["title"] if not generic(item["title"]) else "课程导读"
+                )
             items.append(item)
     if not directory:
         for start in range(0, len(items), BATCH):
@@ -448,44 +503,61 @@ def _combine(mapped, nodes, allowed):
 
 
 def merge(data, course, cancel, args):
-    """v3 opt-in model action. Validate every batch before one graph transaction."""
+    """Keep the v3 prompt-export contract. Large online requests use one plan."""
     result = {}
     try:
         mapped = {}
         ids = set()
         with closing(connect(data)) as db:
-            rows = _rows(db, course)
-            while batch := rows.fetchmany(BATCH):
-                pages = [
-                    json.loads(r["summary"]) if r["summary"] else map_page(r)
-                    for r in batch
-                ]
+            from . import ai_index, course_compiler
+
+            size = db.execute(
+                "SELECT count(*) FROM active_pages WHERE course=?", (course,)
+            ).fetchone()[0]
+            if size > 48 and not args.get("offline"):
+                report = course_compiler.compile_course(
+                    db, data, course, args, lambda *a: None, cancel
+                )
+                route, _ = providers.route_for(providers.settings(data), "index")
+                return dict(
+                    provider=route if report["mode"] == "ai" else "offline",
+                    warning=report["warning"],
+                    trace=report["trace"],
+                    index=report,
+                    data=outline.overview(db, course),
+                )
+            summaries = ai_index._summaries(db, course)
+            vocabulary = [s["title"][:40] for s in summaries if "title" in s][:48]
+            for start in range(0, len(summaries), BATCH):
+                pages = summaries[start : start + BATCH]
                 result = providers.run(
                     data,
                     "merge",
-                    dict(pages=pages),
+                    dict(
+                        pages=pages,
+                        vocabulary=vocabulary,
+                        catalog=[(n["chapter"], n["title"]) for n in mapped.values()][
+                            :64
+                        ],
+                    ),
                     cancel,
-                    instruction=cards.INSTRUCTIONS["merge"],
+                    instruction=cards.INSTRUCTIONS["merge"]
+                    + "根据全课 vocabulary 及已编 catalog 统一命名。禁用资料类型、文件名和目录名作章节。",
                     offline=bool(args.get("offline")),
                 )
                 if result["provider"] == "offline" or cancel.is_set():
                     return result
                 allowed = {p["id"] for p in pages}
-                _combine(
-                    mapped, cards.parse_json(result["text"]).get("concepts"), allowed
-                )
+                nodes = cards.parse_json(result["text"]).get("concepts")
+                _combine(mapped, nodes, allowed)
+                if any(generic(n["chapter"]) or providers.suspicious(n) for n in nodes):
+                    raise ValueError("Invalid subject label")
                 ids.update(allowed)
         if not ids:
             raise LookupError("Empty course")
         with closing(connect(data)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            current = {
-                r[0]
-                for r in db.execute(
-                    "SELECT id FROM active_pages WHERE course=?", (course,)
-                )
-            }
-            if ids != current:
+            if summaries != ai_index._summaries(db, course):
                 raise ValueError("Course changed during merge")
             if cancel.is_set():
                 return dict(error="Cancelled")

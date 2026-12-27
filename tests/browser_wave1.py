@@ -45,6 +45,7 @@ def exercise(url):
         page.goto(url + "/?no_onboarding=1", wait_until="networkidle")
         try:
             tid("nav-tutor").click()
+            tid("tutor-lab-toggle").click()
             tid("problem-first-card").wait_for()
             expect(tid("tutor-speedrun-btn")).to_be_visible()
             stream = tid("tutor-stream")

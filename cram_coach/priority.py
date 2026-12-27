@@ -41,6 +41,7 @@ class Work:
     band: int
     seen: int
     ready_at: datetime | None
+    review_due: bool
 
     def order(self):
         return (
@@ -89,6 +90,7 @@ class History:
     rate: float = 0.0
     duration: int = 0
     last_review_ms: int = 0
+    due: bool = False
 
 
 def _history(db, course, now, cid):
@@ -127,6 +129,7 @@ def _history(db, course, now, cid):
             retention = srs.retrievability(row, now, params)
         risk = 1.0 if retention is None else 1.0 - retention
         if row["due_at"] <= now.isoformat():
+            h.due = True
             # An intentionally accelerated exam review must not disappear
             # merely because the unconstrained long-term retention is high.
             risk = max(risk, 0.50)
@@ -143,7 +146,7 @@ def _history(db, course, now, cid):
     return by_question, by_concept
 
 
-def _work(row, h, now, zone, cram, days, hold_t2):
+def _work(row, h, now, zone, cram, days, hold_t2, *, exact_history=True):
     qid, cid = row["qid"], row["cid"]
     tier = row["tier"]
     original = qid is not None and not row["label"]
@@ -246,6 +249,9 @@ def _work(row, h, now, zone, cram, days, hold_t2):
         band=band,
         seen=row["seen"] or 0,
         ready_at=ready_at,
+        # A topic-level history can guide question selection, but may not turn
+        # every one of that topic's exercises into an overdue review.
+        review_due=(exact_history and h.due) or ready_at is not None,
     )
 
 
@@ -310,7 +316,7 @@ def ranked(
         if owner is not None:
             linked.add(owner)
         h = by_q.get(qid) or by_c.get(owner) or History()
-        task = _work(row, h, now, zone, cram, days, hold_t2)
+        task = _work(row, h, now, zone, cram, days, hold_t2, exact_history=qid in by_q)
         prior = candidates.get(qid)
         if (
             not prior
@@ -485,7 +491,9 @@ def _project(tasks, today, days, budget, zone, offset):
         task = tasks[i]
         if horizon:
             beyond += max(0, right - max(left, horizon * budget))
-        if right > budget and i not in deferred:
+        # The calendar may preview new material. Only a due card or actual
+        # spaced retest is eligible for a deferred-review count.
+        if task.review_due and right > budget and i not in deferred:
             deferred.add(i)
             protected += task.band == 0
             remaining = length - max(0, budget - left)

@@ -52,6 +52,7 @@ V4_SCHEMA = """
 CREATE INDEX tutor_progress ON tutor_sessions(course,concept_id,mode,id);
 """
 ACTIONS = {
+    "tutor_live",
     "lesson_start",
     "tutor_start",
     "tutor_state",
@@ -434,6 +435,10 @@ def _speedrun_window(db, course, timezone):
 
 def public(db, course, sid, visual=None, compare_id=None, *, timezone=None):
     session, lesson, turns = load(db, course, sid)
+    if lesson.get("flow") == "live":
+        from . import live_tutor
+
+        return live_tutor.public(db, course, session, lesson, turns, timezone)
     teaching_blocks.visible_turns(db, course, session, lesson, turns)
     trace = []
     for turn in reversed(turns):
@@ -692,11 +697,12 @@ def advance(db, course, strict, session, lesson, previous, action, args, ask, ro
     return turns
 
 
-def _latest_interactive(db, course, cid):
+def _latest_interactive(db, course, cid, *, legacy=False):
     return db.execute(
         """SELECT id, status FROM tutor_sessions WHERE course=? AND concept_id=?
-           AND mode='interactive' ORDER BY id DESC LIMIT 1""",
-        (course, cid),
+           AND mode='interactive' AND (NOT ? OR json_extract(lesson_json,'$.flow') IS NOT 'live')
+           ORDER BY id DESC LIMIT 1""",
+        (course, cid, legacy),
     ).fetchone()
 
 
@@ -790,9 +796,23 @@ def dispatch(
 ):
     """Plan the transition without a writer lock, then compare-and-swap its history."""
     cancel = cancel or threading.Event()
+    if action == "tutor_live":
+        from . import live_tutor
+
+        return live_tutor.dispatch(db, data, course, args, cancel, on_delta, local_only)
     route = dict(provider="offline", warning="")
     memory_trace = []
     if action == "lesson_start":
+        if args.get("resume_lab"):
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            latest = _latest_interactive(db, course, args["id"], legacy=True)
+            if latest:
+                return (
+                    public(db, course, latest["id"], timezone=args.get("timezone"))
+                    | route
+                )
+            db.commit()
         args = args | dict(flow="problem_first")
         action = "tutor_start"
     elif action == "tutor_start" and "tutor_mode" in args and "flow" not in args:
@@ -838,7 +858,9 @@ def dispatch(
         db.execute("BEGIN")
         sprint.guard(db, course, action, args)
         if sid is None and type(args.get("id")) is int:
-            latest = _latest_interactive(db, course, args["id"])
+            latest = _latest_interactive(
+                db, course, args["id"], legacy=args.get("flow") == "practice"
+            )
             if not latest:
                 raise LookupError("No interactive session")
             sid = latest[0]
@@ -878,7 +900,7 @@ def dispatch(
             and "pages" not in args
         ):
             db.execute("BEGIN")
-            latest = _latest_interactive(db, course, args["id"])
+            latest = _latest_interactive(db, course, args["id"], legacy=True)
             if latest and latest["status"] == "active":
                 node = learn.topic(db, course, args["id"])
                 sources(db, data, node, None, node["title"])
@@ -905,6 +927,8 @@ def dispatch(
         # Read step and turns in one snapshot. Release it before provider I/O.
         db.execute("BEGIN")
         session, lesson, previous = load(db, course, sid)
+        if lesson.get("flow") == "live":
+            raise ValueError("Use tutor_live")
         db.commit()
         providers.status("evidence", evidence_hops=lesson.get("evidence_hops", []))
         if args.get("last_turn_id", previous[-1]["id"]) != previous[-1]["id"]:
@@ -981,9 +1005,14 @@ def dispatch(
         )
         if not updated.rowcount:
             raise ValueError("Refresh stale session")
-        if session["status"] == "completed" and lesson.get("flow") != "problem_first":
-            db.execute(
-                "UPDATE concepts SET mastery=3,mastery_level=5 WHERE id=?", (cid,)
+        if session["status"] == "completed" and (
+            lesson.get("flow") != "problem_first"
+            or lesson.get("grading", {}).get("passed")
+        ):
+            from . import learning_path
+
+            learning_path.complete(
+                db, course, cid, card=lesson.get("card"), timezone=args.get("timezone")
             )
         if "correct" in turns[0]["meta"]:
             from . import srs

@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+import codecs
+import errno
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,15 @@ from .capabilities import (
     infer_model_capabilities,
     model_summary,
     normalize_effort,
+)
+from .wire import (
+    AnswerStream,
+    Failed,
+    StreamOptionRejected,
+    TextFilter,
+    check_arguments,
+    check_text_error,
+    failure,
 )
 
 SERIAL = threading.Lock()
@@ -64,10 +75,6 @@ PRESETS = {
 SYSTEM = Path(os.environ.get("SYSTEMROOT", "")) / "System32"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-
-
-class Failed(Exception):
-    """Only fixed, non-sensitive messages reach the UI."""
 
 
 def npm_entry(shim):
@@ -718,10 +725,11 @@ def readonly(folder):
 
 
 def kill(proc):
-    if os.name == "nt" and getattr(proc, "_terminate_tree", lambda: False)():
+    terminate = getattr(proc, "_terminate_tree", None)
+    if terminate and terminate():
         proc.wait()
         return
-    if os.name == "nt":
+    if os.name == "nt" and proc.poll() is None:
         try:
             subprocess.run(
                 [str(SYSTEM / "taskkill.exe"), "/PID", str(proc.pid), "/T", "/F"],
@@ -732,7 +740,7 @@ def kill(proc):
             )
         except (OSError, subprocess.SubprocessError):
             pass
-    else:
+    elif os.name != "nt":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -754,6 +762,7 @@ def _child_group(proc):
     kernel = ctypes.WinDLL("kernel32")
     kernel.CreateJobObjectW.restype = HANDLE
     group = HANDLE(kernel.CreateJobObjectW(None, None))
+    assigned = False
     try:
         assigned = group and kernel.AssignProcessToJobObject(
             group, HANDLE(proc._handle)
@@ -762,6 +771,9 @@ def _child_group(proc):
             proc._terminate_tree = lambda: kernel.TerminateJobObject(group, 1)
         yield
     finally:
+        if assigned:
+            # A successful launcher can leave helpers holding files or pipes.
+            kernel.TerminateJobObject(group, 1)
         proc._terminate_tree = None
         if group:
             kernel.CloseHandle(group)
@@ -796,34 +808,79 @@ def invoke(
                         proc.stdin.write(stdin)
             except BrokenPipeError:
                 pass
+            except OSError as exc:
+                # Windows can report EINVAL when a launcher exits before reading
+                # all of stdin. Preserve its stderr and exit-code classification.
+                if os.name != "nt" or exc.errno != errno.EINVAL:
+                    raise
 
-        def read(pipe, emit=None):
+        emit = None if probe else on_delta
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        ready = bytearray()
+        ready_lock = threading.Lock()
+        received_at = 0.0
+
+        def read(pipe):
+            nonlocal received_at
             output = bytearray()
-            while line := pipe.readline(8 * 1024 * 1024 + 1):
-                if len(output) + len(line) > 8 * 1024 * 1024:
+            # read1 returns the available bytes after a single pipe read. A
+            # lecture may run for minutes before the first newline is printed.
+            while chunk := pipe.read1(16384):
+                if len(output) + len(chunk) > 8 * 1024 * 1024:
                     raise Failed("CLI response too large")
-                output.extend(line)
-                if emit and not cancel.is_set():
-                    emit(line.decode("utf-8", "replace"))
+                output.extend(chunk)
+                if emit and pipe is proc.stdout:
+                    with ready_lock:
+                        if not ready:
+                            received_at = time.monotonic()
+                        ready.extend(chunk)
             return bytes(output)
+
+        def flush(final=False):
+            # Dispatch on the calling thread, keeping its cancellation context
+            # and coalescing tiny writes (including CR/LF) into one UI update.
+            if not emit or cancel.is_set():
+                return
+            with ready_lock:
+                if (
+                    not final
+                    and ready
+                    and not ready.endswith(b"\n")
+                    and time.monotonic() - received_at < 0.003
+                ):
+                    return
+                part = decoder.decode(ready, final=final)
+                ready.clear()
+            if part:
+                emit(part)
 
         # Drain both pipes while writing: even a blocked stdin must be cancellable.
         writer = pool.submit(write)
-        stdout = pool.submit(read, proc.stdout, None if probe else on_delta)
+        stdout = pool.submit(read, proc.stdout)
         stderr = pool.submit(read, proc.stderr)
         pending = {writer, stdout, stderr}
+        terminate = getattr(proc, "_terminate_tree", None)
         try:
             while pending or proc.poll() is None:
                 if cancel.is_set() or time.monotonic() >= deadline:
                     raise Failed("Cancelled" if cancel.is_set() else "CLI timeout")
+                if terminate and proc.poll() is not None:
+                    # npm's root may finish while detached helpers still have
+                    # inherited write handles. Let the readers drain and see EOF.
+                    terminate()
+                    terminate = None
                 if pending:
                     done, pending = wait(
-                        pending, timeout=0.04, return_when=FIRST_EXCEPTION
+                        pending, timeout=0.025, return_when=FIRST_EXCEPTION
                     )
                     for future in done:
                         future.result()
                 else:
                     cancel.wait(0.02)
+                flush()
+            flush(final=True)
+            if cancel.is_set():
+                raise Failed("Cancelled")
         except BaseException:
             kill(proc)
             raise
@@ -839,27 +896,12 @@ def invoke(
         if account and not out.strip() and "status" in args:
             out = err
         if proc.returncode:
-            # Classify stderr without forwarding any of it (may contain keys, prompts, paths).
-            diagnostic = err.decode("utf8", "replace")
-            if _SIGN_IN.search(diagnostic) or re.search(
-                r"authenticat|\b403\b|认证失败|登录过期", diagnostic, re.I
-            ):
-                raise Failed("CLI authentication required")
-            if re.search(
-                r"\b429\b|rate[ _-]?limit|too many requests|限流|请求过于频繁",
-                diagnostic,
-                re.I,
-            ):
-                raise Failed("CLI rate limited")
-            if re.search(r"timed?\s*out|超时", diagnostic, re.I):
-                raise Failed("CLI timeout")
-            if re.search(
-                r"network error|econnreset|connection (?:reset|refused)|网络异常|网络错误",
-                diagnostic,
-                re.I,
-            ):
-                raise Failed("CLI network error")
-            raise Failed(f"CLI failed (exit {proc.returncode})")
+            # Some CLIs report account errors as JSON on stdout, not stderr.
+            check_arguments(err[:4096].decode("utf8", "replace"))
+            diagnostic = (err[-8192:] + b"\n" + out[-8192:]).decode("utf8", "replace")
+            raise failure(diagnostic, f"CLI failed (exit {proc.returncode})")
+        if not probe and not account and not out.strip() and err.strip():
+            raise failure(err[-8192:].decode("utf8", "replace"), "Empty response")
         return (out + (err if probe else b"")).decode("utf-8", "replace")
 
 
@@ -894,9 +936,35 @@ class _DoubaoOutput:
 
     def __init__(self):
         self.started = False
+        self.pending = ""
+
+    def feed(self, text):
+        if self.started:
+            return text
+        text = self.pending + text
+        self.pending = ""
+        end = text.rfind("\n") + 1
+        answer = self.clean(text[:end])
+        remainder = text[end:]
+        if self.started:
+            return answer + remainder
+        # Only a possible session header or launcher banner needs a newline.
+        # Plain text can be shown immediately, including Chinese without spaces.
+        prefix = remainder.lstrip().lower()
+        if (
+            not prefix
+            or prefix.startswith(("{", "[", "("))
+            or (
+                "init modules take times".startswith(prefix)
+                or prefix.startswith("init modules take times")
+            )
+        ):
+            self.pending = remainder
+            return answer
+        self.started = True
+        return answer + remainder
 
     def clean(self, text):
-        # invoke() emits complete stdout lines, including the last unterminated one.
         start = 0
         while start < len(text) and not self.started:
             end = text.find("\n", start)
@@ -923,12 +991,23 @@ def _agy_response(text):
             response = result.get("response")
             if isinstance(response, str):
                 return response.strip()
-    raise Failed("Invalid CLI response")
+    raise failure(event)
 
 
 class CliSubprocessProvider:
-    def __init__(self, name, cfg, model, timeout, effort="", *, custom_path=""):
+    def __init__(
+        self,
+        name,
+        cfg,
+        model,
+        timeout,
+        effort="",
+        *,
+        custom_path="",
+        stream_events=False,
+    ):
         self.custom_path = custom_path
+        self.stream_events = stream_events
         self.cfg = (
             cfg
             if name == "cli"
@@ -992,6 +1071,12 @@ class CliSubprocessProvider:
                 cfg = self.cfg
                 mode = cfg.get("input_mode", "stdin")
                 args = list(cfg.get("args", []))
+                events = (
+                    probe_args is None
+                    and on_delta is not None
+                    and self.name in PRESETS
+                    and (self.stream_events or self.name == "agy")
+                )
                 if probe_args is not None:
                     args = probe_args
                 elif self.name in PRESETS:
@@ -1104,32 +1189,73 @@ class CliSubprocessProvider:
                             env["XDG_DATA_HOME"] = str(home)
                             if sys.platform == "darwin":
                                 env["HOME"] = str(home)
-                command = [*command, *args]
                 doubao = self.name == "doubao" and probe_args is None
-                stream = _DoubaoOutput() if doubao and on_delta else None
+                plain = [*command, *args]
+                if events:
+                    if doubao:
+                        args[args.index("--output-format") + 1] = "stream-json"
+                        # Older releases default to text and have no format flag.
+                        at = plain.index("--output-format")
+                        del plain[at : at + 2]
+                    elif self.name == "claude":
+                        args += [
+                            "--verbose",
+                            "--output-format",
+                            "stream-json",
+                            "--include-partial-messages",
+                        ]
+                    elif self.name == "codex":
+                        args.insert(1, "--json")
+                command = [*command, *args]
+                stream = _DoubaoOutput() if doubao and on_delta and not events else None
+                frames = AnswerStream(self.name, on_delta) if events else None
+                clean = TextFilter()
 
                 def publish(line):
+                    if cancel.is_set():
+                        return
+                    if frames:
+                        return frames.feed(line)
                     if cfg.get("strip_ansi", True):
-                        line = ANSI.sub("", line)
+                        line = clean.feed(line)
                     if stream:
-                        line = stream.clean(line)
+                        line = stream.feed(line)
                     if line:
                         on_delta(line)
 
-                with readonly(cwd):
+                def call(argv):
                     if cancel.is_set():
                         raise Failed("Cancelled")
-                    text = invoke(
-                        command,
+                    if time.monotonic() >= deadline:
+                        raise Failed("CLI timeout")
+                    return invoke(
+                        argv,
                         stdin,
                         cwd,
                         env,
                         deadline - time.monotonic(),
                         cancel,
                         probe=probe_args is not None,
-                        # agy stdout is private protocol traffic, not answer text.
-                        on_delta=publish if on_delta and self.name != "agy" else None,
+                        on_delta=publish if on_delta else None,
                     )
+
+                with readonly(cwd):
+                    try:
+                        text = call(command)
+                    except StreamOptionRejected:
+                        # Retry only a rejected display flag with no model frames.
+                        # The original isolation, model and stdin stay intact.
+                        # AGY's private stdin protocol requires paired JSON output.
+                        if (
+                            not frames
+                            or frames.seen
+                            or self.name == "agy"
+                            or "".join(frames.partial).strip()
+                        ):
+                            raise
+                        frames = None
+                        stream = _DoubaoOutput() if doubao else None
+                        text = call(plain)
                 # A helper may briefly keep the empty Windows cwd open.
                 if os.name == "nt" and helper:
                     for _ in range(10):
@@ -1138,16 +1264,27 @@ class CliSubprocessProvider:
                             break
                         except PermissionError:
                             time.sleep(0.05)
-                if self.name == "agy" and probe_args is None:
-                    text = _agy_response(text)
-                    if on_delta and not cancel.is_set():
-                        publish(text)
+                if cancel.is_set():
+                    raise Failed("Cancelled")
+                if frames:
+                    if not frames.partial and text:
+                        frames.feed(text)
+                    return frames.finish()
                 if cfg.get("strip_ansi", True):
-                    text = ANSI.sub("", text)
+                    text = TextFilter().feed(text)
+                if self.name == "agy" and probe_args is None:
+                    return TextFilter().feed(_agy_response(text))
                 if doubao:
                     text = _DoubaoOutput().clean(text)
                     if not text.strip():
                         raise Failed("Invalid CLI response")
+                    check_text_error(text)
+                    if (
+                        stream
+                        and stream.pending
+                        and (tail := stream.clean(stream.pending))
+                    ):
+                        on_delta(tail)
                 return text
         finally:
             if probe_args is None:

@@ -20,6 +20,7 @@ _ACTIVE_STUDY = frozenset(
     "drill practice next submit-intuition grade confidence variant tag practice_reveal "
     "priority_queue review flashcards t0_attempt evergreen srs_optimize assess mastery "
     "lesson_start tutor_start tutor_next tutor_hint tutor_reveal tutor_reply tutor_followup "
+    "tutor_live placement "
     "mock_create mock_save mock_submit mock_adjudicate teach rethink followup generate "
     "lens_run explain diagnose vision_solve vision_save little_ask quick_capture study_cards".split()
 )

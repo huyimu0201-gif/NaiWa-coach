@@ -61,8 +61,18 @@ def course(tmp_path):
         yield db
 
 
-def test_single_priority_and_timeboxes(course, tmp_path):
-    db = course
+@pytest.fixture
+def reviewed_course(course):
+    # Capacity / deferral assertions refer to released question cards.
+    for qid in range(1, 5):
+        srs._ensure(course, "Lab", qid, qid, "question", "front", "back", "ref")
+    course.execute("UPDATE srs_cards SET due_at='2000-01-01' WHERE course='Lab'")
+    course.commit()
+    return course
+
+
+def test_single_priority_and_timeboxes(reviewed_course, tmp_path):
+    db = reviewed_course
     # The API uses the wall clock. Fix the no-exam baseline for exact weights.
     db.execute("UPDATE courses SET exam=NULL WHERE name='Lab'")
     db.commit()
@@ -96,8 +106,8 @@ def test_single_priority_and_timeboxes(course, tmp_path):
     assert priority.build(db, "Elsewhere", {}, now=NOW)["total"] == 0
 
 
-def test_missed_days_rebase_without_mutation_or_backlog_spike(course):
-    db = course
+def test_missed_days_rebase_without_mutation_or_backlog_spike(reviewed_course):
+    db = reviewed_course
     args = dict(minutes=6, timezone="UTC")
     before = db.total_changes
     plan = priority.build(db, "Lab", args, calendar=True, now=NOW)
@@ -131,8 +141,8 @@ def test_missed_days_rebase_without_mutation_or_backlog_spike(course):
     assert db.total_changes == before
 
 
-def test_non_exam_material_is_deferred_until_finals_clear(course):
-    db = course
+def test_non_exam_material_is_deferred_until_finals_clear(reviewed_course):
+    db = reviewed_course
     result = priority.build(db, "Lab", dict(minutes=120), now=NOW)
     assert 1 not in [q["question_id"] for q in result["queue"]]
     (held,) = result["postponed"]

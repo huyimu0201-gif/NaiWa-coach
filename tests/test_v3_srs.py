@@ -83,8 +83,10 @@ def test_exam_compression_is_reversible_and_timezone_aware(run, tmp_path):
     assert datetime.fromisoformat(reviewed["due_at"]) > datetime.now(UTC)
 
 
-def test_queue_scope_and_validation_rollback(run, tmp_path):
+def test_queue_scope_and_validation_rollback(run, tmp_path, learned_deck):
     cards = run("flashcards")["cards"]
+    assert run("review_queue")["cards"] == []
+    learned_deck()
     first = cards[0]["id"]
     assert len(run("review_queue", limit=1)["cards"]) == 1
     with pytest.raises(LookupError):
@@ -195,7 +197,9 @@ def test_anki_repeat_export_updates_without_new_identity(run, tmp_path):
     assert first != second and any("&lt;title&gt; &amp; 4" in r[3] for r in second)
 
 
-def test_unrevealed_micro_quiz_not_in_queue_or_package(run, tmp_path):
+def test_unrevealed_micro_quiz_not_in_queue_or_package(run, tmp_path, learned_deck):
+    # Even a previously passed lesson may not expose an unrevealed answer.
+    learned_deck()
     cid = run("outline")["concepts"][0]["id"]
     with closing(connect(tmp_path)) as db, db:
         sid = db.execute(

@@ -1,0 +1,738 @@
+"""A source-scoped textbook plan, then compact assignments against that fixed plan.
+
+The model sees no paths, answers or database keys. Source aliases and question
+ownership are expanded locally, after all model I/O, in one graph transaction.
+"""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from hashlib import sha256
+import heapq
+import json
+import re
+
+from . import ai_index, indexing, material_tier, outline, providers
+
+MAX_TOPICS = 64
+MAX_BATCH = 128
+PLAN = """你是课程主编。通览本课程的全局词频与代表材料，先编出一部教材的统一章节骨架。
+pages 是各知识点和题目的代表性片段。q=1 是真实题干。w 越大表示真题、考试重点或重复出现的证据越多。
+按学科先修关系从原理到应用排序，结合同义概念和跨材料线索，将高频考点及前置知识讲完整。
+章名和考点名都必须是具体的学科内容，严禁按文件、文件夹、课件、PPT、讲义、法规、题库、
+笔记或其他资料类型分章。仅输出一个 JSON 对象
+{"concepts":[{"chapter":"章名","title":"唯一考点名","stars":3,"prereqs":["前面的考点名"]}]}。
+章内可含多个考点。通常 4–12 章，考点总数不超过 limit，资料少时宁少勿凑。stars 为 1–3。
+不要输出页码、例题、说明或答案。"""
+ASSIGN = """把 pages 的材料片段和题干按学科含义归到既有考点。catalog 每行是[编号,章名,考点名]。
+忽略资料形式和顺序。每项选一个最直接的考点，不得创建新章、解题或改写题干。
+仅返回 JSON 对象 {"assign":[[片段id,考点编号],...]}，每个输入 id 恰好出现一次，两个编号都用整数。"""
+
+
+def needed(db, course):
+    # Do not make the size cutoff depend on local map batch tuning.
+    rows = db.execute(
+        """SELECT p.file_id,EXISTS(SELECT 1 FROM active_questions q
+        WHERE q.page_id=p.id AND q.label='' AND q.parent IS NULL) bank
+        FROM active_pages p WHERE p.course=? LIMIT 17""",
+        (course,),
+    ).fetchall()
+    if len(rows) > 16 or len({r[0] for r in rows}) > 1 or any(r[1] for r in rows):
+        return True
+    return any(
+        providers.suspicious(tuple(page))
+        for page in db.execute(
+            "SELECT title,anchor,body FROM active_pages WHERE course=?", (course,)
+        )
+    )
+
+
+def _compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _digest(value):
+    return sha256(_compact(value).encode()).hexdigest()
+
+
+def _clean(value):
+    return " ".join(re.sub(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]", "", value).split())
+
+
+@dataclass(slots=True)
+class Unit:
+    title: str
+    cue: str
+    role: str
+    weight: int
+    parents: list[str]
+    pages: list[int] = field(default_factory=list)
+    questions: list[int] = field(default_factory=list)
+
+    def describe(self, number, width=76):
+        text = self.cue
+        if self.title and self.title not in text[:32]:
+            text = f"{self.title} · {text}"
+        if self.parents:
+            text = f"{self.title} ← {', '.join(self.parents)} · {self.cue}"
+        return dict(
+            id=number, text=text[:width], w=min(20, self.weight + len(self.pages) - 1)
+        )
+
+
+@dataclass
+class Sources:
+    units: dict[str, Unit] = field(default_factory=dict)
+    numbers: dict[int, int] = field(default_factory=dict)
+    mapped: dict[int, str] = field(default_factory=dict)
+    blocked: set[int] = field(default_factory=set)
+    excluded: int = 0
+
+    def add(self, key, unit, pid, qid=None):
+        canonical = self.units.setdefault(key, unit)
+        canonical.pages.append(pid)
+        if unit.weight > canonical.weight:
+            canonical.weight = unit.weight
+        if unit.role == "lecture":
+            canonical.role = unit.role
+        if qid is not None:
+            canonical.questions.append(qid)
+
+
+def _collect(db, course, cancel):
+    """Read active pages only. Never query solutions, analysis or attempted answers."""
+    layers = material_tier.source_layers(db, course)
+    tiers = dict(
+        db.execute("SELECT file_id,tier FROM file_tiers WHERE course=?", (course,))
+    )
+    questions = defaultdict(list)
+    for row in db.execute(
+        """SELECT id,page_id,stem,options,frequency FROM active_questions
+        WHERE course=? AND label='' AND parent IS NULL ORDER BY id""",
+        (course,),
+    ):
+        questions[row["page_id"]].append(row)
+    sources = Sources()
+    for row in indexing._rows(db, course):
+        if cancel.is_set():
+            raise ValueError("Cancelled")
+        pid, fid = row["id"], row["file_id"]
+        role = layers.get(fid, "reference")
+        if role == "ignore":
+            sources.excluded += 1
+            continue
+        sources.numbers[pid] = row["num"]
+        body = row["body"] or ""
+        page = row
+        if questions[pid]:
+            # On mixed pages only the actual lecture before the first item
+            # may be submitted in addition to the individual public stems.
+            # Without a reliable boundary the independent questions suffice.
+            first = questions[pid][0]["stem"] or ""
+            prefix = body.partition(first)[0] if first and first in body else ""
+            prefix = material_tier.public_text(prefix)
+            prefix = re.sub(
+                r"(?:Q(?:uestion)?\s*[:：]|\d+[.、])\s*$", "", prefix, flags=re.I
+            )
+            page = dict(row, body=prefix, anchor=row["title"])
+        item = indexing.map_page(page)
+        sources.mapped[pid] = _compact(item)
+        # Check the unabridged source before sampling. A suspect page may
+        # never contribute a term, sample, title or stem to another batch.
+        if providers.suspicious((body, row["title"], row["anchor"])):
+            sources.blocked.add(pid)
+            continue
+        title = _clean(item["title"]) if item["named"] else ""
+        if indexing.generic(title):
+            title = ""
+        final = tiers.get(fid) == "T0"
+        if questions[pid]:
+            for qid, _, stem, options, frequency in questions[pid]:
+                # Do not use only the page title. A real exam page often spans
+                # multiple chapters. Collapse exact repeats but keep every id.
+                cue = _clean(material_tier.public_text(stem))
+                options = _clean(material_tier.public_text(options))
+                if providers.suspicious((cue, options)):
+                    sources.blocked.add(pid)
+                    continue
+                key = _digest(("q", cue, options))
+                weight = (7 if final else 4) + min(6, max(1, frequency or 1))
+                sources.add(
+                    key,
+                    Unit(title[:32], f"{cue} {options}"[:200], "bank", weight, []),
+                    pid,
+                    qid,
+                )
+            if role != "lecture" or not page["body"].strip():
+                continue
+        cue = _clean(" · ".join(item["summary"]))
+        if not cue and not title:
+            sources.blocked.add(pid)
+            continue
+        key = _digest(("p", _clean(page["body"]) or title))
+        weight = max(item["stars"], 3 if role == "lecture" else 1, 6 if final else 1)
+        sources.add(
+            key, Unit(title[:56], cue[:240], role, weight, item["prereqs"]), pid
+        )
+    return sources
+
+
+def _representatives(units):
+    """A weighted vocabulary over *all* units plus diverse exemplars, not a prefix."""
+    words = Counter()
+    best = {}
+    for i, unit in enumerate(units):
+        weight = min(20, unit.weight + len(unit.pages) - 1)
+        terms = list(dict.fromkeys(indexing._terms(f"{unit.title} {unit.cue}")))
+        for word in terms[:40]:
+            words[word] += weight
+            if word not in best or units[best[word]].weight < unit.weight:
+                best[word] = i
+    seen = set()
+    # Reserve representation across roles as well as across the corpus.
+    by_role = defaultdict(list)
+    for i, unit in enumerate(units):
+        by_role[unit.role].append(i)
+    ordered = []
+    for role in ("lecture", "bank", "reference"):
+        picks = by_role[role]
+        if picks:
+            ordered.append(max(picks, key=lambda i: units[i].weight))
+    ordered.extend(best[w] for w, _ in words.most_common(32))
+    # Interleave the entire corpus, even when many terms share the same top page.
+    stride = max(1, (len(units) + 63) // 64)
+    ordered.extend(range(0, len(units), stride))
+    ordered.extend(range(len(units)))
+    result = []
+    for i in ordered:
+        if i not in seen:
+            seen.add(i)
+            result.append(i)
+    return words.most_common(40), result
+
+
+def _plan_request(units, budget):
+    terms, order = _representatives(units)
+    limit = min(MAX_TOPICS, max(1, budget // 140), len(units))
+    payload = dict(
+        protocol="course-v1",
+        stage="map",
+        limit=limit,
+        size=len(units),
+        terms=terms[: budget // 250],
+        pages=[],
+    )
+    room = budget - len(_compact(payload))
+    for i in order[:MAX_BATCH]:
+        entry = units[i].describe(i + 1, min(90, budget // 20))
+        if units[i].questions:
+            entry["q"] = 1
+        room -= len(_compact(entry)) + 1
+        if room < 0:
+            break
+        payload["pages"].append(entry)
+    if not payload["pages"]:
+        raise ai_index.Unavailable("模型上下文预算不足，请提高上下文上限")
+    return payload
+
+
+def _plan(obj):
+    """Normalize repeated topics and accept only backward prerequisites."""
+    entries = obj.get("concepts")
+    if not isinstance(entries, list) or not 0 < len(entries) <= MAX_TOPICS:
+        raise ValueError("Invalid plan")
+    topics = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid topic")
+        chapter, title = entry.get("chapter"), entry.get("title")
+        if any(
+            not isinstance(v, str) or not 0 < len(v) <= 120 for v in (chapter, title)
+        ):
+            raise ValueError("Invalid label")
+        chapter, title = _clean(chapter), _clean(title)
+        if (
+            indexing.generic(chapter)
+            or indexing.generic(title)
+            or providers.suspicious((title, chapter))
+        ):
+            raise ValueError("Invalid academic label")
+        stars = entry.get("stars", 2)
+        deps = entry.get("prereqs", [])
+        if (
+            type(stars) is not int
+            or stars not in (1, 2, 3)
+            or not isinstance(deps, list)
+            or any(not isinstance(v, str) for v in deps)
+        ):
+            raise ValueError("Invalid topic fields")
+        key = indexing._key(title)
+        if key in topics:
+            topics[key]["stars"] = max(stars, topics[key]["stars"])
+            continue
+        parents = [
+            topics[k]["title"] for v in deps if (k := indexing._key(v)) in topics
+        ]
+        topics[key] = dict(
+            title=title,
+            chapter=chapter,
+            stars=stars,
+            prereqs=list(dict.fromkeys(parents)),
+        )
+    return {"concepts": list(topics.values())}
+
+
+def _assignment(obj, pending, size):
+    """Only unambiguous in-batch pairs can settle a source."""
+    pairs = obj.get("assign")
+    if not isinstance(pairs, list):
+        raise ValueError("Expected assignments")
+    result, conflict = {}, set()
+    for pair in pairs:
+        if not isinstance(pair, list) or len(pair) != 2:
+            continue
+        source, target = pair
+        if (
+            type(source) is not int
+            or source not in pending
+            or type(target) is not int
+            or not 1 <= target <= size
+        ):
+            continue
+        if source in result and result[source] != target:
+            conflict.add(source)
+        result[source] = target
+    for source in conflict:
+        result.pop(source)
+    return result
+
+
+def _local_plan(units):
+    """Preserve explicit anchor evidence when there is no usable planner."""
+    _, order = _representatives(units)
+    candidates, frequencies = {}, Counter()
+    for i in order:
+        unit = units[i]
+        title = (
+            unit.title or re.split(r"[。；：？，.!?·]", unit.cue, maxsplit=1)[0][:32]
+        )
+        if not unit.title:
+            title = re.sub(
+                r"的?(?:案例|例题|example)[ _-]*\d+$", "", title, flags=re.I
+            ).strip()
+        if indexing.generic(title):
+            continue
+        key = indexing._key(title)
+        candidates.setdefault(key, (title, unit))
+        frequencies[key] += (unit.weight + 8 * bool(unit.title)) * len(unit.pages)
+    chosen = set(heapq.nlargest(MAX_TOPICS, candidates, key=frequencies.get))
+    names = [candidates[k][0] for k in chosen if not candidates[k][1].questions]
+    # A question asking for an explicitly named concept is evidence for that
+    # concept, not a new standalone chapter named after the whole question.
+    chosen = {
+        k
+        for k in chosen
+        if not candidates[k][1].questions
+        or not any(name.casefold() in candidates[k][1].cue.casefold() for name in names)
+    }
+    # Parents first. Every edge comes from source annotations.
+    result = []
+    emitted = set()
+
+    def emit(key):
+        if key not in chosen or key in emitted:
+            return
+        emitted.add(key)
+        title, unit = candidates[key]
+        for name in unit.parents:
+            emit(indexing._key(name))
+        result.append(
+            dict(
+                title=title,
+                chapter=title,
+                stars=min(3, unit.weight),
+                prereqs=unit.parents,
+            )
+        )
+
+    for key in candidates:
+        emit(key)
+    return _plan(dict(concepts=result))["concepts"] if result else []
+
+
+def _nearest(unit, catalog):
+    """Positive lexical evidence is required, even if a single topic remains."""
+    text = f"{unit.title} {unit.cue}"
+    terms = set(indexing._terms(text))
+    best, winner = 0.0, None
+    for i, (name, target) in enumerate(catalog, 1):
+        if unit.title == name:
+            return i
+        score = len(target & terms) / max(1, len(target))
+        if name.casefold() in text.casefold():
+            score += 1 + len(name) / 1000
+        if score > best:
+            best, winner = score, i
+    return winner if best >= 0.25 else None
+
+
+def _batches(units, topics, budget, assignments):
+    if len(assignments) == len(units):
+        return
+    catalog = [[i, node["chapter"], node["title"]] for i, node in enumerate(topics, 1)]
+    payload = dict(protocol="course-v1", stage="reduce", catalog=catalog)
+    available = budget - len(_compact(payload)) - 15
+    if available < 120:
+        raise ai_index.Unavailable("模型上下文不足以容纳课程大纲，请提高上下文上限")
+    rows = []
+    room = available
+    for i, unit in enumerate(units, 1):
+        if i in assignments:
+            continue
+        row = unit.describe(i, min(76, available // 4))
+        cost = len(_compact(row)) + 1
+        if rows and (room < cost or len(rows) >= MAX_BATCH):
+            yield dict(payload, pages=rows)
+            room, rows = available, []
+        rows.append(row)
+        room -= cost
+    if rows:
+        yield dict(payload, pages=rows)
+
+
+class Checkpoints:
+    """Commit only validated, route-independent data. No writer spans a call."""
+
+    def __init__(self, db, data, course, cancel, counts):
+        self.db, self.data, self.course = db, data, course
+        self.cancel, self.counts = cancel, counts
+
+    def _key(self, instruction, payload):
+        return (
+            self.course,
+            "course-" + payload["stage"],
+            _digest((instruction, payload)),
+        )
+
+    def _read(self, key):
+        row = self.db.execute(
+            "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?", key
+        ).fetchone()
+        if row:
+            try:
+                obj = json.loads(row[0])
+                if isinstance(obj, dict):
+                    return obj
+            except (ValueError, RecursionError):
+                pass
+        return {}
+
+    def _save(self, key, value):
+        if self.cancel.is_set():
+            raise ValueError("Cancelled")
+        self.db.execute(
+            "INSERT OR REPLACE INTO ai_batches VALUES(?,?,?,?)",
+            (*key, _compact(value)),
+        )
+        self.db.commit()
+
+    def _call(self, instruction, payload, validate):
+        for attempt in range(len(ai_index.RETRY_DELAYS) + 1):
+            if self.cancel.is_set():
+                raise ValueError("Cancelled")
+            try:
+                self.counts["model_calls"] += 1
+                reply = ai_index.generate_json(
+                    self.data, payload, self.cancel, instruction
+                )
+                try:
+                    return validate(reply)
+                except ValueError as exc:
+                    raise ai_index.Unavailable(
+                        "分章模型回复格式不完整", split=True
+                    ) from exc
+            except ai_index.Unavailable as exc:
+                if self.cancel.is_set():
+                    raise ValueError("Cancelled") from None
+                if (
+                    not exc.retry
+                    or attempt == len(ai_index.RETRY_DELAYS)
+                    or (exc.split and instruction == ASSIGN)
+                ):
+                    raise
+                if self.cancel.wait(exc.delay(attempt)):
+                    raise ValueError("Cancelled") from None
+
+    def plan(self, payload):
+        key = self._key(PLAN, payload)
+        try:
+            result = _plan(self._read(key))
+            self.counts["reused_batches"] += 1
+        except ValueError:
+            result = self._call(PLAN, payload, _plan)
+            self._save(key, result)
+            self.counts["new_batches"] += 1
+        return result["concepts"]
+
+    def assign(self, payload, assignments):
+        key = self._key(ASSIGN, payload)
+        pending = {p["id"]: p for p in payload["pages"]}
+        size = len(payload["catalog"])
+        saved = self._read(key)
+        resolved = {}
+        if saved:
+            try:
+                resolved = _assignment(saved, pending, size)
+            except ValueError:
+                pass
+        if resolved:
+            self.counts["reused_batches"] += 1
+            assignments.update(resolved)
+        for source in resolved:
+            pending.pop(source)
+        written = False
+
+        def settle(rows, depth=0):
+            nonlocal written
+            if not rows:
+                return
+            current = {p["id"] for p in rows}
+            try:
+                matches = self._call(
+                    ASSIGN,
+                    dict(payload, pages=rows),
+                    lambda result: _assignment(result, current, size),
+                )
+            except ai_index.Unavailable as exc:
+                # Quota, authentication and persistent throttling are global.
+                # An isolated malformed response, oversize request or network
+                # hiccup can instead be repaired without touching other batches.
+                if not exc.retry or exc.limited:
+                    raise
+                if not exc.split:
+                    return
+                matches = {}
+            if matches:
+                resolved.update(matches)
+                assignments.update(matches)
+                for source in matches:
+                    del pending[source]
+                if depth:
+                    self.counts["repaired_pages"] += len(matches)
+                self._save(key, {"assign": sorted(resolved.items())})
+                if not written:
+                    self.counts["new_batches"] += 1
+                    written = True
+            if depth >= 2:
+                return
+            missing = [p for p in rows if p["id"] in pending]
+            if not matches and len(missing) > 4:
+                half = len(missing) // 2
+                settle(missing[:half], depth + 1)
+                settle(missing[half:], depth + 1)
+            elif missing:
+                settle(missing, depth + 1)
+
+        settle(list(pending.values()))
+        return len(resolved)
+
+
+def _graph(sources, topics, assignments, counts):
+    """Expand aliases and partition mixed banks while retaining page citations."""
+    pages = defaultdict(dict)
+    question_topics, isolated, local = {}, set(sources.blocked), set()
+    unassigned = set()
+    vocabulary = [
+        (node["title"], set(indexing._terms(node["title"] + " " + node["chapter"])))
+        for node in topics
+    ]
+    rank = {"lecture": 0, "reference": 1, "bank": 2}
+    for i, unit in enumerate(sources.units.values(), 1):
+        chosen = assignments.get(i)
+        if chosen is None:
+            chosen = _nearest(unit, vocabulary)
+            local.update(unit.pages)
+        if chosen is None:
+            isolated.update(unit.pages)
+            unassigned.update(unit.questions)
+            continue
+        topic = topics[chosen - 1]
+        if unit.questions:
+            # Genuine repeated exam evidence has more weight than a predicted star.
+            topic["stars"] = max(
+                topic["stars"], 3 if unit.weight >= 7 or len(unit.questions) > 1 else 2
+            )
+            question_topics.update(dict.fromkeys(unit.questions, topic["title"]))
+        for pid in unit.pages:
+            pages[chosen][pid] = min(pages[chosen].get(pid, 3), rank[unit.role])
+    used = {topics[i - 1]["title"] for i in pages}
+    nodes = []
+    for i, topic in enumerate(topics, 1):
+        if i not in pages:
+            continue
+        deps = [name for name in topic["prereqs"] if name in used]
+        nodes.append(
+            dict(topic, pages=sorted(pages[i], key=pages[i].get), prereqs=deps)
+        )
+    if isolated:
+        title = "待核对的原页"
+        while title in used:
+            title += " ·"
+        question_topics.update(dict.fromkeys(unassigned, title))
+        nodes.append(
+            dict(
+                title=title,
+                chapter="待核对",
+                pages=sorted(isolated),
+                stars=1,
+                prereqs=[],
+            )
+        )
+    counts["isolated_pages"] = len(isolated)
+    counts["local_pages"] = len(local - isolated)
+    return nodes, question_topics
+
+
+def compile_course(db, data, course, args, progress, cancel, *, local=False):
+    """Build one plan before assigning any source. A rerun can change provider."""
+    progress("map", 0, 1, "")
+    version = db.execute("PRAGMA data_version").fetchone()[0]
+    sources = _collect(db, course, cancel)
+    units = list(sources.units.values())
+    total = len(units)
+    counts = dict(
+        new_batches=0,
+        reused_batches=0,
+        model_calls=0,
+        isolated_pages=0,
+        repaired_pages=0,
+        local_pages=0,
+        exact_units=0,
+        duplicates=sum(len(u.pages) - 1 for u in units),
+        ignored_pages=sources.excluded,
+        units=total,
+    )
+    trace = [
+        dict(kind="page", page_id=pid, num=num)
+        for pid, num in list(sources.numbers.items())[:8]
+    ] or [dict(kind="local")]
+    assignments = {}
+    topics = []
+    warning, paused = "", False
+    ai = not local and not args.get("offline")
+    if units and ai:
+        writer = Checkpoints(db, data, course, cancel, counts)
+        try:
+            budget = min(20000, providers.settings(data)["context_limit"])
+            topics = writer.plan(_plan_request(units, budget))
+            progress("map", 1, 1, "")
+            # An exact explicit anchor already names its canonical topic.
+            # Unlabeled pages and individual questions still need a decision.
+            named = {indexing._key(t["title"]): i for i, t in enumerate(topics, 1)}
+            for i, unit in enumerate(units, 1):
+                if (
+                    unit.title
+                    and not unit.questions
+                    and (k := indexing._key(unit.title)) in named
+                ):
+                    assignments[i] = named[k]
+            counts["exact_units"] = processed = len(assignments)
+            failures = 0
+            progress("reduce", processed, total, "")
+            for payload in _batches(units, topics, budget, assignments):
+                if cancel.is_set():
+                    raise ValueError("Cancelled")
+                completed = writer.assign(payload, assignments)
+                failures = 0 if completed else failures + 1
+                if failures == 2:
+                    raise ai_index.Unavailable(
+                        "模型连续两批未能归并，请检查模型输出格式或网络"
+                    )
+                processed += len(payload["pages"])
+                progress("reduce", processed, total, "")
+        except ai_index.Unavailable as exc:
+            paused = True
+            checkpoint = (
+                "已保留分章断点，"
+                if counts["new_batches"] or counts["reused_batches"]
+                else ""
+            )
+            warning = f"{exc}。{checkpoint}可切换模型后再次选择 AI 分章继续。"
+    elif not local:
+        warning = (
+            "offline 模式未调用模型，使用本地分章。"
+            if args.get("offline")
+            else "没有可发送的有效页面。"
+        )
+    else:
+        progress("map", 1, 1, "")
+        progress("reduce", 0, total, "")
+    if cancel.is_set():
+        raise ValueError("Cancelled")
+    if not topics:
+        topics = _local_plan(units)
+    nodes, question_topics = _graph(sources, topics, assignments, counts)
+    if local:
+        progress("reduce", total, total, "")
+    mode = "ai" if assignments else "auto"
+    if counts["isolated_pages"]:
+        warning += f" {counts['isolated_pages']} 页未能可靠归类，已单独标记为待核对。"
+    if counts["local_pages"] and ai:
+        warning += f" {counts['local_pages']} 页采用本地关键词匹配。"
+    result = dict(
+        mode=mode,
+        pages=len(sources.numbers),
+        trace=trace,
+        paused=paused,
+        warning=warning.strip(),
+        batches=counts["new_batches"] + counts["reused_batches"],
+        **counts,
+    )
+    if not local:
+        result["requested_mode"] = "ai"
+    progress("publish", 0, 1, "")
+    if cancel.is_set():
+        raise ValueError("Cancelled")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if db.execute("PRAGMA data_version").fetchone()[0] != version:
+            if _collect(db, course, cancel) != sources:
+                raise ValueError("Sources changed while indexing")
+        prior = db.execute(
+            """SELECT count(*) n, max(origin='model') compiled FROM concepts
+            WHERE course=? AND active""",
+            (course,),
+        ).fetchone()
+        if not nodes or (prior["compiled"] and (paused or not assignments)):
+            # An interrupted recompile should not erase a good published course.
+            result["concepts"] = prior["n"]
+            result["published"] = False
+            if prior["compiled"]:
+                result["warning"] += " 保留原有课程目录。"
+        else:
+            all_ids = set(sources.numbers)
+            if {pid for node in nodes for pid in node["pages"]} != all_ids:
+                raise ValueError("Incomplete course coverage")
+            final = outline.replace(
+                db,
+                course,
+                nodes,
+                all_ids,
+                question_topics=question_topics,
+                origin="model" if assignments else "auto",
+            )
+            db.executemany(
+                """INSERT INTO page_maps(page_id,summary,applied) VALUES(?,?,1)
+                ON CONFLICT(page_id) DO UPDATE SET applied=1,summary=excluded.summary
+                WHERE NOT applied OR summary != excluded.summary""",
+                sources.mapped.items(),
+            )
+            result["concepts"] = len(final["concepts"])
+            result["published"] = True
+        if cancel.is_set():
+            raise ValueError("Cancelled")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    progress("publish", 1, 1, "")
+    return result

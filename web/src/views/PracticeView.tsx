@@ -409,8 +409,13 @@ export function PracticeView({
     const version = courseVersion.current;
     setGeneratingCards(true);
     try {
-      const res = await apiPost<{ cards: SrsCard[] }>('flashcards', { course });
+      const res = await apiPost<{ cards: SrsCard[] }>('flashcards', { course, learned_only: true });
       if (version !== courseVersion.current) return;
+      if (!res.cards.length) {
+        toast.info(lang === 'zh' ? '学通第一节后，就可以为它补充推理和迁移闪卡。'
+          : 'Pass a lesson to add reasoning and transfer cards for it.');
+        return;
+      }
       notifyProgress();
       playSound('crystal');
       toast.success(
@@ -911,7 +916,7 @@ export function PracticeView({
               onClick={handleGenerateFlashcards}
             >
               {generatingCards ? <Loader2 className="animate-spin" size={15} /> : <Sparkles size={15} />}
-              {zh ? '生成闪卡' : 'Make cards'}
+              {zh ? '补充已学闪卡' : 'Add learned cards'}
             </button>
           </div>}
         </header>
@@ -942,7 +947,8 @@ export function PracticeView({
                   : zh ? '到期卡片已清空' : 'All caught up'}
             </h2>
             <p className="study-caption">
-              {zh ? '可以生成新卡，或回到分步练习。' : 'Generate new cards or return to practice.'}
+              {zh ? '学通小节后，核心知识、易错点和关联原题会自动加入复习。'
+                : 'Passed lessons add key ideas, pitfalls and linked questions automatically.'}
             </p>
             <button type="button" className="study-secondary" onClick={() => setSubTab('drill')}>
               {zh ? '回到练习' : 'Practice'} <ArrowRight size={16} />

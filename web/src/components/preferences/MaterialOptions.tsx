@@ -87,8 +87,7 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
       <div className="nw-form-radio-row" role="group" aria-label={zh ? '分章方式' : 'Index mode'}>
         {([
           ['auto', '本地自动', 'Local rules'],
-          ['directory', '按目录', 'By folder'],
-          ['ai', 'AI 分章', 'AI index'],
+          ['ai', 'AI 全局分章', 'AI course compiler'],
         ] as const).map(([value, cn, en]) => (
           <button key={value} type="button" aria-pressed={mode === value} className="nw-form-button"
             data-testid={`${task}-index-${value}`} onClick={() => setMode(value)}>
@@ -99,9 +98,10 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
       {mode === 'ai' ? (
         settings && modelProvider(settings, 'index') !== 'offline'
           ? <p className="nw-form-note warn">
-            {zh ? 'AI 分章会将资料文件名、相对路径、抽样内容、页面摘要和已有目录发送至 '
-              : 'AI indexing sends file names, relative paths, samples, page summaries and the existing outline to '}
+            {zh ? '按真题与先修关系编排课程。相对路径、文件名、资料分类、抽样内容、题干、页面摘要和大纲会发送至 '
+              : 'Build a prerequisite-based course. Relative paths, filenames, classifications, samples, question text, summaries and outline go to '}
             <bdi>{destination(settings, 'index', lang)}</bdi>
+            {zh ? '。中断后可切换模型，再选「重新分章 → AI 全局分章」接续。' : '. Re-index with AI to resume, even after switching providers.'}
           </p>
           : <p className="nw-form-help">{zh ? '索引模型尚未启用，若没有可复用结果，将使用本地规则。'
             : 'The indexing model is off. Local rules apply if no previous results can be reused.'}</p>
@@ -150,7 +150,7 @@ export function announceResult(stats: Stats, lang: Lang) {
   if (paper) summary.push(zh ? `试卷识别 ${paper.recognized_pages ?? 0} 页，缓存 ${paper.cached_scans ?? 0}，未读 ${paper.unreadable_pages ?? 0}`
     : `Paper scans ${paper.recognized_pages ?? 0}, cached ${paper.cached_scans ?? 0}, unreadable ${paper.unreadable_pages ?? 0}`);
   if (stats.missing_folders) summary.push(zh ? `${stats.missing_folders} 个目录离线，保留原内容` : `${stats.missing_folders} folders offline, contents kept`);
-  const message = [zh ? '处理完成' : 'Completed', ...summary].join(' · ');
+  const message = [stats.index?.paused ? zh ? '分章进度已保存' : 'Progress saved' : zh ? '处理完成' : 'Completed', ...summary].join(' · ');
   if (scans?.code || scans?.failed || paper?.unreadable_pages || stats.missing_folders || stats.warning) {
     toast.warning([message, stats.warning].filter(Boolean).join('\n'));
   } else toast.success(message);
@@ -172,6 +172,9 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
     [zh ? '已更新' : 'Updated', stats.updated], [zh ? '无变化' : 'Unchanged', stats.unchanged],
     [zh ? '图像页' : 'Scans', stats.ocr || undefined], [zh ? '已跳过' : 'Skipped', stats.skipped_noise || undefined],
     [zh ? '复用批次' : 'Reused', stats.index?.reused_batches || undefined],
+    [zh ? '去重页' : 'Duplicates', stats.index?.duplicates || undefined],
+    [zh ? '补齐页' : 'Repaired', stats.index?.repaired_pages || undefined],
+    [zh ? '局部兜底' : 'Local fallback', stats.index?.isolated_pages || undefined],
   ] as const;
   return (
     <section className="nw-form-card" role="status" data-testid="material-result">
@@ -201,6 +204,7 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
         : `${stats.missing_adapter} documents need a reader. Try DOCX or PPTX.`}</p>}
       {stats.new_t0_detected && <p className="nw-form-note">{zh ? '已发现新的 T0 必会资料。' : 'New T0 priority material detected.'}</p>}
       {(stats.warning || stats.index?.warning) && <p className="nw-form-note warn">{stats.warning || stats.index?.warning}</p>}
+      {stats.index?.paused && <p className="nw-form-note">{zh ? '已保存断点。切换索引模型后，在来源目录选择「重新分章 → AI 全局分章」继续。' : 'Progress saved. Switch models and choose Re-index → AI course compiler to resume.'}</p>}
       {candidates > 0 && onPapers && (
         <button type="button" className="nw-form-button" onClick={onPapers}>
           {zh ? `确认 ${candidates} 份候选试卷` : `Review ${candidates} candidate papers`}

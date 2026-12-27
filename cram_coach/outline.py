@@ -3,14 +3,64 @@
 import heapq
 import json
 from collections import defaultdict
+from pathlib import PurePosixPath
 
-from . import priority
+from . import material_tier, priority
+
+
+def subject_labels(db, nodes):
+    """Project legacy source labels without rewriting notes, history or locks."""
+    from . import indexing
+
+    unsuitable = indexing.generic
+
+    pending = {
+        n["id"]: n
+        for n in nodes
+        if not n.get("locked")
+        and n.get("origin") != "directory"
+        and (
+            unsuitable(n["chapter"]) or (n.get("section") and unsuitable(n["section"]))
+        )
+    }
+    if not pending:
+        return
+    # One indexed lookup per affected topic. No scan of the text of every
+    # page in a large merged chapter, and no unopened paper or retired file.
+    evidence = {
+        row[0]: tuple(row[1:])
+        for row in db.execute(
+            """SELECT j.value,p.title,p.filename,substr(p.body,1,360)
+            FROM json_each(?) j JOIN active_pages p ON p.id=(
+              SELECT cp.page_id FROM concept_pages cp JOIN active_pages a ON a.id=cp.page_id
+              WHERE cp.concept_id=j.value ORDER BY cp.position LIMIT 1)""",
+            (json.dumps(list(pending)),),
+        )
+    }
+    for cid, node in pending.items():
+        title, filename, body = evidence.get(cid, ("", "", ""))
+        stem = PurePosixPath(filename or "").stem
+        header = indexing.HEADING.search(body or "")
+        options = [
+            title if title != stem else "",
+            header[1] if header else "",
+            node.get("title", "") if node.get("title") != stem else "",
+            stem,
+        ]
+        subject = next(
+            (v.strip(" #")[:120] for v in options if v and not unsuitable(v)),
+            "课程导读",
+        )
+        if unsuitable(node["chapter"]):
+            node["chapter"] = subject
+        if node.get("section") and unsuitable(node["section"]):
+            node["section"] = node["chapter"]
 
 
 def unassigned(db, course):
-    return db.execute(
+    rows = db.execute(
         """
-        SELECT p.id, f.path, p.filename, p.title, p.anchor,
+        SELECT p.id,p.file_id, f.path, p.filename, p.title, p.anchor,
         (SELECT count(*) FROM questions q WHERE q.page_id=p.id AND q.label='') n
         FROM active_pages p LEFT JOIN files f ON f.id=p.file_id
         WHERE p.course=? AND NOT EXISTS (
@@ -19,6 +69,10 @@ def unassigned(db, course):
         ORDER BY p.id""",
         (course,),
     ).fetchall()
+    if not rows:
+        return []
+    layers = material_tier.source_layers(db, course)
+    return [p for p in rows if layers.get(p["file_id"]) != "ignore"]
 
 
 def index(db, course):
@@ -120,6 +174,7 @@ def overview(db, course, plan=False, offset=0, *, args=None):
         (course,),
     )
     nodes = [{**r, "prereqs": json.loads(r["prereqs"])} for r in rows]
+    subject_labels(db, nodes)
     allocation = priority.build(db, course, options, calendar=True) if plan else {}
     if plan:
         ranks = {}
@@ -128,7 +183,7 @@ def overview(db, course, plan=False, offset=0, *, args=None):
         for node in nodes:
             if node["id"] in ranks:
                 node["priority_rank"] = ranks[node["id"]]
-    return (
+    result = (
         dict(
             concepts=schedule(nodes, emergency),
             daily_hours=settings["daily_hours"],
@@ -139,6 +194,11 @@ def overview(db, course, plan=False, offset=0, *, args=None):
         )
         | allocation
     )
+    from . import learning_path
+
+    result["coverage"] = material_tier.coverage(db, course, result["concepts"])
+    learning_path.enrich(db, course, result)
+    return result
 
 
 def _sources(db, course):
@@ -168,8 +228,9 @@ def _relink(db, course, previous):
         if len(old) == len(new) == 1 and old != new:
             renamed[old[0]] = new[0]
     db.executemany(
-        """UPDATE concepts SET (assessment, mastery, mastery_level) =
-        (SELECT assessment, mastery, mastery_level FROM concepts WHERE id=?) WHERE id=?""",
+        """UPDATE concepts SET (assessment, mastery, mastery_level, assessed, lesson_passed) =
+        (SELECT assessment, mastery, mastery_level, assessed, lesson_passed
+         FROM concepts WHERE id=?) WHERE id=?""",
         renamed.items(),
     )
     for table in ("srs_cards", "tutor_sessions"):
@@ -202,7 +263,7 @@ def _relink(db, course, previous):
     db.executemany("UPDATE questions SET concept_id=? WHERE id=?", changed)
 
 
-def replace(db, course, nodes, allowed):
+def replace(db, course, nodes, allowed, *, question_topics=None, origin="model"):
     if (
         not isinstance(nodes, list)
         or not nodes
@@ -265,13 +326,13 @@ def replace(db, course, nodes, allowed):
             cid = None
         if cid is None:
             cid = db.execute(
-                "INSERT INTO concepts(course,chapter,title,stars,origin,section) VALUES(?,?,?,?,'model',?)",
-                (course, *key, n["stars"], n.get("section", n["chapter"])),
+                "INSERT INTO concepts(course,chapter,title,stars,origin,section) VALUES(?,?,?,?,?,?)",
+                (course, *key, n["stars"], origin, n.get("section", n["chapter"])),
             ).lastrowid
         else:
             db.execute(
-                "UPDATE concepts SET active=1,stars=?,origin='model',section=? WHERE id=?",
-                (n["stars"], n.get("section", n["chapter"]), cid),
+                "UPDATE concepts SET active=1,stars=?,origin=?,section=? WHERE id=?",
+                (n["stars"], origin, n.get("section", n["chapter"]), cid),
             )
             db.execute("DELETE FROM concept_pages WHERE concept_id=?", (cid,))
         ids[n["title"]] = cid
@@ -291,4 +352,18 @@ def replace(db, course, nodes, allowed):
         )
     index(db, course)
     _relink(db, course, previous)
+    if question_topics:
+        # One bank page may contain exercises on several unrelated concepts.
+        # Only bind originals whose page actually belongs to the final topic.
+        db.executemany(
+            """UPDATE questions SET concept_id=? WHERE course=? AND id=?
+            AND label='' AND parent IS NULL AND EXISTS(
+                SELECT 1 FROM concept_pages cp WHERE cp.concept_id=?
+                AND cp.page_id=questions.page_id)""",
+            (
+                (ids[name], course, qid, ids[name])
+                for qid, name in question_topics.items()
+                if name in ids
+            ),
+        )
     return overview(db, course)

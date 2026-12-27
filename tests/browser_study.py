@@ -1,6 +1,8 @@
 """Extra Wave 2 study checks against an isolated synthetic Orbit course."""
 
 import argparse
+from contextlib import closing
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -12,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 from bench_v5 import demo_server
 
 
-def exercise(url):
+def exercise(url, root):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
@@ -101,6 +103,7 @@ def exercise(url):
                 question["id"]
             )
             tid("nav-tutor").click()
+            tid("tutor-lab-toggle").click()
             tid("problem-first-card").wait_for()
             expect(tid("tutor-reveal-btn")).to_have_count(0)
             tid("tutor-open-source").click()
@@ -173,6 +176,8 @@ def exercise(url):
 
             tid("practice-tab-drill").press("ArrowRight")
             expect(tid("practice-tab-fsrs")).to_have_attribute("aria-selected", "true")
+            with closing(sqlite3.connect(Path(root) / "study.sqlite")) as db, db:
+                db.execute("UPDATE concepts SET lesson_passed=1 WHERE course='Orbit'")
             tid("fsrs-generate-btn").click()
             tid("fsrs-flip-btn").wait_for()
             tid("fsrs-card-front").click()
@@ -208,7 +213,7 @@ def main():
     args = parser.parse_args()
     assets = str(args.static.resolve()) if args.static else ""
     with TemporaryDirectory() as root, demo_server(args.python, root, assets) as url:
-        exercise(url)
+        exercise(url, root)
 
 
 if __name__ == "__main__":

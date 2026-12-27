@@ -200,6 +200,8 @@ def theme_flow(browser, url, folder, theme, index, rows):
         t("brief-today").click()
         t("brief-empty").wait_for()
         sample(work, theme, "empty", rows)
+        with closing(sqlite3.connect(Path(folder) / "study.sqlite")) as db, db:
+            db.execute("UPDATE concepts SET lesson_passed=1 WHERE course='Orbit'")
         work.post("flashcards", course="Orbit")
         t("brief-course").click()
         t("brief-script").wait_for()

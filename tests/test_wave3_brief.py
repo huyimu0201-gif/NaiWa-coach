@@ -65,7 +65,10 @@ def test_brief_is_read_only_bounded_local_and_source_mapped(orbit, tmp_path):
     assert orbit(source="course") == brief
 
 
-def test_due_brief_matches_active_queue_and_skips_unavailable_cards(orbit, tmp_path):
+def test_due_brief_matches_active_queue_and_skips_unavailable_cards(
+    orbit, tmp_path, learned_deck
+):
+    learned_deck()
     cards = orbit("flashcards")["cards"]
     ids = [item["id"] for item in orbit("review_queue")["cards"]]
     assert ids

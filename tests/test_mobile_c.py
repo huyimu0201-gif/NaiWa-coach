@@ -11,7 +11,7 @@ from cram_coach.demo_data import diagram
 
 
 @pytest.fixture
-def atlas(tmp_path, monkeypatch):
+def atlas(tmp_path, monkeypatch, learned_deck):
     folder = tmp_path / "Atlas"
     folder.mkdir()
     (folder / "final.md").write_text(
@@ -20,6 +20,7 @@ def atlas(tmp_path, monkeypatch):
     service.handle(tmp_path / "data", "ingest", "Atlas", path=folder)
     service.handle(tmp_path / "data", "file_tier", "Atlas", file_id=1, tier="T0")
     service.handle(tmp_path / "data", "flashcards", "Atlas")
+    learned_deck("Atlas", data=tmp_path / "data")
     monkeypatch.setattr(lan, "addresses", lambda: ["192.168.1.2"])
     with web.server(tmp_path / "data", 0, lan=True) as server:
         thread = Thread(target=server.serve_forever, daemon=True)

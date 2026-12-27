@@ -89,7 +89,8 @@ def test_graph_escaping_cycles_and_isolation(tmp_path, orbit):
             orbit("graph")
 
 
-def test_graph_after_topic_rename(tmp_path, orbit):
+def test_graph_after_topic_rename(tmp_path, orbit, learned_deck):
+    learned_deck()
     orbit("flashcards")
     session = orbit("tutor_start", id=1, offline=True)["session"]
     with closing(db.connect(tmp_path)) as conn, conn:

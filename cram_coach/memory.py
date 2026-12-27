@@ -37,6 +37,7 @@ ADVICE = {
     "too_slow": "先列最短解题步骤，再限时独立做一遍。",
     "guessed": "遮住选项，用一句话说明依据，再排除一个干扰项。",
     "feynman_miss": "补齐原理、前提和推理链后重新复述。",
+    "live_miss": "回到课堂抽查，复述漏掉的条件，再独立完成一道同类题。",
 }
 
 _REVIEW = """
@@ -156,7 +157,7 @@ def _concept(db, course, cid):
 
 def trace(db, course, kind, text, concept_id=None):
     _concept(db, course, concept_id)
-    mistake = kind if kind == "feynman_miss" else None
+    mistake = kind if kind in ("feynman_miss", "live_miss") else None
     mid = db.execute(
         """INSERT INTO memories(course,layer,kind,concept_id,text,mistake)
         VALUES(?,'L1',?,?,?,?)""",

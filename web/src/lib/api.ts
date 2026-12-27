@@ -65,6 +65,7 @@ const conditionalReads = new Set([
   'exam_readiness', 'priority_queue',
 ]);
 const zonedRequests = new Set([
+  'outline', 'placement', 'tutor_live',
   'audio_brief', 't0_attempt', 't0_mastery', 'practice', 'practice_reveal', 'status', 'next',
   'review', 'grade', 'review_queue', 'flashcards', 'submit-intuition', 'confidence', 'drill',
   'dashboard', 'home_summary', 'overview', 'panorama', 'priority_queue', 'exam_readiness',
@@ -135,6 +136,7 @@ async function request<T>(
 // Only read-only navigation data is eligible for stale replay.
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
+  'active_jobs',
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
   'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
   'folders', 'issues', 'paper_sources', 'ingest_preview', 'mock_get', 'mock_disputes',
@@ -365,6 +367,7 @@ export interface JobStreamCallbacks<T> {
 
 export interface JobStreamOptions {
   isIndexJob?: boolean;
+  existingJob?: string;
   signal?: AbortSignal;
   course?: string;
 }
@@ -397,7 +400,7 @@ export async function startModelJob<T = Record<string, unknown>>(
   opts?.signal?.throwIfAborted();
   // Keep the start response even when aborted in flight. We need its id to
   // cancel the server job, and must never retry this POST.
-  const { job: jobId } = await apiPost<{ job: string }>('start', { task, ...params });
+  const jobId = opts?.existingJob ?? (await apiPost<{ job: string }>('start', { task, ...params })).job;
   return attachJobStream<T>(jobId, callbacks, {
     ...opts, course: typeof params.course === 'string' ? params.course : opts?.course,
   });

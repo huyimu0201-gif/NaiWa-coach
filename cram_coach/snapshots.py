@@ -405,11 +405,17 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
                 }
                 fields = [key for key in fields if key not in added.get(table, ())]
             provided = set(_columns(src, table))
-            # Earlier snapshots have neither durable assistance bit. Keep the
-            # destination defaults and never trust unknown extra columns.
-            new_flag = {"questions": "pending_hint", "attempts": "assisted"}.get(table)
-            if new_flag in fields and new_flag not in provided:
-                fields.remove(new_flag)
+            # Keep defaults for known extensions missing from old archives,
+            # while rejecting every unexpected column.
+            optional = {
+                "questions": ("pending_hint",),
+                "attempts": ("assisted",),
+                "concepts": ("assessed", "lesson_passed"),
+                "source_roots": ("include_meta",),
+            }
+            for flag in optional.get(table, ()):
+                if flag not in provided:
+                    fields.remove(flag)
             if set(fields) != provided:
                 raise ValueError("Unexpected columns")
             if portable and table == "custom_lenses":
@@ -462,6 +468,10 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
             from . import srs
 
             srs.refresh_legacy(dest, course)
+        if "lesson_passed" not in _columns(src, "concepts"):
+            from . import learning_path
+
+            learning_path.backfill(dest, course)
         from .study_cards import validate_import
 
         validate_import(dest, course)

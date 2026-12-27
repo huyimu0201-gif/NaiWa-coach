@@ -17,11 +17,18 @@ python -m pip install "git+https://github.com/huyimu0201-gif/NaiWa-coach.git"
 naiwa-coach serve --demo
 ```
 
-The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds missing sample courses and preserves existing names. Choose **Orbit**, select **15 min minimum**, then start the first question. To keep the demo separate, append `--data-dir ./demo-library` to the command and use the same flag each time. Keep library directories outside any source or import folder.
+The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds missing sample courses and preserves existing names. Choose **Orbit**, take the quick placement check and start your first lesson. To keep the demo separate, append `--data-dir ./demo-library` to the command and use the same flag each time. Keep library directories outside any source or import folder.
 
 - For a normal session use `naiwa-coach serve`. Use `--port 0` to pick a free port or `--no-open` to skip opening a browser.
 - From a checkout, install with `python -m pip install .`. Upgrade a Git installation with `python -m pip install --upgrade "git+https://github.com/huyimu0201-gif/NaiWa-coach.git"` after saving a separate copy of the library.
 - **`naiwa-coach` is the primary command.** `cram-coach` remains a compatible alias. Both use `cram_coach.cli:main`. Reinstall the package to refresh the launchers. The module entry point remains `python -m cram_coach`.
+
+## v6.1 · Live tutor and course compiler
+
+1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
+2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.
+3. Read the local handout and jump to its sources. **Start AI lesson** shares this lesson's excerpts, linked questions, recent errors and conversation with the selected reasoning provider. Stop, ask a question or request a different example. Saved turns survive a reload.
+4. Complete the checks to release core, pitfall and original-question cards. Free listening lets you postpone checks. Return to them later for credit. Open **Problem lab** for guided problem solving.
 
 ## A study session
 
@@ -31,7 +38,7 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 | --- | --- |
 | Three minutes before class | **Today → 3 min rescue** selects work that fits. A one-step task asks only for the opening move. Expand the deferred list to see what needs more time or a longer interval. |
 | A plan for the week | Set an exam date and daily hours. Inspect the calendar and the course breakdown. Priority reflects source importance, frequency, points, recurrence and forgetting risk. Moving an item in the current set keeps related tasks together. |
-| Help without the answer | **Tutor** asks for intuition, setup and a solution in sequence. Request a hint for the current step, then test transfer with a variant. Speedrun is available on the local exam day and the day before. |
+| Help without the answer | **Tutor → Problem lab** asks for intuition, setup and a solution in sequence. Request a hint for the current step, then test transfer with a variant. Speedrun is available on the local exam day and the day before. |
 | Honest feedback | **Practice** records your prediction before grading. Check your answer beside the reference, open the cited page and label the mistake. A guess, an open book or an early reveal counts against independent recall. |
 | A realistic rehearsal | **Mock exam** can lock access to study aids during a closed paper. Resume autosaved answers after a refresh, flag items and reopen the graded report. The default submission grades text locally. Photo transcription and model assistance are separate choices. |
 | A prerequisite you keep missing | **Knowledge graph** connects weak topics, red cards and FSRS lapses. Follow a path back to the original page. Use the study sheet for a printable index or a targeted review. |
@@ -164,7 +171,7 @@ python -m pytest -q
 python tests/audit_release.py
 ```
 
-For browser checks, use a Python environment with Playwright and Chromium. Pass `--python` to select the server interpreter when needed. Run `python tests/browser_wave2.py` and `python tests/browser_pocket.py`. Regenerate these screenshots with `python tests/capture_readme.py --output ./gallery` in a separate output folder. They use the bundled demo, a temporary library and 2× browser rendering. Run the [Wave 3 checks](docs/WAVE3_HANDOFF.md) for canvas, PDF, graph, audio and offline recovery. The five `tests/browser_wave3*.py` scripts use temporary synthetic courses. The HTTPS test also needs `cryptography` in the browser test environment. See the [Wave 1 contracts](docs/WAVE1_HANDOFF.md) and [Wave 2 handoff](docs/WAVE2_HANDOFF.md) for earlier workflows.
+For browser checks, use a Python environment with Playwright and Chromium. Pass `--python` to select the server interpreter when needed. Run `python tests/browser_live.py`, `python tests/browser_wave2.py` and `python tests/browser_pocket.py`. Regenerate these screenshots with `python tests/capture_readme.py --output ./gallery` in a separate output folder. They use the bundled demo, a temporary library and 2× browser rendering. Run the [Wave 3 checks](docs/WAVE3_HANDOFF.md) for canvas, PDF, graph, audio and offline recovery. The five `tests/browser_wave3*.py` scripts use temporary synthetic courses. The HTTPS test also needs `cryptography` in the browser test environment. See the [Wave 1 contracts](docs/WAVE1_HANDOFF.md) and [Wave 2 handoff](docs/WAVE2_HANDOFF.md) for earlier workflows.
 
 ## Credits
 

@@ -149,9 +149,9 @@ export function FocusPlan({ course, titles, lang, dataVersion, onPlan, openingPl
   useEffect(() => {
     if (!queue) return;
     const now = new Date();
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-    const refreshAt = Math.min(midnight, ...queue.postponed.flatMap(item =>
+    const refreshAt = Math.min(...queue.postponed.flatMap(item =>
       item.ready_at && Date.parse(item.ready_at) > +now ? [Date.parse(item.ready_at)] : []));
+    if (!Number.isFinite(refreshAt) || refreshAt - +now > 86400000) return;
     const timer = window.setTimeout(onRefresh, refreshAt - +now + 150);
     return () => window.clearTimeout(timer);
   }, [queue, onRefresh]);
@@ -209,13 +209,13 @@ export function FocusPlan({ course, titles, lang, dataVersion, onPlan, openingPl
             : items.length + ' tasks · ' + queue.planned_minutes + ' of ' + queue.minutes + ' min')
             : queue.postponed_count ? (zh ? '下方可查看复测时间与顺延原因。' : 'See retest times and reasons below.')
             : (zh ? '今天还没有排入的题目。' : 'No scheduled questions today.')}</p>
-          <button type="button" data-testid="dashboard-primary-cta" className="nw-btn primary" onClick={start} disabled={openingPlan}>
+          <button type="button" data-testid="practice-plan-cta" className="nw-btn primary" onClick={start} disabled={openingPlan}>
             {first ? <Play fill="currentColor" /> : <ArrowRight />}{openingPlan ? (zh ? '正在准备…' : 'Opening…') : cta}
           </button>
         </div>}
       </div>
     </section>
-    {queue && <section className="nw-sheet nw-queue" data-testid="priority-queue">
+    {queue && <section className="nw-sheet nw-queue" data-testid="practice-queue">
       {items.length > 0 && <Tasks key={key} {...{ items, titles, zh, onPlan, openingPlan }}
         manual={ordered} reset={() => setManual(undefined)} onOrder={rows => setManual({ original: queue, items: rows })} />}
       <Postponed queue={queue} lang={lang} titles={titles} cram={cram} />

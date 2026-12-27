@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BookOpen, CalendarDays, FileSearch, FolderPlus, Loader2, Plus, Trash2 } from 'lucide-react';
 import { apiPost } from '@/lib/api';
-import type { CourseInfo, IngestPreview, Lang } from '@/lib/types';
+import type { CourseInfo, IngestPreview, Lang, MaterialLayer, MaterialPreview } from '@/lib/types';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
 import { IndexOptions, type MaterialProps } from './MaterialOptions';
@@ -11,6 +11,19 @@ const roleLabels = {
   lecture: ['讲义', 'Lecture'], question_bank: ['题库', 'Question bank'],
   review: ['复习', 'Revision'], lab: ['实训', 'Lab'], other: ['其他', 'Other'],
 };
+
+const layers = {
+  lecture: ['主干讲义', 'Lectures'], bank: ['真题题库', 'Questions'],
+  reference: ['辅助参考', 'References'], ignore: ['建议忽略', 'Metadata'],
+} as const;
+
+function LayerSummary({ counts, zh }: { counts: MaterialPreview['layers']; zh: boolean }) {
+  return <dl className="nw-form-kpis" data-testid="material-layers">
+    {(Object.keys(layers) as MaterialLayer[]).map(k => (
+      <div key={k}><dt>{layers[k][zh ? 0 : 1]}</dt><dd>{counts[k]}</dd></div>
+    ))}
+  </dl>;
+}
 
 type Setup = Pick<CourseInfo, 'template' | 'mode' | 'coach_mode' | 'daily_hours' | 'exam'>;
 const defaults: Setup = { template: 'stem_formula', mode: 'closed', coach_mode: 'strict', daily_hours: 2, exam: null };
@@ -103,6 +116,9 @@ export function MaterialIntake({
   const [setup, setSetup] = useState<Setup>(defaults);
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState<IngestPreview | null>(null);
+  const [scan, setScan] = useState<MaterialPreview[] | null>(null);
+  const [previewError, setPreviewError] = useState(false);
+  const [includeMeta, setIncludeMeta] = useState(false);
   const [scanning, setScanning] = useState(false);
   const previewVersion = useRef(0);
   const paths = Array.from(new Set(dirs.flatMap(path => path.split(/\r?\n/))
@@ -112,6 +128,30 @@ export function MaterialIntake({
   const targetInfo = courses?.find(c => c.name === target);
   const selected = preview?.courses.filter(c => c.selected && c.documents > 0 && !courseNames.includes(c.course)) ?? [];
   const showSettings = !existing || editing;
+  const scanKey = JSON.stringify(paths);
+  useEffect(() => {
+    setScan(null);
+    setPreviewError(false);
+    setIncludeMeta(false);
+    if (!active || preview || scanKey === '[]') return;
+    let obsolete = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const results: MaterialPreview[] = [];
+        for (const path of JSON.parse(scanKey) as string[]) {
+          results.push(await apiPost<MaterialPreview>('ingest_preview', { path, safe, single: true }));
+          if (obsolete) return;
+        }
+        setScan(results);
+      } catch { if (!obsolete) setPreviewError(true); }
+    }, 300);
+    return () => { obsolete = true; window.clearTimeout(timer); };
+  }, [active, safe, scanKey, Boolean(preview)]);
+  const counts = scan?.reduce((sum, row) => {
+    for (const key of Object.keys(layers) as MaterialLayer[]) sum[key] += row.layers[key];
+    return sum;
+  }, { lecture: 0, bank: 0, reference: 0, ignore: 0 });
+  const waitingForScan = !preview && paths.length > 0 && !scan;
 
   useEffect(() => {
     previewVersion.current++;
@@ -165,7 +205,7 @@ export function MaterialIntake({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || scanning || (preview ? !selected.length : !target)) return;
+    if (busy || scanning || waitingForScan || (preview ? !selected.length : !target)) return;
     const fields = showSettings ? {
       template: setup.template, mode: setup.mode, coach_mode: setup.coach_mode,
       daily_hours: setup.daily_hours, ...(setup.exam || editing ? { exam_date: setup.exam } : {}),
@@ -186,6 +226,7 @@ export function MaterialIntake({
         const source = preview ? { path: paths[0] + '/' + candidate } : paths.length === 1 ? { path: paths[0] } : { paths };
         const result = await onRun('ingest', {
           course: candidate, ...source, ...fields, ...flags, safe, paper_source: !safe && marked,
+          include_meta: includeMeta,
           ...(!existing ? { new_only: true } : {}),
         }, (zh ? '导入 · ' : 'Import · ') + candidate);
         if (!result) break;
@@ -210,7 +251,7 @@ export function MaterialIntake({
     });
   }
 
-  const ready = !busy && !scanning && (preview ? !!selected.length : !!target && (!existing || editing || !!paths.length));
+  const ready = !busy && !scanning && !waitingForScan && (preview ? !!selected.length : !!target && (!existing || editing || !!paths.length));
   return (
     <form onSubmit={submit} className="nw-form-config">
       <fieldset className="nw-form-config" disabled={busy}>
@@ -292,6 +333,28 @@ export function MaterialIntake({
                 : (zh ? '预览学期目录，批量建课' : 'Preview semester folder')}
             </button>
           )}
+          {waitingForScan && <p role="status" className="nw-form-help">{previewError
+            ? zh ? '暂时无法预览，请检查目录路径和读取权限。' : 'Check the folder path and access.'
+            : zh ? '正在本机预览目录…' : 'Scanning locally…'}</p>}
+          {counts && <div className="nw-form-stack">
+            <LayerSummary counts={counts} zh={zh} />
+            <details>
+              <summary>{zh ? '检查分类与忽略项' : 'Inspect classifications'}</summary>
+              <div className="nw-form-list nw-form-compact-list">
+                {scan?.flatMap((result, i) => [...result.files].sort((a, b) => Number(b.layer === 'ignore') - Number(a.layer === 'ignore'))
+                  .slice(0, 50).map(f => <p key={i + f.path} className="nw-form-help">
+                    {layers[f.layer][zh ? 0 : 1]} · {f.path}
+                  </p>))}
+                <small>{zh ? '每个目录预览前 50 项，优先显示忽略项。' : 'First 50 per folder, ignored items first.'}</small>
+              </div>
+            </details>
+          </div>}
+          {Boolean(counts?.ignore || selected.some(c => c.layers?.ignore)) && (
+            <label className="nw-form-option">
+              <input type="checkbox" data-testid="include-meta" checked={includeMeta} onChange={e => setIncludeMeta(e.target.checked)} />
+              <span>{zh ? '也导入建议忽略的学习记录、索引和杂项' : 'Include suggested exclusions such as logs and metadata'}</span>
+            </label>
+          )}
           {preview && (
             <div data-testid="semester-courses" className="nw-form-stack">
               <p className="nw-form-help">{zh ? `${preview.courses.length} 门候选课，${preview.documents} 份文档。跳过 ${preview.skipped_noise} 项，超限 ${preview.oversize} 项。`
@@ -313,6 +376,7 @@ export function MaterialIntake({
                       <small>{duplicate ? (zh ? '已存在' : 'Already exists')
                         : (zh ? `${item.documents} 份资料` : `${item.documents} files`)}</small>
                     </label>
+                    {item.layers && <LayerSummary counts={item.layers} zh={zh} />}
                     {item.roles.map(r => <p className="nw-form-help" key={r.name}>
                       {roleLabels[r.role][zh ? 0 : 1]} · {r.name} ({r.documents})
                     </p>)}
@@ -342,7 +406,7 @@ export function MaterialIntake({
         <button type="submit" className="nw-form-button primary" data-testid="import-submit-btn" disabled={!ready}>
           {busy && <Loader2 size={16} className="animate-spin" />}
           {preview ? (zh ? `导入 ${selected.length} 门课` : `Import ${selected.length} courses`)
-            : paths.length ? (zh ? '开始导入' : 'Import')
+            : paths.length ? (zh ? '确认并导入' : 'Confirm import')
             : existing ? (zh ? '保存课程' : 'Save course') : (zh ? '创建课程' : 'Create course')}
         </button>
       </div>

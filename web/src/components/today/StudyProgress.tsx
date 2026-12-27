@@ -44,11 +44,13 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
   }, [course, t0.total, t0.red_card, t0.mastered]);
   return <>
     <section className="nw-sheet nw-progress" data-testid="study-progress">
-      <h2 className="nw-section-title">{zh ? '复习进度' : 'Review progress'}</h2>
+      <h2 className="nw-section-title">{zh ? '已学内容复习' : 'Review learned material'}</h2>
+      {!due_count && <p className="nw-caption">{zh ? '今天没有到期卡片。每学通一节，核心知识、易错点和关联原题会自动加入复习。'
+        : 'No reviews due. Passing a lesson adds key ideas, pitfalls and linked exercises.'}</p>}
       <button className="nw-review-link" onClick={onJumpToFsrs} data-testid="dashboard-review">
         <Layers /><span>{zh ? '到期卡片' : 'Due cards'}</span><NumberFlow value={due_count} /><ChevronRight />
       </button>
-      {!!t0.total && <>
+      {!!t0.total && !!(t0.green || t0.red_card || t0.mastered) && <>
         <div className="nw-t0">
           <p>{t0.cram_24h_mode ? (zh ? 'T0 首次闭卷通过' : 'T0 passed once') : (zh ? 'T0 已掌握' : 'T0 mastered')}
             <strong>{t0.green} / {t0.total}</strong></p>

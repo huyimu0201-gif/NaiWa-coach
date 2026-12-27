@@ -124,8 +124,9 @@ def test_automatic_detour_on_repeated_error_and_at_restatement(tmp_path, course)
     assert step["session"]["feynman_score"] is None
 
 
-def test_mode_due_and_demand_blocks(tmp_path, course):
+def test_mode_due_and_demand_blocks(tmp_path, course, learned_deck):
     _dependencies(tmp_path)
+    learned_deck()
     course("flashcards")
     sid, step = _derive(course)
     assert step["due_count"] > 0 and step["reminder"]

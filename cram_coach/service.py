@@ -142,9 +142,10 @@ def handle(data, action, course="", *, _pool=None, **args):
     if action == "doctor":
         return providers.doctor(data=data, **_doctor_options(args))
     if action == "ingest_preview":
-        from .ingest import ingest_preview
+        from .ingest import ingest_preview, material_preview
 
-        return ingest_preview(data, args["path"], args.get("safe", False), config(data))
+        preview = material_preview if args.get("single") else ingest_preview
+        return preview(data, args["path"], args.get("safe", False), config(data))
     with _pool.lease() if _pool is not None else closing(connect(data)) as db, db:
         if action in time_machine.ACTIONS:
             return time_machine.dispatch(db, data, action, args)
@@ -757,6 +758,7 @@ def import_course(
                 progress=progress,
                 tier_batch=tier_batch,
                 paper_source=args.get("paper_source", False),
+                include_meta=args.get("include_meta"),
             )
             for k, v in result.items():
                 totals[k] = totals.get(k, 0) + v

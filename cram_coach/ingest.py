@@ -467,7 +467,11 @@ def _scan(root, safe, limit):
                 ):
                     blocked.append(name)
                 else:
-                    documents.append((name, bank))
+                    # Restricted mode keeps its original allow-list. In normal
+                    # mode an unanswered stem in a past paper is also a quiz.
+                    documents.append(
+                        (name, bank or material_tier.layer(relative) == "bank")
+                    )
             except OSError:
                 blocked.append(name)
         yield base, documents, blocked, oversize
@@ -479,6 +483,42 @@ def _role(folder):
             if pattern.search(part):
                 return role
     return "other"
+
+
+def _preview(root, safe, limit):
+    item = dict(
+        documents=0,
+        skipped_noise=0,
+        oversize=0,
+        roles=[],
+        files=[],
+        layers=dict.fromkeys(material_tier.LAYERS, 0),
+    )
+    for base, files, skipped, large in _scan(root, safe, limit):
+        item["documents"] += len(files)
+        item["skipped_noise"] += len(skipped)
+        item["oversize"] += len(large)
+        if files:
+            folder = base.relative_to(root)
+            for filename, _ in sorted(files):
+                detail = material_tier.predict(
+                    (folder / filename).as_posix(), root=root.name
+                )
+                item["files"].append(detail)
+                item["layers"][detail["layer"]] += 1
+            item["roles"].append(
+                dict(name=folder.as_posix(), role=_role(folder), documents=len(files))
+            )
+    return item
+
+
+def material_preview(data_dir, path, safe=False, config=None):
+    """Read directory metadata only, including materials directly at the root."""
+    if type(safe) is not bool:
+        raise ValueError("Expected boolean safe")
+    root = _source_path(data_dir, path)
+    limit = int((config or {}).get("ingest", {}).get("max_mb", 50) * 1024**2)
+    return _preview(root, safe, limit)
 
 
 def ingest_preview(data_dir, path, safe=False, config=None):
@@ -501,26 +541,8 @@ def ingest_preview(data_dir, path, safe=False, config=None):
             or attrs & stat.FILE_ATTRIBUTE_HIDDEN
             or re.search(r"备份|运维|backup|maintenance", name, re.I)
         )
-        course = root / name
-        item = dict(
-            course=name, documents=0, skipped_noise=0, oversize=0, roles=[], files=[]
-        )
-        for base, files, skipped, large in _scan(course, safe, limit):
-            item["documents"] += len(files)
-            item["skipped_noise"] += len(skipped)
-            item["oversize"] += len(large)
-            if files:
-                folder = base.relative_to(course)
-                item["files"].extend(
-                    material_tier.predict((folder / filename).as_posix())
-                    for filename, _ in sorted(files)
-                )
-                item["roles"].append(
-                    dict(
-                        name=folder.as_posix(), role=_role(folder), documents=len(files)
-                    )
-                )
-        item["selected"] = not hidden and item["documents"] > 0
+        item = dict(_preview(root / name, safe, limit), course=name)
+        item["selected"] = not hidden and item["documents"] > item["layers"]["ignore"]
         totals["courses"].append(item)
         for metric in ("documents", "skipped_noise", "oversize"):
             totals[metric] += item[metric]
@@ -657,6 +679,7 @@ def empty_stats():
             "ocr",
             "unchanged",
             "updated",
+            "ignored_meta",
         ),
         0,
     )
@@ -673,6 +696,7 @@ def ingest(
     progress=None,
     paper_source=False,
     tier_batch=None,
+    include_meta=None,
 ):
     from . import papers
 
@@ -682,6 +706,8 @@ def ingest(
         and type(safe) is not bool
         or type(verify_hash) is not bool
         or type(paper_source) is not bool
+        or include_meta is not None
+        and type(include_meta) is not bool
     ):
         raise ValueError("Expected boolean flags")
     cfg = (config or {}).get("ingest", {})
@@ -694,8 +720,8 @@ def ingest(
         "INSERT OR IGNORE INTO source_roots(course,root,safe) VALUES(?,?,?)",
         (course, str(root), int(bool(safe))),
     )
-    rid, restricted = db.execute(
-        "SELECT id,safe FROM source_roots WHERE course=? AND root=?",
+    rid, restricted, keep_meta = db.execute(
+        "SELECT id,safe,include_meta FROM source_roots WHERE course=? AND root=?",
         (course, str(root)),
     ).fetchone()
     if safe is None:
@@ -703,6 +729,12 @@ def ingest(
     elif safe != restricted:
         db.execute("UPDATE source_roots SET safe=? WHERE id=?", (safe, rid))
         db.execute("UPDATE bindings SET stamp='' WHERE root_id=?", (rid,))
+    if include_meta is None:
+        include_meta = bool(keep_meta)
+    elif include_meta != keep_meta:
+        db.execute(
+            "UPDATE source_roots SET include_meta=? WHERE id=?", (include_meta, rid)
+        )
     stats = empty_stats()
 
     def issue(reason):
@@ -739,13 +771,17 @@ def ingest(
             rel = (base / name).relative_to(root).as_posix()
             issue("oversize")
         for name, bank in sorted(files):
+            path = base / name
+            rel = path.relative_to(root).as_posix()
+            if not include_meta and material_tier.layer(rel, root.name) == "ignore":
+                stats["ignored_meta"] += 1
+                stats["skipped_noise"] += 1
+                continue
             if progress:
                 db.commit()
                 progress("scan", scanned, 0, name)
                 db.execute("BEGIN IMMEDIATE")
             scanned += 1
-            path = base / name
-            rel = path.relative_to(root).as_posix()
             ext = path.suffix.lower()
             try:
                 if (
@@ -776,10 +812,12 @@ def ingest(
                     head = stream.read(8)
                     if safe and head.startswith((b"PK\x03\x04", b"%PDF-", OLE)):
                         raise Notice("blocked")
-                    blob = head + stream.read(max(0, limit + 1 - len(head)))
+                    # Do not ask BufferedReader to reserve the entire 50 MiB
+                    # policy limit for each tiny note in a large directory.
+                    blob = head + stream.read(max(0, info.st_size + 1 - len(head)))
                 if len(blob) > limit:
                     raise Notice("oversize")
-                if _stamp(path.stat()) != stamp:
+                if len(blob) != info.st_size or _stamp(path.stat()) != stamp:
                     raise Notice("changed_during_read")
                 digest = sha256(blob).hexdigest()
                 if digest in rejected:
@@ -840,6 +878,8 @@ def ingest(
             elif fid:
                 issue("duplicate_same")
             else:
+                db.execute("SAVEPOINT imported_file")
+                before_file = stats.copy()
                 fid = db.execute(
                     "INSERT INTO files(course,root,path,hash) VALUES(?,?,?,?)",
                     (course, str(root), rel, digest),
@@ -854,25 +894,34 @@ def ingest(
                     role = papers.detect(
                         name, parts, paper_source or (old and old[0] == "paper")
                     )
-                if role:
-                    # Do not pass unredacted pages through the lecture parser,
-                    # even for a moment between import and splitting.
-                    papers.register(db, course, fid, path, role, len(parts))
-                    stats["pages"] += len(parts)
-                else:
-                    _save_pages(
-                        db,
-                        course,
-                        fid,
-                        path,
-                        parts,
-                        template,
-                        cfg,
-                        bank,
-                        rules,
-                        issue,
-                        stats,
-                    )
+                try:
+                    if role:
+                        # Do not pass unredacted pages through the lecture parser.
+                        papers.register(db, course, fid, path, role, len(parts))
+                        stats["pages"] += len(parts)
+                    else:
+                        _save_pages(
+                            db,
+                            course,
+                            fid,
+                            path,
+                            parts,
+                            template,
+                            cfg,
+                            bank,
+                            rules,
+                            issue,
+                            stats,
+                        )
+                except (ValueError, OverflowError, OSError, Notice):
+                    # A malformed page marker or damaged media must not leave
+                    # a half-indexed file, nor roll back the previous good one.
+                    db.execute("ROLLBACK TO imported_file")
+                    db.execute("RELEASE imported_file")
+                    stats.update(before_file)
+                    issue("damaged")
+                    continue
+                db.execute("RELEASE imported_file")
                 if stats["pages"] == before:
                     rejected.add(digest)
                     db.execute("DELETE FROM files WHERE id=?", (fid,))
@@ -882,7 +931,9 @@ def ingest(
             if paper_source and ext == ".pdf" and not papers.is_answer(db, fid):
                 papers.seal_source(db, fid, "paper")
                 role = "paper"
-            material_tier.record(db, course, fid, rel, role, previous, tier_batch)
+            material_tier.record(
+                db, course, fid, rel, role, previous, tier_batch, root=root.name
+            )
             if previous and previous != fid:
                 stats["updated"] += 1
             db.execute(

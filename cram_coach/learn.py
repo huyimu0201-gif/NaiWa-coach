@@ -8,6 +8,7 @@ from . import (
     drill_filters,
     media,
     memory,
+    outline,
     priority,
     providers,
     retrieval,
@@ -22,6 +23,7 @@ ACTIONS = {
     "priority_queue",
     "concept",
     "assess",
+    "placement",
     "mastery",
     "note",
     "practice",
@@ -37,7 +39,9 @@ def topic(db, course, cid, active=True):
     ).fetchone()
     if not row:
         raise LookupError("Unknown concept")
-    return {**row, "prereqs": json.loads(row["prereqs"])}
+    node = {**row, "prereqs": json.loads(row["prereqs"])}
+    outline.subject_labels(db, [node])
+    return node
 
 
 def questions(
@@ -108,6 +112,10 @@ def detail(db, data, node, selected=None):
 
 
 def dispatch(db, data, course, action, args):
+    if action == "placement":
+        from . import learning_path
+
+        return learning_path.place(db, course, args)
     if action == "priority_queue":
         return priority.build(db, course, args)
     if action == "archive":
@@ -135,6 +143,8 @@ def dispatch(db, data, course, action, args):
         db.execute(f"UPDATE concepts SET {field}=? WHERE id=?", (level, cid))
         if action == "mastery":
             db.execute("UPDATE concepts SET mastery_level=NULL WHERE id=?", (cid,))
+        else:
+            db.execute("UPDATE concepts SET assessed=1 WHERE id=?", (cid,))
         return topic(db, course, cid)
     if action == "practice":
         mistakes, stars = drill_filters.parse(args)

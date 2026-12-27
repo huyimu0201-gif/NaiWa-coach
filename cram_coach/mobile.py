@@ -200,7 +200,7 @@ def snapshot(db, course, *, timezone=None, scoped=False):
     originals = {q["qid"] for q in questions}
     for row in db.execute(
         """SELECT c.id,c.front,c.back,c.question_id,c.concept_id,q.answer,c.card_type,c.due_at
-        FROM available_cards c
+        FROM scheduled_cards c
         LEFT JOIN active_questions q ON q.course=c.course AND q.id=c.question_id
         WHERE c.course=? AND (c.question_id IS NULL OR q.id IS NOT NULL)
         AND (c.concept_id IS NULL OR EXISTS(SELECT 1 FROM concepts m

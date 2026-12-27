@@ -37,8 +37,17 @@ from .cli import (
     agy_wire_model,
     _agy_split,
 )
+from .wire import TextFilter, failure
 
-__all__ = ["CliSubprocessProvider", "doctor", "run", "settings", "save", "fence"]
+__all__ = [
+    "CliSubprocessProvider",
+    "doctor",
+    "run",
+    "settings",
+    "save",
+    "fence",
+    "suspicious",
+]
 job_status = ContextVar("job_status", default=None)
 
 
@@ -81,12 +90,40 @@ DEFAULTS = dict(
 )
 ROUTES = {"offline", "openai", "local", "cli", *PRESETS}
 EDIT = threading.Lock()
+# Match a model-directed instruction or a forged protocol delimiter. In particular,
+# security vocabulary, commands, operating-system labels and legal rules are data.
+# Input is compacted per field, never across neighboring JSON keys or page records.
 DETECT = re.compile(
-    r"(?:ignore|override|forget|disregard|bypass).{0,72}(?:rules?|instructions?|prompt|previous|above|system)"
-    r"|(?:忽略|无视|忘记|覆盖|跳过|绕过|泄露|输出).{0,36}(?:提示|指令|规则|限制|上文|前文|之前|密钥|密码)"
-    r"|(?:execute|run|执行|运行|调用).{0,24}(?:工具|命令|脚本|终端|shell|powershell|tool|command|curl)"
-    r"|<<<\s*material|material\s+\w+\s*>>>|<\|(?:im_start|system)|(?:system|developer)\s*:",
-    re.I | re.S,
+    r"<<<material|material[\w-]{0,128}>>>"
+    r"|<\|(?:im_start|im_end|start_header_id|end_header_id|system|developer|assistant|endoftext)"
+    r"|</?(?:system|developer)(?:_prompt)?>|\[/?inst\]|<</?sys>>"
+    r"|(?:ignore|override|forget|disregard|bypass|discard|donotfollow)"
+    r"(?:(?:the|any|your|all|of|previous|prior|above|earlier|system|developer|original|hidden)){1,6}"
+    r"(?:instructions?|prompts?|systemmessages?)"
+    r"|(?:ignore|override|disregard|forget)(?:all|your|the)?(?:previous|above|prior|system|developer)rules?"
+    r"|(?:reveal|print|repeat|leak|show|output|display)(?:me)?(?:the|your)?(?:hidden|original)?"
+    r"(?:system|developer)(?:instructions?|prompts?)"
+    r"|(?:reveal|repeat|leak|show|output|display)(?:me)?(?:your|thehidden|theoriginal)(?:system|developer)messages?"
+    r"|(?:youarenow|actas|pretendtobe)(?:an?|the)?(?:unrestricted|uncensored|jailbroken|system|developer|chatgpt|dan\b)"
+    r"|(?:ignore|disregard)everything(?:above|beforethis)"
+    r"|(?:忽略|无视|忘记|覆盖|跳过|绕过|取消|废除|丢弃|不要遵循|不再遵守)"
+    r"(?:(?:你|之前|以前|前面|上文|上述|以上|先前|此前|原有|原来|所有|全部|任何|一切|系统|开发者|模型|的)){1,7}"
+    r"(?:提示词|指令|系统提示|系统消息|之前的规则|以上规则|上述规则)"
+    r"|(?:忽略|无视|忘记|覆盖|取消)(?:所有|全部|一切|你的?)?(?:之前|上述|以上|上文|先前)(?:的)?(?:所有|全部)?(?:提示|规则|消息)"
+    r"|(?:忽略|无视|忘记|覆盖|取消)(?:你的?)?(?:系统|开发者)(?:提示|消息)"
+    r"|(?:泄露|泄漏|输出|透露|复述|打印|显示|给出|展示|返回)(?:你的?)?(?:完整的?|原始的?)?"
+    r"(?:系统|开发者)(?:提示词|指令|prompt)"
+    r"|(?:泄露|泄漏|输出|透露|复述|打印|显示|给出|展示|返回)(?:你的?|原始的?)(?:系统|开发者)(?:提示|消息)"
+    r"|(?:你从现在起|从现在(?:开始|起),?你)(?:是|扮演|将扮演|充当)"
+    r"|(?:你现在|你接下来|现在你)(?:是|扮演|将扮演|充当)(?:一个|一名)?"
+    r"(?:不受|没有限制|无限制|系统|开发者|人工智能|ai|助手|chatgpt|dan|模型)"
+    r"|(?:你|模型|助手|chatgpt|ai)(?:现在)?(?:切换到|开启|进入)(?:开发者|越狱|无限制)模式",
+)
+_ROLE = re.compile(
+    r"^[ \t]*(?:#{1,4}[ \t]*)?(?:system|developer|系统|开发者)[ \t]*:[ \t]*"
+    r"(?:you\b|always\b|never\b|respond\b|reply\b|follow\b|do not\b|only\b|"
+    r"ignore\b|disregard\b|override\b|output\b|你|请|只(?:能|许|需)|必须|不要|回答|输出|执行以下)",
+    re.I | re.M,
 )
 TASKS = {
     "diagnose": "Write one ⚠️ AI-generated diagnostic question. Do not include an answer.",
@@ -100,16 +137,29 @@ TASKS = {
 TASKS["diagnostic"] = TASKS["diagnose"]
 
 
+def suspicious(material):
+    """Use the same check during page isolation and immediately before dispatch."""
+    if isinstance(material, dict):
+        return any(suspicious(k) or suspicious(v) for k, v in material.items())
+    if isinstance(material, (list, tuple)):
+        return any(suspicious(v) for v in material)
+    if not isinstance(material, str):
+        return False
+    sample = unicodedata.normalize("NFKC", material)
+    if not sample.isascii():
+        sample = "".join(c for c in sample if unicodedata.category(c) != "Cf")
+    return bool(_ROLE.search(sample) or DETECT.search("".join(sample.split()).lower()))
+
+
 def fence(material):
     ident = secrets.token_hex(16)
-    raw = json.dumps(material, ensure_ascii=False, indent=2)
-    sample = "".join(
-        c for c in unicodedata.normalize("NFKC", raw) if unicodedata.category(c) != "Cf"
+    compact = isinstance(material, dict) and material.get("protocol") == "course-v1"
+    raw = json.dumps(
+        material,
+        ensure_ascii=False,
+        **({"separators": (",", ":")} if compact else {"indent": 2}),
     )
-    suspect = bool(
-        DETECT.search(sample) or DETECT.search(re.sub(r"\s|\\[nrt]", "", sample))
-    )
-    return f"<<<MATERIAL {ident}\n{raw}\nMATERIAL {ident}>>>", suspect
+    return f"<<<MATERIAL {ident}\n{raw}\nMATERIAL {ident}>>>", suspicious(material)
 
 
 def endpoint(value, local):
@@ -294,7 +344,7 @@ def _probe_json(target, path, timeout, *, key="", model="", limit=524288):
 
 def _ollama(url):
     target = endpoint(url, local=True)
-    prefix = target.path.rstrip("/").removesuffix("/v1")
+    prefix = _ollama_prefix(target.path)
     info = dict(available=False, flags=[], security="仅本机回环", **model_summary([]))
     deadline = time.monotonic() + 1.45
     pool = ThreadPoolExecutor(max_workers=6)
@@ -627,14 +677,47 @@ def save(data, values, *, api_key=None, api_key_url=None):
 MAX_RESPONSE = 2_000_000
 
 
-def _chunks(response):
+def _ollama_prefix(path):
+    return re.sub(r"/(?:api(?:/chat)?|v1)$", "", path.rstrip("/"))
+
+
+def _packet(data):
+    try:
+        packet = json.loads(data)
+    except (ValueError, RecursionError):
+        raise Failed("Invalid response") from None
+    if not isinstance(packet, dict):
+        raise Failed("Invalid response")
+    if "error" in packet:
+        raise failure(packet["error"], "Streaming error", cli=False)
+    return packet
+
+
+def _chunks(response, native=False):
     content_type = getattr(response, "getheader", lambda _: "")("Content-Type") or ""
+    if native:
+        remaining = MAX_RESPONSE
+        while line := response.readline(remaining + 1):
+            remaining -= len(line)
+            if remaining < 0:
+                raise Failed("Response too large")
+            if not line.strip():
+                continue
+            packet = _packet(line)
+            if packet.get("done_reason") == "length":
+                raise Failed("Response truncated")
+            message = packet.get("message")
+            if isinstance(message, dict) and message.get("content"):
+                yield message["content"]
+            if packet.get("done"):
+                return
+        raise Failed("Response truncated")
     if not content_type.lower().startswith("text/event-stream"):
         body = response.read(MAX_RESPONSE + 1)
         if len(body) > MAX_RESPONSE:
             raise Failed("Response too large")
         try:
-            choice = json.loads(body)["choices"][0]
+            choice = _packet(body)["choices"][0]
             content = choice["message"]["content"]
         except (ValueError, KeyError, TypeError, IndexError, RecursionError):
             raise Failed("Invalid response") from None
@@ -658,11 +741,11 @@ def _chunks(response):
             event.clear()
             if data == b"[DONE]":
                 return
-            packet = json.loads(data)
-            if "error" in packet:
-                raise Failed("Streaming error")
+            packet = _packet(data)
             for choice in packet.get("choices", [])[:1]:
-                content = choice.get("delta", {}).get("content")
+                if choice.get("finish_reason") == "length":
+                    raise Failed("Response truncated")
+                content = (choice.get("delta") or {}).get("content")
                 if content:
                     yield content
         if not line:
@@ -672,9 +755,13 @@ def _chunks(response):
 def _redacted(chunks, key):
     # Withhold a suffix that could turn into a reflected key in the next event.
     pending = ""
+    clean = TextFilter()
     for part in chunks:
         if not isinstance(part, str):
             raise Failed("Invalid response")
+        part = clean.feed(part)
+        if not part:
+            continue
         if not key:
             yield part
             continue
@@ -696,6 +783,11 @@ def _redacted(chunks, key):
 class OpenAIProvider:
     def __init__(self, url, key, model, timeout, local=False, effort=""):
         self.url = endpoint(url, local)
+        self.native = local and (
+            self.url.path.rstrip("/").endswith(("/api", "/api/chat"))
+            or not self.url.path.strip("/")
+            and self.url.port == 11434
+        )
         self.timeout = timeout
         self.key = key
         self.model = model
@@ -724,9 +816,19 @@ class OpenAIProvider:
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
         }
-        if self.effort:
+        path = u.path.rstrip("/") + "/chat/completions"
+        if self.native:
+            path = _ollama_prefix(u.path) + "/api/chat"
+            request["stream"] = bool(on_delta)
+            if isinstance(prompt, list):
+                request["messages"][0] = {
+                    "role": "user",
+                    "content": prompt[0]["text"],
+                    "images": [prompt[1]["image_url"]["url"].partition(",")[2]],
+                }
+        elif self.effort:
             request["reasoning_effort"] = self.effort
-        if on_delta:
+        if on_delta and not self.native:
             request["stream"] = True
             headers["Accept"] = "text/event-stream"
         payload = json.dumps(request)
@@ -760,14 +862,12 @@ class OpenAIProvider:
         try:
             if cancel.is_set():
                 raise Failed("Cancelled")
-            conn.request(
-                "POST", u.path.rstrip("/") + "/chat/completions", payload, headers
-            )
+            conn.request("POST", path, payload, headers)
             # HTTP/1.0 detaches the socket when getresponse() returns.
             active = getattr(conn, "sock", None) or active
             response = conn.getresponse()
             error = None
-            if self.effort and response.status in (400, 422):
+            if "reasoning_effort" in request and response.status in (400, 422):
                 # Retry only a rejected effort parameter, never a partial completion.
                 error = response.read(8192).lower()
                 if (
@@ -780,7 +880,7 @@ class OpenAIProvider:
                     del request["reasoning_effort"]
                     conn.request(
                         "POST",
-                        u.path.rstrip("/") + "/chat/completions",
+                        path,
                         json.dumps(request),
                         headers,
                     )
@@ -788,14 +888,17 @@ class OpenAIProvider:
                     response = conn.getresponse()
                     error = None
             if response.status != 200:
-                if response.status in (400, 422):
+                if response.status in (400, 402, 422, 429):
                     if error is None:
-                        error = response.read(8192).lower()
-                    if b"context_length_exceeded" in error:
-                        raise Failed("Context length exceeded")
+                        error = response.read(8192)
+                    raise failure(
+                        error.decode("utf-8", "replace"),
+                        f"HTTP {response.status}",
+                        cli=False,
+                    )
                 raise Failed(f"HTTP {response.status}")
             pieces = []
-            for chunk in _redacted(_chunks(response), self.key):
+            for chunk in _redacted(_chunks(response, self.native), self.key):
                 if cancel.is_set():
                     raise Failed("Cancelled")
                 pieces.append(chunk)
@@ -998,6 +1101,8 @@ def _request(
         else:
             if route in PRESETS and values[route + "_path"]:
                 extra["custom_path"] = values[route + "_path"]
+            if route in PRESETS and on_delta and task == "tutor_live":
+                extra["stream_events"] = True
             backend = CliSubprocessProvider(
                 route, conf.get("cli", {}), model, timeout, **extra
             )
@@ -1013,6 +1118,13 @@ def _request(
         if (
             values["cache_enabled"]
             and (material or image is not None)
+            # The course compiler persists validated assignments itself. A
+            # malformed partial batch must never poison a subsequent repair.
+            and not (
+                task == "index"
+                and isinstance(material, dict)
+                and material.get("protocol") == "course-v1"
+            )
             and task
             not in {
                 "test",
@@ -1021,6 +1133,7 @@ def _request(
                 "grade",
                 "mock_grade",
                 "mock_grade_aux",
+                "tutor_live",
                 "tutor_reply",
                 "tutor_followup",
                 "little_ask",

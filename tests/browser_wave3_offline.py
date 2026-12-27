@@ -238,7 +238,13 @@ def matrix(page):
 
 def launch(pw, data, static, scheme, python):
     secure = scheme == "https"
-    args = ["--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1"]
+    # Keep this non-secure test origin on loopback even when a system
+    # HTTP proxy intercepts .test names in Chromium headless shell.
+    args = [
+        "--proxy-server=direct://",
+        "--proxy-bypass-list=*",
+        f"--host-resolver-rules=MAP {HOST} 127.0.0.1",
+    ]
     if secure:
         args.append("--ignore-certificate-errors-spki-list=" + cert(data))
     with serve(python, data, static, scheme) as port:

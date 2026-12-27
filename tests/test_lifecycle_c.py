@@ -22,8 +22,9 @@ def atlas(tmp_path):
     return run
 
 
-def test_archive_and_resume(atlas, tmp_path):
+def test_archive_and_resume(atlas, tmp_path, learned_deck):
     data = tmp_path / "data"
+    learned_deck("Atlas", data=data)
     card = atlas("flashcards")["cards"][0]
     assert atlas("review_queue")["cards"]
     assert atlas("course_status", status="archived") == dict(
@@ -102,7 +103,8 @@ def test_v5_extension_is_atomic(tmp_path, monkeypatch):
         assert (tmp_path / "backups" / f"study-{date.today()}.sqlite").is_file()
 
 
-def test_evergreen_and_snapshot(atlas, tmp_path):
+def test_evergreen_and_snapshot(atlas, tmp_path, learned_deck):
+    learned_deck("Atlas", data=tmp_path / "data")
     atlas("evergreen", concept_id=1, evergreen=True)
     card = atlas("flashcards")["cards"][0]
     assert card["evergreen"] and card["desired_retention"] == 0.8

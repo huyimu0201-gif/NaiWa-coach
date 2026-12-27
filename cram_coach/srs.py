@@ -342,11 +342,7 @@ def exam_readiness(db, course, *, timezone=None, now=None):
     weights = parameters(db, course)
     rows = db.execute(
         f"""SELECT c.stability,c.fsrs_state_json,{_TIER} tier
-            FROM available_cards c WHERE c.course=?
-            AND (c.concept_id IS NULL OR EXISTS(SELECT 1 FROM concepts n
-                WHERE n.id=c.concept_id AND n.course=c.course AND n.active))
-            AND (c.question_id IS NULL OR EXISTS(SELECT 1 FROM active_questions q
-                WHERE q.id=c.question_id AND q.course=c.course))""",
+            FROM scheduled_cards c WHERE c.course=?""",
         (course,),
     )
     totals = defaultdict(Counter)
@@ -778,11 +774,7 @@ def record(
                 if len(links) == 1
                 else None
             )
-        answer, label = engine.reference(q)
-        front = "\n".join(filter(None, [label, q["stem"], q["options"]]))
-        back = (
-            "\n".join(filter(None, [answer, q["analysis"]])) or "请对照原页人工核对。"
-        )
+        front, back = question_faces(q)
         source = engine.citation(q)
         kind = "question"
     else:
@@ -831,7 +823,16 @@ def record(
     return _answer(db, course, row, mastery_level, **kwargs)
 
 
-def _flashcards(db, course, *, timezone=None):
+def question_faces(q):
+    """Use the same cited exercise for a lesson release and a real attempt."""
+    answer, label = engine.reference(q)
+    return (
+        "\n".join(filter(None, [label, q["stem"], q["options"]])),
+        "\n".join(filter(None, [answer, q["analysis"]])) or "请对照原页人工核对。",
+    )
+
+
+def _flashcards(db, course, *, timezone=None, learned_only=False):
     """At most one source-grounded prompt per concept. Keep previous IDs on rerun."""
     zone = mastery.user_zone(timezone)
     outline.index(db, course)
@@ -848,9 +849,9 @@ def _flashcards(db, course, *, timezone=None):
         AND NOT EXISTS (SELECT 1 FROM paper_sealed x WHERE x.page_id=p.id)
         AND (concept_id IS NULL OR concept_id=c.id) AND label='' AND analysis!=''
         ORDER BY frequency DESC,id LIMIT 1)
-      WHERE c.course=? AND c.active
+      WHERE c.course=? AND c.active AND (NOT ? OR c.lesson_passed)
       ORDER BY c.chapter,s.id IS NULL,s.id,c.stars DESC,c.id""",
-        (course,),
+        (course, learned_only),
     ).fetchall()
     sizes, transfer = Counter(), Counter()
     cards = []
@@ -1127,7 +1128,12 @@ def dispatch(conn, course, action, data):
 
         return optimize(conn, course)
     if action == "flashcards":
-        return _flashcards(conn, course, timezone=data.get("timezone"))
+        return _flashcards(
+            conn,
+            course,
+            timezone=data.get("timezone"),
+            learned_only=mastery.flag(data, "learned_only"),
+        )
     if action == "review_queue":
         zone = mastery.user_zone(data.get("timezone"))
         now = datetime.now(UTC)

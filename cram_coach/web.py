@@ -57,6 +57,7 @@ class Job:
     course: str = ""
     task: str = ""
     exam_id: int | None = None
+    session_id: int | None = None
     stop: Event = field(default_factory=Event)
     chunks: list = field(default_factory=list)
     result: dict | None = None
@@ -107,9 +108,19 @@ class Jobs:
             course=params.get("course", ""),
             task=params["task"],
             exam_id=params.get("exam_id"),
+            session_id=params.get("session_id"),
         )
         self.check(job)
         with self.lock:
+            if job.task == "tutor_live" and any(
+                j.task == job.task
+                and j.course == job.course
+                and j.session_id == job.session_id
+                and j.result is None
+                and not j.stop.is_set()
+                for j in self.table.values()
+            ):
+                raise ValueError("A lesson turn is already running")
             if len(self.table) >= 64:
                 stale = next(
                     (k for k, v in self.table.items() if v.result is not None), None
@@ -170,6 +181,34 @@ class Jobs:
 
         Thread(target=work, daemon=True).start()
         return dict(job=key)
+
+    def active(self, params):
+        """Discover resumable desktop jobs without replaying their input or result."""
+        live = params.get("task") == "tutor_live"
+        with self.lock:
+            pending = [
+                (key, job)
+                for key, job in self.table.items()
+                if job.result is None
+                and not job.stop.is_set()
+                and (
+                    (not live and job.indexing)
+                    or (
+                        live
+                        and job.task == "tutor_live"
+                        and job.course == params.get("course")
+                        and job.session_id == params.get("session_id")
+                    )
+                )
+            ]
+        visible = []
+        for key, job in pending:
+            try:
+                self.check(job)
+            except (sprint.ExamLocked, ValueError):
+                continue
+            visible.append(dict(job=key, task=job.task, course=job.course))
+        return dict(jobs=visible)
 
     def poll(self, key, cancel, action="poll"):
         job = self.table[key]
@@ -482,20 +521,30 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect(self.server.jobs.data)) as db:
                     db.execute("BEGIN")
                     course, mid = unquote(match[1], errors="strict"), int(match[2])
-                    query = parse_qs(self.path.partition("?")[2], keep_blank_values=True)
+                    query = parse_qs(
+                        self.path.partition("?")[2], keep_blank_values=True
+                    )
                     if "scope" in query or "version" in query:
                         sprint.guard(db, course, "study_media", {})
                         if not db.execute(
                             """SELECT 1 FROM media m JOIN mobile_scopes s ON s.name=m.course
                                WHERE m.id=? AND m.course=? AND m.digest=? AND s.scope_id=?""",
-                            (mid, course, query.get("version", [""])[0], query.get("scope", [""])[0]),
+                            (
+                                mid,
+                                course,
+                                query.get("version", [""])[0],
+                                query.get("scope", [""])[0],
+                            ),
                         ).fetchone():
                             raise LookupError("Media changed")
                     lock = mock_exam.closed_lock(db, course)
                     if lock and not (
-                        (media.is_upload(db, course, mid) and not db.execute(
-                            "SELECT 1 FROM card_anchors WHERE media_id=?", (mid,)
-                        ).fetchone())
+                        (
+                            media.is_upload(db, course, mid)
+                            and not db.execute(
+                                "SELECT 1 FROM card_anchors WHERE media_id=?", (mid,)
+                            ).fetchone()
+                        )
                         or mock_exam.can_view_media(db, course, lock["exam_id"], mid)
                     ):
                         raise sprint.ExamLocked(lock)
@@ -559,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     self.wfile.flush()
             except (ConnectionError, SSLEOFError, TimeoutError):
-                if not job.indexing:
+                if not job.indexing and job.task != "tutor_live":
                     job.stop.set()
             return
         name = "index.html" if path == "/" else path[1:]
@@ -574,7 +623,9 @@ class Handler(BaseHTTPRequestHandler):
         f = STATIC / name
         if not f.is_file() or f.is_symlink() or f.resolve() != STATIC.resolve() / name:
             return self.send({}, 404)
-        charset = "" if f.suffix in (".woff2", ".webp", ".ico", ".png") else "; charset=utf-8"
+        charset = (
+            "" if f.suffix in (".woff2", ".webp", ".ico", ".png") else "; charset=utf-8"
+        )
         self.send(f.read_bytes(), mime=TYPES[f.suffix] + charset)
 
     def locked(self, exc):
@@ -692,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Reserved parameter")
             if action == "start":
                 out = jobs.start(p)
+            elif action == "active_jobs":
+                out = jobs.active(p)
             elif action in ("poll", "cancel", "pause", "resume"):
                 out = jobs.poll(p["job"], action == "cancel", action)
             elif action in ("ingest", "sync"):

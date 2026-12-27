@@ -50,8 +50,9 @@ def test_non_t0_assistance_survives_confidence_edits_and_restore(tmp_path, aid):
     assert not retry["assisted"] and retry["srs"]["mastery_level"] == 4
 
 
-def test_fresh_cards_and_review_queue_share_the_supplied_zone(tmp_path):
+def test_fresh_cards_and_review_queue_share_the_supplied_zone(tmp_path, learned_deck):
     service.handle(tmp_path, "demo")
+    learned_deck()
     run = partial(service.handle, tmp_path, course="Orbit")
     now = datetime.now(UTC)
     east, west = "Pacific/Kiritimati", "Pacific/Pago_Pago"
@@ -68,8 +69,11 @@ def test_fresh_cards_and_review_queue_share_the_supplied_zone(tmp_path):
         run("flashcards", timezone="Bad/Zone")
 
 
-def test_mobile_cloze_hides_the_full_equation_and_retains_the_choice_options(tmp_path):
+def test_mobile_cloze_hides_the_full_equation_and_retains_the_choice_options(
+    tmp_path, learned_deck
+):
     service.handle(tmp_path, "demo")
+    learned_deck()
     cards = service.handle(tmp_path, "flashcards", "Orbit")["cards"]
     with closing(db.connect(tmp_path)) as conn, conn:
         conn.execute("UPDATE file_tiers SET tier='T0' WHERE course='Orbit'")

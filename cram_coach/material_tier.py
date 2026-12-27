@@ -1,8 +1,10 @@
 """Local, metadata-first classification with optional index-role review."""
 
+from collections import Counter
 from pathlib import PurePosixPath
 import re
 import heapq
+import unicodedata
 
 
 FINAL = re.compile(
@@ -16,6 +18,113 @@ PRACTICE = re.compile(
     re.I,
 )
 TIERS = ("T0", "T1", "T2")
+LAYERS = ("lecture", "bank", "reference", "ignore")
+# Match administrative artifacts by complete path component. In particular
+# "notes", a chapter about "progress bars", and a textbook index are useful.
+_META = re.compile(
+    r"(?:_+index|_*progress(?=$|\.|[ _-]\d)|_*learning[ _-]?log|_*study[ _-]?plan|_*chat[ _-]?history"
+    r"|_*学习(?:对话|进度|记录|日志)|_*评分复盘|_*冲刺排期|_*错题复盘|_*备份|_*backup"
+    r"|\.DS_Store|desktop\.ini|_*README|_*CHANGELOG)(?:$|[ _.-])",
+    re.I,
+)
+_BANK = re.compile(
+    r"题库|历年卷|考试卷|试题|真题|试卷|习题|练习题|模拟卷|"
+    r"(?<![a-z])(?:questions?|quizzes|quiz|bank|exams?|mock|exercises?|past[ _-]*papers?)(?![a-z])",
+    re.I,
+)
+_LECTURE = re.compile(
+    r"主干|讲义|教材|课件|教案|课本|授课|精讲|"
+    r"(?<![a-z])(?:lectures?|textbooks?|slides?|lessons?|pptx?|courseware)(?![a-z])",
+    re.I,
+)
+_REFERENCE = re.compile(
+    r"参考|笔记|拓展|辅助|补充|法[条规]|案例|(?<![a-z])(?:notes?|references?|supplements?)(?![a-z])",
+    re.I,
+)
+
+
+def _location(path, root):
+    # Importing one course via separate PPT and bank roots should produce
+    # the same labels as selecting their parent. Never expose the full root.
+    folder = PurePosixPath(str(root or "").replace("\\", "/")).name
+    return f"{folder}/{path}" if folder else path
+
+
+def layer(path, root=""):
+    """Infer a document's use, independently of its exam priority."""
+    value = unicodedata.normalize("NFKC", _location(path, root)).replace("\\", "/")
+    parts = PurePosixPath(value).parts
+    if any(_META.match(part) for part in parts):
+        return "ignore"
+    # The most specific label wins. A past paper in a lecture folder is a bank.
+    for part in reversed(parts):
+        if _BANK.search(part):
+            return "bank"
+        if _LECTURE.search(part):
+            return "lecture"
+        if _REFERENCE.search(part):
+            return "reference"
+    if value.lower().endswith((".ppt", ".pptx", ".pdf", ".doc", ".docx")):
+        return "lecture"
+    return "reference"
+
+
+def source_layers(db, course):
+    """Classify legacy imports too. Keep excluded files in the source archive."""
+    layers = {}
+    for fid, path, root, keep in db.execute(
+        """SELECT f.id,f.path,f.root,r.include_meta FROM files f
+        LEFT JOIN source_roots r ON r.course=f.course AND r.root=f.root
+        WHERE f.course=? AND NOT EXISTS (SELECT 1 FROM retired_files t WHERE t.id=f.id)""",
+        (course,),
+    ):
+        role = layer(path or "", root)
+        layers[fid] = "reference" if keep and role == "ignore" else role
+    return layers
+
+
+def coverage(db, course, nodes):
+    """Count a page and an original item only once per chapter, never generated variants."""
+    roles = source_layers(db, course)
+    seen, exercises = {}, {}
+    chapters = {node["id"]: node["chapter"] for node in nodes}
+    for name in chapters.values():
+        seen.setdefault(name, {})
+        exercises.setdefault(name, set())
+    for cid, pid, fid, stem, options in db.execute(
+        """SELECT c.id,p.id,p.file_id,q.stem,q.options
+        FROM concepts c JOIN concept_pages m ON m.concept_id=c.id
+        JOIN active_pages p ON p.id=m.page_id AND p.course=c.course
+        LEFT JOIN active_questions q ON q.page_id=p.id AND q.course=c.course
+           AND (q.concept_id IS NULL OR q.concept_id=c.id)
+           AND q.label='' AND q.parent IS NULL
+        WHERE c.active AND c.course=?""",
+        (course,),
+    ):
+        role = roles.get(fid, "reference")
+        if role == "ignore" or cid not in chapters:
+            continue
+        chapter = chapters[cid]
+        seen[chapter][pid] = role
+        if stem:
+            exercises[chapter].add((stem, options))
+    result = []
+    for chapter, pages in seen.items():
+        counts = Counter(pages.values())
+        result.append(
+            dict(
+                chapter=chapter,
+                lecture_pages=counts["lecture"],
+                bank_pages=counts["bank"],
+                reference_pages=counts["reference"],
+                questions=len(exercises[chapter]),
+                missing_lecture=not counts["lecture"],
+                missing_bank=not exercises[chapter],
+            )
+        )
+    return result
+
+
 _CONTENTS = re.compile(
     r"目\s*录|章节索引|(?:table\s+of\s+)?\bcontents\b|^\s*chapter\s+\d+.*\.{3}",
     re.I | re.M,
@@ -31,7 +140,7 @@ _STRONG = re.compile(
 _KEYS = re.compile(
     r"(?im)(?:^\s*(?:#{1,6}\s*)?(?:【?(?:参考|正确|标准)?答案】?|\banswer key\b)"
     r"|【(?:(?:参考|正确|标准)?答案|解析)】"
-    r"|(?:(?:参考|正确|标准)?答案|解析|\b(?:answers?|solution|explanation))\s*[:：])"
+    r"|(?:(?:参考|正确|标准)?答案|解析|解答|\b(?:answers?|solution|explanation|analysis))\s*[:：])"
 )
 INSTRUCTION = """仅复核资料分级，不作答。T0 期末原题、真题、老师划重点或必会提纲；
 T1 作业、实验、平时测验；T2 教材、讲义、参考。根据 path、封面/目录/关键页 samples 和每页题数
@@ -40,31 +149,42 @@ question_density 判断，普通文件名也可能是期末资料。只返回 JS
 按输入 file_id 逐项输出，理由简短且不得引用题目、答案或路径。"""
 
 
-def predict(path, paper_role=None):
+def predict(path, paper_role=None, *, root=""):
     from . import papers
 
-    if FINAL.search(path) or paper_role == "paper":
+    location = _location(path, root)
+    if FINAL.search(location) or paper_role == "paper":
         decision = ("T0", 0.97, "期末重点或原题")
-    elif PRACTICE.search(path):
+    elif PRACTICE.search(location):
         decision = ("T1", 0.92, "平时练习或测验")
     elif (
         paper_role == "candidate"
         or papers.detect(PurePosixPath(path).name, []) == "candidate"
     ):
         decision = ("T0", 0.82, "疑似试卷")
-    elif re.search(r"题库|questions?|bank", path, re.I):
+    elif re.search(r"题库|questions?|bank", location, re.I):
         decision = ("T1", 0.72, "普通题库")
     else:
         decision = ("T2", 0.65, "常规资料")
     tier, confidence, reason = decision
     return dict(
-        path=path, tier=tier, confidence=confidence, reason=reason, source="rule"
+        path=path,
+        tier=tier,
+        confidence=confidence,
+        reason=reason,
+        source="rule",
+        layer=layer(location),
     )
 
 
 def _excerpt(text, pos, size):
     start = max(0, min(pos - size // 3, len(text) - size))
     return text[start : start + size].strip()
+
+
+def public_text(text):
+    """Some legacy pages predate separation of question text from answer keys."""
+    return _KEYS.split(text or "", maxsplit=1)[0].strip()
 
 
 def sample(db, course, fid):
@@ -84,8 +204,7 @@ def sample(db, course, fid):
     for number, body, count in sources:
         pages += 1
         questions += count
-        # Some legacy folios predate the question-bank answer separator.
-        text = " ".join(_KEYS.split(body or "", maxsplit=1)[0].split())
+        text = " ".join(public_text(body).split())
         if not text:
             continue
         fixed.setdefault("cover", (number, text[:160]))
@@ -145,14 +264,14 @@ def sample(db, course, fid):
 
 
 def backfill(db):
-    for fid, course, path, role in db.execute("""
-        SELECT f.id,f.course,f.path,s.role FROM files f
+    for fid, course, path, role, root in db.execute("""
+        SELECT f.id,f.course,f.path,s.role,f.root FROM files f
         LEFT JOIN paper_sources s ON s.file_id=f.id
         WHERE NOT EXISTS (SELECT 1 FROM file_tiers t WHERE t.file_id=f.id)"""):
-        record(db, course, fid, path or "", role)
+        record(db, course, fid, path or "", role, root=root)
 
 
-def record(db, course, fid, path, role, previous=None, batch=None):
+def record(db, course, fid, path, role, previous=None, batch=None, *, root=""):
     if previous and previous != fid:
         db.execute(
             """INSERT INTO file_tiers
@@ -164,7 +283,7 @@ def record(db, course, fid, path, role, previous=None, batch=None):
                 SELECT 1 FROM retired_files WHERE id=excluded.file_id)""",
             (fid, previous, course),
         )
-    row = predict(path, role)
+    row = predict(path, role, root=root)
     if row["tier"] == "T2" and path.lower().endswith(".pdf") and not role:
         samples = sample(db, course, fid)["samples"]
         if any(_STRONG.search(s["text"]) for s in samples):
@@ -191,14 +310,20 @@ def review(db, data, course, batch, cancel=None):
 
     if not batch or (cancel and cancel.is_set()):
         return
+    # This optional second opinion must never cost one invocation per dozen
+    # files. Spend at most one call on ambiguous sources. The full collection
+    # retains its local classification and feeds the global compiler.
     if len(batch) > 12:
-        for start in range(0, len(batch), 12):
-            review(db, data, course, batch[start : start + 12], cancel)
-        return
+        batch = heapq.nsmallest(
+            12, batch, key=lambda pair: predict(pair[1])["confidence"]
+        )
     files = [
         dict(file_id=fid, path=path, **sample(db, course, fid)) for fid, path in batch
     ]
-    allowed = {fid for fid, _ in batch}
+    files = [f for f in files if not providers.suspicious(f)]
+    if not files:
+        return
+    allowed = {f["file_id"] for f in files}
     updates = []
     try:
         result = providers.run(

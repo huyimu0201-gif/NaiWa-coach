@@ -172,6 +172,50 @@
 .nw-alloc-item small { font-size: 13px; display: block; color: var(--mute); margin-top: 3px; }
 .nw-alloc-item > b { min-width: 62px; text-align: right; white-space: nowrap; }
 .nw-alloc-item progress { width: 27%; }
+.nw-lessons .nw-next-copy { padding-block: clamp(26px, 2.6vw, 42px); }
+.nw-lessons .nw-next-copy p { line-height: 1.75; }
+.nw-lessons .nw-next-copy strong { color: var(--accent); font-weight: 620; }
+.nw-lessons .nw-next-copy .nw-actions { margin-top: 20px; }
+.nw-today .nw-lessons .nw-next-copy .nw-btn { margin: 0; min-width: 0; }
+.nw-lesson-progress, .nw-urgent {
+  display: flex; gap: 12px 22px; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; padding: 16px var(--surface-pad); background: var(--card);
+}
+.nw-lesson-progress { border-top: 1px solid var(--line); font-size: 14px; font-weight: 540; }
+.nw-lesson-progress > div { flex: 1; display: flex; gap: 16px; align-items: center; min-width: min(100%, 210px); }
+.nw-lesson-progress progress { flex: 1; width: auto; min-width: 0; max-width: 180px; }
+.nw-urgent { border-inline-start: 4px solid var(--warn); }
+.nw-urgent h3 { font-size: 16px; color: var(--warn); margin-bottom: 4px; font-weight: 640; }
+.nw-urgent > div { flex: 1 1 240px; min-width: 0; }
+.nw-sprint-chain, .nw-sprint-chain li { display: flex; align-items: center; gap: 6px; }
+.nw-sprint-chain { flex-wrap: wrap; margin-top: 4px; }
+.nw-sprint-chain li { min-width: 0; }
+.nw-sprint-chain svg { color: var(--mute); width: 14px; flex-shrink: 0; }
+.nw-sprint-chain button.nw-link { font-size: 14px; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.nw-placement {
+  padding: var(--surface-pad); border-block-start: 1px solid var(--line);
+  background: var(--card); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+}
+.nw-placement h3 { font-size: 17px; font-weight: 620; }
+.nw-placement fieldset { min-width: 0; padding: 10px 0; border: 0; }
+.nw-placement legend { font-size: 15px; font-weight: 580; overflow-wrap: anywhere; }
+.nw-today .nw-placement .nw-segment button { color: var(--ink); }
+.nw-today .nw-placement .nw-segment button[aria-pressed=true] { background: var(--solid); color: var(--solid-ink); }
+.nw-chapters > summary, .nw-chapters .nw-details > summary { gap: 16px; }
+.nw-chapters summary > span:first-of-type { flex: 1; display: grid; min-width: 0; }
+.nw-chapters summary strong { font-weight: 600; color: var(--ink); font-size: 15px; }
+.nw-chapters summary:hover strong, .nw-chapters .nw-review-link[aria-current=step] { color: var(--accent); }
+.nw-chapter-lessons { padding-inline-start: 10px; }
+.nw-chapters .nw-review-link { overflow-wrap: anywhere; }
+.nw-chapters .nw-review-link small { font-size: 13px; color: var(--mute); }
+.nw-chapters > .nw-link { margin-block: 8px; }
+.nw-practice-plan > summary { padding: 14px var(--surface-pad); font-size: 16px; color: var(--ink); font-weight: 610; }
+.nw-practice-plan .nw-focus-plan { gap: 0; }
+.nw-practice-plan .nw-sheet { border: none; border-radius: 0; box-shadow: none; }
+.nw-practice-plan .nw-queue { padding-bottom: 12px; border-radius: inherit; }
+.nw-practice-plan .nw-next-copy { min-height: 0; padding-block: 16px; }
+.nw-practice-plan .nw-next-copy h2 { font-size: 21px; }
+.nw-practice-plan .nw-landscape { width: 36%; }
 :root[data-density=compact] .nw-next-copy { padding-block: 22px; min-height: 186px; }
 :root[data-density=compact] .nw-next-copy .nw-btn { margin-top: 14px; min-height: 40px; }
 :root[data-density=compact] .nw-section-title { font-size: 17px; }
@@ -226,6 +270,10 @@
   .nw-allocation summary { flex-wrap: wrap; gap: 6px; }
   .nw-today .nw-resume { gap: 6px; }
   .nw-rationale { margin-left: 0; }
+  .nw-today .nw-lessons .nw-next-copy .nw-btn { flex: 1; padding-inline: 9px; font-size: 14px; }
+  .nw-lessons .nw-landscape { max-height: 35%; opacity: .32; }
+  .nw-chapters .nw-details > summary { gap: 8px; }
+  .nw-placement .nw-segment button { font-size: 12px; }
 }
 @media (pointer: coarse) {
   .nw-task-start, .nw-today .nw-link { min-height: 44px; }

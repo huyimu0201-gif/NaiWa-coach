@@ -18,7 +18,7 @@ export function Postponed({ queue, lang, titles }: Props) {
   return <details className="nw-details nw-postponed" data-testid="postponed">
     <summary>
       {queue.overloaded ? <TriangleAlert /> : <Clock4 />}
-      <span>{zh ? queue.postponed_count + ' 项顺延' : queue.postponed_count + ' postponed'}
+      <span>{zh ? queue.postponed_count + ' 项复习稍后安排' : queue.postponed_count + ' reviews scheduled later'}
         {queue.overloaded && (zh ? ' · 超出今天预算 ' + queue.overload_minutes + ' 分钟' : ' · ' + queue.overload_minutes + ' min over budget')}
       </span><ChevronDown />
     </summary>

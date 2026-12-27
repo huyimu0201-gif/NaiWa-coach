@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive, ArrowRight, CalendarDays, ChevronDown, ChevronRight, Flame, Lock, Play, RefreshCw,
 } from 'lucide-react';
@@ -6,7 +6,7 @@ import { apiPost, studyApi } from '@/lib/api';
 import { Slot, useWorkspace } from '@/lib/workspaceStore';
 import { CourseCover } from '@/components/CourseCover';
 import { ForecastPanel } from '@/components/today/ForecastPanel';
-import { FocusPlan } from '@/components/today/FocusPlan';
+import { LessonPath } from '@/components/today/LessonPath';
 import { StudyProgress } from '@/components/today/StudyProgress';
 import { NumberFlow } from '@/components/ui/NumberFlow';
 import { toast } from '@/components/ui/sonner';
@@ -15,6 +15,8 @@ import type {
   CourseInfo, DashboardResponse, ExamReadiness, Lang, OutlineResponse, OverviewResponse, PriorityItem,
 } from '@/lib/types';
 import '@/styles/today.css';
+
+const FocusPlan = lazy(() => import('@/components/today/FocusPlan').then(m => ({ default: m.FocusPlan })));
 
 type DashboardProps = {
   course: string;
@@ -115,9 +117,11 @@ export function DashboardView(props: DashboardProps) {
   const { study } = useWorkspace();
   const archived = info?.status === 'archived';
   const ready = !!dashboard && dashboard.course === course && !dashboard.locked && !archived;
-  const [stats, setStats] = useState<ExamReadiness>();
+  const [forecast, setStats] = useState<ExamReadiness>();
+  const stats = forecast?.course === course ? forecast : undefined;
   const [error, setError] = useState(false);
   const [edit, setEdit] = useState(false);
+  const [practice, setPractice] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const titles = useMemo(() => new Map((outline?.concepts ?? []).map(c => [c.id, c.title])), [outline]);
   const refresh = useCallback(() => { void onRefresh(); }, [onRefresh]);
@@ -126,6 +130,13 @@ export function DashboardView(props: DashboardProps) {
   const days = dashboard?.days;
   const exam = dashboard?.active_exam;
   const resume = dashboard?.resume;
+  useEffect(() => {
+    if (!ready) return;
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timer = window.setTimeout(refresh, +midnight - +now + 150);
+    return () => window.clearTimeout(timer);
+  }, [ready, refresh, dataVersion]);
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -152,7 +163,7 @@ export function DashboardView(props: DashboardProps) {
           <RefreshCw className={loading ? 'animate-spin' : ''} /></button>
       </div>}
     </header>
-    {ready && edit && info && <StudySettings info={info} lang={lang}
+    {ready && edit && info && <StudySettings key={course} info={info} lang={lang}
       onSave={async () => { await Promise.all([onCoursesChanged(), onRefresh()]); }}
       onClose={() => { setEdit(false); editButton.current?.focus({ preventScroll: true }); }} />}
     {exam && <div className="nw-notice nw-resume" data-testid={dashboard.locked ? 'dashboard-locked-banner' : 'dashboard-exam-resume'}>
@@ -171,24 +182,32 @@ export function DashboardView(props: DashboardProps) {
       </>}
     </div> : ready && <div className="nw-today-grid">
       <div className="nw-today-main">
-        <FocusPlan course={course} lang={lang} dataVersion={dataVersion} onPlan={onPlan} openingPlan={openingPlan} titles={titles}
-          onRefresh={refresh} onLearn={onJumpToTutor} onReview={onJumpToFsrs} due={dashboard.due_count} hasConcepts={titles.size > 0} />
+        {!!outline?.concepts.length && <LessonPath course={course} key={course} outline={outline} lang={lang}
+          onLearn={props.onSelectConcept} onMock={props.onOpenMock} onRefresh={onRefresh} />}
         {resume && <button className="nw-sheet nw-resume" onClick={() => onResumeStudy(resume.kind, resume.target_id)} data-testid="resume-study">
           <Play /><span>{zh ? '接着上次学习' : 'Continue where you left off'}</span>
           <b>{resume.kind === 'practice' ? (zh ? '练习' : 'Practice') : resume.kind === 'tutor' ? (zh ? '分步精讲' : 'Tutor') : (zh ? '复习' : 'Review')}
             {resume.kind === 'practice' && !!resume.step && (zh ? ' · 第 ' + resume.step + ' 步' : ' · Step ' + resume.step)}</b><ChevronRight />
         </button>}
+        {outline && <details key={'practice-' + course} className="nw-sheet nw-practice-plan" data-testid="priority-queue"
+          open={!titles.size || practice} onToggle={e => setPractice(e.currentTarget.open)}>
+          <summary data-testid="open-exercises">{zh ? '自主练习与考前日程' : 'Practice and exam calendar'}<ChevronDown /></summary>
+          {(!titles.size || practice) && <Suspense fallback={<p role="status">{zh ? '正在读取练习…' : 'Loading practice…'}</p>}>
+            <FocusPlan course={course} lang={lang} dataVersion={dataVersion} onPlan={onPlan} openingPlan={openingPlan} titles={titles}
+              onRefresh={refresh} onLearn={onJumpToTutor} onReview={onJumpToFsrs} due={dashboard.due_count} hasConcepts={titles.size > 0} />
+          </Suspense>}
+        </details>}
         <CourseAllocation course={course} overview={props.overview} lang={lang} loading={loading}
           onSelectCourse={props.onSelectCourse} onRefresh={onRefresh} onManage={onManage} />
       </div>
       <aside className="nw-today-side" aria-label={zh ? '学习洞察' : 'Study insights'}>
+        <StudyProgress dashboard={dashboard} courses={courses} streak={stats?.review_streak} lang={lang}
+          onSelectConcept={props.onSelectConcept} onResumeExam={onResumeExam} onOpenMock={props.onOpenMock}
+          onRunLens={props.onRunLens} onJumpToFsrs={onJumpToFsrs} />
         <ForecastPanel stats={stats} lang={lang} error={error} course={course} onRefresh={refresh} onSetExam={() => {
           setEdit(true);
           editButton.current?.scrollIntoView({ block: 'nearest' });
         }} />
-        <StudyProgress dashboard={dashboard} courses={courses} streak={stats?.review_streak} lang={lang}
-          onSelectConcept={props.onSelectConcept} onResumeExam={onResumeExam} onOpenMock={props.onOpenMock}
-          onRunLens={props.onRunLens} onJumpToFsrs={onJumpToFsrs} />
       </aside>
     </div>}
   </div>;

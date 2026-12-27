@@ -24,7 +24,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "6.0.0"
+VERSION = "6.1.0"
 COMMANDS = ("naiwa-coach", "cram-coach")
 
 

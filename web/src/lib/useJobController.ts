@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { startModelJob, type JobHandle } from './api';
+import { apiPost, startModelJob, type JobHandle } from './api';
 import { useWorkspace } from './workspaceStore';
 import type { IngestStats, Lang, PaperSplitResult } from './types';
 import { playSound } from './prismSound';
@@ -108,6 +108,7 @@ export function useJobController(lang: Lang) {
       onDone?: (result: T) => void,
       onOfflineBridge?: () => void,
       signal?: AbortSignal,
+      existingJob?: string,
     ): Promise<T | null> => {
       const isIndexTask = INDEX_TASK_NAMES.has(task);
       return new Promise<T | null>((resolve) => {
@@ -220,7 +221,7 @@ export function useJobController(lang: Lang) {
               finish(null);
             },
           },
-          { isIndexJob: isIndexTask, signal },
+          { isIndexJob: isIndexTask, signal, existingJob },
         )
           .then((handle) => {
             if (settled) return handle.close();
@@ -265,6 +266,17 @@ export function useJobController(lang: Lang) {
     [runAsyncJob],
   );
 
+  // Reattach to the original server job, including a paused import that may
+  // not have created a course yet. Never replay a start POST on page reload.
+  const reconnect = useCallback(async (done: (course: string, result: IngestStats) => void, signal: AbortSignal) => {
+    const { jobs } = await apiPost<{ jobs: Array<{ job: string; course: string; task: string }> }>('active_jobs');
+    for (const { job, task, course } of jobs) {
+      if (signal.aborted || !INDEX_TASK_NAMES.has(task) || jobHandlesRef.current.has(job)) continue;
+      void runAsyncJob<IngestStats>(task, { course }, (lang === 'zh' ? '接续处理 · ' : 'Resuming · ') + course,
+        result => done(course, result), undefined, undefined, job);
+    }
+  }, [lang, runAsyncJob]);
+
   return { handlePauseJob, handleResumeJob, handleCancelJob, handleOfflineBridgeFromIsland,
-    runAsyncJob, runIndexJob, completeSet, resetJobs };
+    runAsyncJob, runIndexJob, completeSet, resetJobs, reconnect };
 }

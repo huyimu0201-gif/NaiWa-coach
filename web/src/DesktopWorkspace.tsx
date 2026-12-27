@@ -73,6 +73,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [outline, setOutline] = useState<OutlineResponse | null>(null);
   const [view, setView] = useState<MainView>('dashboard');
   const [selectedConceptId, setSelectedConceptId] = useState<number | null>(null);
+  const restoredTab = useRef(false);
   const [pendingSessionId, setPendingSessionId] = useState<number | null>(null);
   const [pendingExamId, setPendingExamId] = useState<number | null>(null);
   const [practiceSubTab, setPracticeSubTab] = useState<'drill' | 'fsrs'>('drill');
@@ -95,6 +96,25 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
 
   const selected = courses.find(c => c.name === course);
   const archived = selected?.status === 'archived';
+  useEffect(() => {
+    if (booting || !selected?.scope_id || !outline || !selectedConceptId) return;
+    try {
+      if (!restoredTab.current) {
+        restoredTab.current = true;
+        const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        const saved = JSON.parse(sessionStorage.getItem('naiwa.classroom') || 'null');
+        if (navigation?.type === 'reload' && !showWelcome && !courseLocked && !archived &&
+            saved?.scope === selected.scope_id && outline.concepts.some(c => c.id === saved.id)) {
+          setSelectedConceptId(saved.id);
+          setView('tutor');
+          return;
+        }
+      }
+      if (view === 'tutor' && !showWelcome && !courseLocked && !archived) {
+        sessionStorage.setItem('naiwa.classroom', JSON.stringify({ scope: selected.scope_id, id: selectedConceptId }));
+      } else sessionStorage.removeItem('naiwa.classroom');
+    } catch { /* The persisted lesson is still available from the outline. */ }
+  }, [booting, selected?.scope_id, selectedConceptId, outline, showWelcome, archived, courseLocked, view]);
   const inWorkspace = !showWelcome && (courses.length > 0 || view === 'library');
   const loadHealth = useCallback(async () => {
     try { setHealth(await studyApi.backupHealth()); }
@@ -263,7 +283,15 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
 
   useEffect(() => {
     void bootstrap();
+    const controller = new AbortController();
+    void jobs.reconnect((name, result) => {
+      if (controller.signal.aborted) return;
+      if (result.warning || result.error) toast.warning(result.warning || result.error);
+      void bootstrap(activeCourse.current || name);
+      setDataVersion(v => v + 1);
+    }, controller.signal).catch(() => { /* A subsequent reload can reconnect. */ });
     return () => {
+      controller.abort();
       bootstrapEpoch.current++;
       courseReqRef.current++;
       ui.panel.set(null);

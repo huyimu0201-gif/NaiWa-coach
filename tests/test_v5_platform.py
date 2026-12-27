@@ -602,7 +602,7 @@ def test_offline_prompt_reuses_the_current_session_over_http(tmp_path):
 
 def test_launcher_and_packaging(monkeypatch, tmp_path):
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
-    assert project["version"] == "6.0.0"
+    assert project["version"] == "6.1.0"
     assert {"pypdf", "python-docx", "python-pptx"} <= set(project["dependencies"])
     for name in ("start.ps1", "start.bat"):
         assert (ROOT / name).is_file()

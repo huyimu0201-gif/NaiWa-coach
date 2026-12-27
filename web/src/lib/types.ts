@@ -340,6 +340,10 @@ export interface MediaItem {
 }
 
 export interface ConceptSummary {
+  lesson_passed?: 0 | 1;
+  assessed?: 0 | 1;
+  sample?: boolean;
+  depth?: 'deep' | 'standard' | 'brief';
   evergreen?: boolean | 0 | 1;
   id: number;
   course: string;
@@ -373,6 +377,10 @@ export interface DayPlan {
 }
 
 export interface OutlineResponse {
+  coverage?: Array<{
+    chapter: string; lecture_pages: number; reference_pages: number; bank_pages: number;
+    questions: number; missing_lecture: boolean; missing_bank: boolean;
+  }>;
   concepts: ConceptSummary[];
   daily_hours: number;
   days: number | null;
@@ -447,6 +455,10 @@ export interface IngestStats {
     mode: string;
     new_batches?: number;
     reused_batches?: number;
+    duplicates?: number;
+    isolated_pages?: number;
+    repaired_pages?: number;
+    paused?: boolean;
     warning?: string;
     trace?: TraceEvent[];
     requested_mode?: string;
@@ -625,7 +637,17 @@ export interface TutorResponse {
   evidence_hops?: EvidenceHop[];
   session: TutorSession;
   turns: TutorTurn[];
-  flow?: 'problem_first' | 'concept';
+  flow?: 'problem_first' | 'concept' | 'live';
+  live?: {
+    phase: 'check' | 'passed' | 'listened' | 'complete';
+    depth: 'deep' | 'standard' | 'brief';
+    sections: string[];
+    skipped: number[];
+    sources: Array<{ page_id: number; cite: string; quote: string; tier: string }>;
+    check: { stem: string; options: string; cite: string; page_id: number; question_id?: number; kind: string };
+    can_reveal: boolean;
+    bank_size: number;
+  };
   phase?: 'intuition' | 'variant' | 'graded' | string;
   step_name: string;
   pages: number[];
@@ -1145,8 +1167,14 @@ interface PreviewCounts {
   skipped_noise: number;
   oversize: number;
 }
+export type MaterialLayer = 'lecture' | 'bank' | 'reference' | 'ignore';
+export interface MaterialPreview extends PreviewCounts {
+  layers: Record<MaterialLayer, number>;
+  files: Array<{ path: string; layer: MaterialLayer }>;
+}
 export interface IngestPreview extends PreviewCounts {
   courses: Array<PreviewCounts & {
+    layers?: MaterialPreview['layers'];
     course: string;
     selected: boolean;
     files: TierPrediction[];
