@@ -510,10 +510,14 @@ export function LiveClassroom({
 
   const strategy = live.strategy;
   const strategyMeta = strategy?.knowledge_type ? KNOWLEDGE_TYPE_META[strategy.knowledge_type] : null;
+  const strategyLabel = strategyMeta
+    ? (zh ? (strategy?.label && /[\u4e00-\u9fff]/.test(strategy.label) ? strategy.label : strategyMeta.zh) : strategyMeta.en)
+    : null;
   const verifiedMastered = isVerifiedMastery(verifyResult?.verified_mastery ?? live.verified_mastery ?? studyStatus?.verified_mastery);
   const studyState = verifiedMastered ? 'verified'
     : (deferred || verifyResult || (live.in_remediation ?? studyStatus?.in_remediation)) ? 'remedial'
     : studyStatus?.study_state ?? live.study_state;
+  const studyStateLabel = studyState && STUDY_STATE_META[studyState] ? STUDY_STATE_META[studyState][lang] : null;
   const cram = live.study_mode === 'cram';
   const sectionHeading = zh ? sections[step - 1] : cram ? 'Exam priorities' : ['Intuition & definition', 'Worked example', 'Common pitfalls'][step - 1];
   const depth = { deep: ['细讲', 'In depth'], standard: ['精讲', 'Standard'], brief: ['速览', 'Concise'] }[live.depth][zh ? 0 : 1];
@@ -714,18 +718,18 @@ export function LiveClassroom({
             <span className="live-part">{String(step).padStart(2, '0')} / {String(sections.length).padStart(2, '0')}</span>
             <span className="tb-dot" aria-hidden>·</span>
             <span>{cram ? (zh ? '冲刺' : 'Cram') : depth}</span>
-            {strategyMeta && (
+            {strategyLabel && (
               <>
                 <span className="tb-dot" aria-hidden>·</span>
                 <span className="tb-strategy" data-testid="knowledge-strategy" title={zh ? strategy?.teaching : undefined}>
-                  {zh ? strategy?.label || strategyMeta.zh : strategyMeta.en}
+                  {strategyLabel}
                 </span>
               </>
             )}
-            {studyState && (
+            {studyStateLabel && (
               <span className="tb-state-text" data-verified={verifiedMastered || undefined} data-testid="study-state-badge">
                 {verifiedMastered && <ShieldCheck size={13} />}
-                {STUDY_STATE_META[studyState][lang]}
+                {studyStateLabel}
               </span>
             )}
           </div>

@@ -3,6 +3,7 @@ import { apiPost, studyApi, clearStudyCache, setExamLockedHandler } from '@/lib/
 import { CitationScope } from '@/lib/citationScope';
 import { MotionConfig } from 'motion/react';
 import { usePrismPrefs } from '@/lib/prismMotion';
+import { initPrismPointerEngine } from '@/lib/prismPointer';
 import { playSound } from '@/lib/prismSound';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import type { useJobController } from '@/lib/useJobController';
@@ -35,6 +36,7 @@ type WorkspaceProps = { jobs: ReturnType<typeof useJobController>; lang: Lang; t
 // Pocket uses CSS feedback only. Keep the motion runtime out of its entry bundle.
 export default function DesktopWorkspace(props: WorkspaceProps) {
   const [prefs] = usePrismPrefs();
+  useEffect(() => initPrismPointerEngine(), []);
   return <MotionConfig reducedMotion={prefs.motion === 'off' ? 'always' : 'user'}>
     <DesktopContent {...props} />
   </MotionConfig>;

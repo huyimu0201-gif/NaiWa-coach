@@ -12,161 +12,202 @@
 @source "../../public/theme.js";
 
 
-/* NaiWa's study desk uses warm light near the learner and mint around the work. */
+/* NaiWa's study desk uses 3-tier Prism optical depth:
+   L0 Ambient Desk -> L1 3D Smoked Frosted Glass -> L2 Sharp Reading Focus Plane. */
 :root,
 [data-theme="alabaster"] {
   color-scheme: light;
-  --window-surface: #eef2ea;
-  --paper: #f3f2ea;
-  --side: #e7ede5;
+  --window-surface: #ecefe6;
+  --paper: #f2f1e8;
+  --side: #e4ebe2;
   --card: #fffefa;
   --elevated: #ffffff;
-  --ink: #17211d;
-  --mute: #47584f;
-  --line: #dde1d9;
-  --line-strong: #b0bab2;
+  --reading-surface: color-mix(in srgb, #fffefa 94%, transparent);
+  --ink: #15201c;
+  --mute: #44554d;
+  --line: #d8ddd4;
+  --line-strong: #a9b5ac;
   --accent: #0f6253;
-  --solid: #116657;
+  --solid: #106757;
   --solid-ink: #ffffff;
-  --tint: #e3f2ec;
-  --good: #166346;
-  --good-tint: #e6f4ec;
+  --tint: #e1f1eb;
+  --good: #146346;
+  --good-tint: #e4f4eb;
   --warn: #8c4d14;
-  --warn-tint: #fbf1e2;
+  --warn-tint: #fbf0df;
   --danger: #9f2d3d;
-  --danger-tint: #faeaec;
+  --danger-tint: #fae9ec;
   --focus: #0c6556;
   --sun: #e8b36b;
-  --ridge: #cde0d8;
-  --shadow-card: 0 1px 2px #1a2d220d, 0 14px 36px -22px #26423244, 0 2px 6px -2px #1c312412;
-  --shadow-island: 0 1px 2px #162a2114, 0 18px 40px -14px #1d3a2f4a, 0 4px 12px -4px #182b231c;
-  --desk-mint: #a9d7c4;
-  --desk-amber: #eed599;
-  --specular-rim: #fffffff5;
-  --glass-edge: color-mix(in srgb, #0f6253 14%, #cfd6ce);
+  --ridge: #c6dcd3;
+  --shadow-card: 0 1px 2px rgba(21, 41, 31, 0.06), 0 12px 28px -14px rgba(28, 56, 42, 0.20), 0 2px 6px -2px rgba(21, 41, 31, 0.08);
+  --shadow-island: 0 1px 2px rgba(18, 38, 29, 0.09), 0 18px 42px -12px rgba(20, 50, 39, 0.28), 0 6px 16px -6px rgba(18, 38, 29, 0.12);
+  --shadow-popover: 0 2px 6px rgba(18, 38, 29, 0.08), 0 22px 52px -14px rgba(18, 44, 34, 0.30), 0 0 0 1px rgba(15, 98, 83, 0.08);
+  --desk-mint: #9cd4be;
+  --desk-amber: #ebd08c;
+  --desk-prism-a: rgba(16, 185, 129, 0.16);
+  --desk-prism-b: rgba(232, 179, 107, 0.18);
+  --desk-prism-c: rgba(14, 165, 233, 0.09);
+  --mascot-rim: rgba(16, 185, 129, 0.28);
+  --mascot-rim-2: rgba(232, 179, 107, 0.22);
+  --specular-rim: rgba(255, 255, 255, 0.96);
+  --glass-edge: color-mix(in srgb, #0f6253 16%, #cbd4cb);
+  --desk-glass: color-mix(in srgb, #fffefa 82%, #eef4ee 18%);
+  --desk-glass-raised: color-mix(in srgb, #ffffff 88%, #eef4ef 12%);
   --aperture-a: #0f766e;
   --aperture-b: #10b981;
   --aperture-c: #5eead4;
   --aperture-spark: #f0c274;
   --aperture-core: #0a3b33;
-  --aperture-halo: rgba(16, 185, 129, 0.34);
+  --aperture-halo: rgba(16, 185, 129, 0.36);
+  --prism-bar-grad: linear-gradient(90deg, #0f766e 0%, #10b981 48%, #38bdf8 80%, #f0c274 100%);
   --desk-hero: url('/assets/hero-light.webp');
 }
 
 [data-theme="obsidian"] {
   color-scheme: dark;
-  --window-surface: #131a1c;
-  --paper: #111719;
-  --side: #162022;
-  --card: #1c2628;
-  --elevated: #233032;
-  --ink: #eef4f3;
-  --mute: #a9bcc0;
-  --line: #2f3e40;
-  --line-strong: #465a5d;
+  --window-surface: #0e1417;
+  --paper: #0c1114;
+  --side: #11191d;
+  --card: #172125;
+  --elevated: #1d292e;
+  --reading-surface: color-mix(in srgb, #151e22 92%, transparent);
+  --ink: #eef5f4;
+  --mute: #a3b9be;
+  --line: #29393d;
+  --line-strong: #42595e;
   --accent: #7ed4c0;
   --solid: #84dac6;
-  --solid-ink: #0c2620;
-  --tint: #1b3431;
+  --solid-ink: #0a241e;
+  --tint: #183432;
   --good: #87dca9;
-  --good-tint: #1a352a;
+  --good-tint: #173429;
   --warn: #edc083;
-  --warn-tint: #3d301e;
+  --warn-tint: #3a2d1b;
   --danger: #f5a6ae;
-  --danger-tint: #42262c;
+  --danger-tint: #40242a;
   --focus: #86e2cf;
   --sun: #f5ce93;
-  --ridge: #2a403e;
-  --shadow-card: 0 1px 2px #00000066, 0 18px 38px -20px #000000c8, 0 2px 8px -2px #0000004d;
-  --shadow-island: 0 1px 2px #0000007a, 0 18px 44px -12px #000000d9, 0 4px 14px -4px #00000075;
-  --desk-mint: #3d796f;
-  --desk-amber: #a97c49;
-  --specular-rim: #e4fff62e;
-  --glass-edge: #b8f5e51e;
+  --ridge: #2a4240;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.55), 0 14px 34px -14px rgba(0, 0, 0, 0.78), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
+  --shadow-island: 0 2px 6px rgba(0, 0, 0, 0.65), 0 20px 48px -12px rgba(0, 0, 0, 0.88), 0 6px 18px -4px rgba(0, 0, 0, 0.55);
+  --shadow-popover: 0 2px 8px rgba(0, 0, 0, 0.65), 0 24px 60px -12px rgba(0, 0, 0, 0.90), 0 0 0 1px rgba(196, 248, 236, 0.08);
+  --desk-mint: #38887b;
+  --desk-amber: #a87b46;
+  --desk-prism-a: rgba(45, 212, 191, 0.16);
+  --desk-prism-b: rgba(56, 189, 248, 0.11);
+  --desk-prism-c: rgba(245, 206, 147, 0.10);
+  --mascot-rim: rgba(126, 212, 192, 0.36);
+  --mascot-rim-2: rgba(56, 189, 248, 0.22);
+  --specular-rim: rgba(226, 255, 248, 0.20);
+  --glass-edge: rgba(186, 244, 230, 0.14);
+  --desk-glass: rgba(22, 31, 35, 0.78);
+  --desk-glass-raised: rgba(26, 37, 42, 0.86);
   --aperture-a: #2dd4bf;
   --aperture-b: #7ed4c0;
   --aperture-c: #b8f7e4;
   --aperture-spark: #f5ce93;
-  --aperture-core: #0a1718;
-  --aperture-halo: rgba(126, 212, 192, 0.42);
+  --aperture-core: #081517;
+  --aperture-halo: rgba(126, 212, 192, 0.48);
+  --prism-bar-grad: linear-gradient(90deg, #0ea5e9 0%, #2dd4bf 46%, #7ed4c0 78%, #f5ce93 100%);
   --desk-hero: url('/assets/hero-dark.webp');
 }
 
 [data-theme="crystal"] {
   color-scheme: light;
-  --window-surface: #eaf0fa;
-  --paper: #eff3fb;
-  --side: #e5ecf8;
+  --window-surface: #e6eefb;
+  --paper: #ecf2fc;
+  --side: #e1eaf9;
   --card: #ffffff;
   --elevated: #ffffff;
-  --ink: #16233d;
-  --mute: #455878;
-  --line: #d4deef;
-  --line-strong: #9fb3d4;
-  --accent: #2c5bb0;
-  --solid: #2f5fb5;
+  --reading-surface: color-mix(in srgb, #ffffff 94%, transparent);
+  --ink: #13213b;
+  --mute: #425575;
+  --line: #cedaf0;
+  --line-strong: #97add4;
+  --accent: #2557b0;
+  --solid: #285cb8;
   --solid-ink: #ffffff;
-  --tint: #e1ecff;
+  --tint: #dfebff;
   --good: #0f654f;
-  --good-tint: #e1f2eb;
+  --good-tint: #dff2ea;
   --warn: #854209;
-  --warn-tint: #ffefd8;
+  --warn-tint: #ffeed6;
   --danger: #ad293c;
-  --danger-tint: #ffe9ef;
+  --danger-tint: #ffe8ee;
   --focus: #174ea9;
   --sun: #efaf71;
-  --ridge: #ccdafa;
-  --shadow-card: 0 1px 2px #152b540d, 0 14px 38px -22px #2c4a823f, 0 2px 6px -2px #1d356014;
-  --shadow-island: 0 1px 2px #152b5416, 0 18px 42px -13px #28467a4d, 0 4px 12px -4px #1d36661c;
-  --desk-mint: #b8d3f0;
-  --desk-amber: #f0d9a2;
-  --specular-rim: #fffffff8;
-  --glass-edge: color-mix(in srgb, #2c5bb0 16%, #c8d6ec);
+  --ridge: #c6d7fa;
+  --shadow-card: 0 1px 2px rgba(20, 44, 88, 0.06), 0 12px 30px -14px rgba(38, 72, 134, 0.22), 0 2px 6px -2px rgba(24, 50, 98, 0.09);
+  --shadow-island: 0 2px 4px rgba(20, 44, 88, 0.09), 0 20px 44px -12px rgba(34, 68, 128, 0.28), 0 6px 16px -5px rgba(24, 52, 102, 0.13);
+  --shadow-popover: 0 2px 6px rgba(20, 44, 88, 0.08), 0 24px 54px -14px rgba(28, 60, 120, 0.30), 0 0 0 1px rgba(37, 99, 235, 0.10);
+  --desk-mint: #a8caf0;
+  --desk-amber: #ebd49a;
+  --desk-prism-a: rgba(56, 189, 248, 0.18);
+  --desk-prism-b: rgba(99, 102, 241, 0.12);
+  --desk-prism-c: rgba(239, 175, 113, 0.13);
+  --mascot-rim: rgba(56, 189, 248, 0.38);
+  --mascot-rim-2: rgba(99, 102, 241, 0.22);
+  --specular-rim: rgba(255, 255, 255, 0.98);
+  --glass-edge: color-mix(in srgb, #2557b0 18%, #c2d2ec);
+  --desk-glass: rgba(255, 255, 255, 0.80);
+  --desk-glass-raised: rgba(255, 255, 255, 0.88);
   --aperture-a: #2563eb;
   --aperture-b: #38bdf8;
   --aperture-c: #a5d8ff;
   --aperture-spark: #dbeafe;
-  --aperture-core: #142a56;
-  --aperture-halo: rgba(56, 189, 248, 0.38);
+  --aperture-core: #122854;
+  --aperture-halo: rgba(56, 189, 248, 0.42);
+  --prism-bar-grad: linear-gradient(90deg, #2563eb 0%, #38bdf8 52%, #818cf8 82%, #38bdf8 100%);
   --desk-hero: url('/assets/mascot-thinking.webp');
 }
 
 [data-theme="warm"] {
   color-scheme: dark;
-  --window-surface: #221e19;
-  --paper: #1e1a16;
-  --side: #24201b;
-  --card: #2a251f;
-  --elevated: #342e27;
+  --window-surface: #1b1713;
+  --paper: #161310;
+  --side: #1d1915;
+  --card: #25201b;
+  --elevated: #2f2922;
+  --reading-surface: color-mix(in srgb, #231e19 92%, transparent);
   --ink: #f7eedf;
-  --mute: #d0c0ab;
-  --line: #433a31;
-  --line-strong: #6d5d4e;
+  --mute: #d0bfa8;
+  --line: #3e352c;
+  --line-strong: #685849;
   --accent: #f1c17d;
   --solid: #f0c186;
-  --solid-ink: #2e1e0e;
-  --tint: #443424;
+  --solid-ink: #2a1a0b;
+  --tint: #403121;
   --good: #afd4ab;
-  --good-tint: #2c402f;
+  --good-tint: #283c2b;
   --warn: #ffcc87;
-  --warn-tint: #463221;
+  --warn-tint: #45301f;
   --danger: #ffa9a0;
-  --danger-tint: #4b2f2b;
+  --danger-tint: #492c28;
   --focus: #ffd792;
   --sun: #ffce7d;
-  --ridge: #524638;
-  --shadow-card: 0 1px 2px #00000066, 0 18px 40px -20px #000000cc, 0 2px 8px -2px #00000050;
-  --shadow-island: 0 1px 2px #0000007a, 0 18px 44px -12px #000000db, 0 4px 14px -4px #00000078;
-  --desk-mint: #709389;
-  --desk-amber: #b88154;
-  --specular-rim: #fff4df2c;
-  --glass-edge: #ffe5bd1e;
+  --ridge: #514436;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.56), 0 14px 34px -14px rgba(0, 0, 0, 0.80), 0 4px 12px -4px rgba(0, 0, 0, 0.46);
+  --shadow-island: 0 2px 6px rgba(0, 0, 0, 0.66), 0 20px 48px -12px rgba(0, 0, 0, 0.88), 0 6px 18px -4px rgba(0, 0, 0, 0.56);
+  --shadow-popover: 0 2px 8px rgba(0, 0, 0, 0.66), 0 24px 60px -12px rgba(0, 0, 0, 0.90), 0 0 0 1px rgba(255, 232, 194, 0.09);
+  --desk-mint: #6c9186;
+  --desk-amber: #c08652;
+  --desk-prism-a: rgba(241, 193, 125, 0.16);
+  --desk-prism-b: rgba(217, 119, 87, 0.11);
+  --desk-prism-c: rgba(112, 147, 137, 0.11);
+  --mascot-rim: rgba(241, 193, 125, 0.40);
+  --mascot-rim-2: rgba(217, 119, 87, 0.24);
+  --specular-rim: rgba(255, 244, 223, 0.20);
+  --glass-edge: rgba(255, 229, 189, 0.15);
+  --desk-glass: rgba(35, 30, 25, 0.80);
+  --desk-glass-raised: rgba(43, 37, 31, 0.88);
   --aperture-a: #d97706;
   --aperture-b: #f1c17d;
   --aperture-c: #fde68a;
   --aperture-spark: #fff4d6;
-  --aperture-core: #1e160f;
-  --aperture-halo: rgba(241, 193, 125, 0.42);
+  --aperture-core: #1c140d;
+  --aperture-halo: rgba(241, 193, 125, 0.48);
+  --prism-bar-grad: linear-gradient(90deg, #c25934 0%, #e69d52 46%, #f1c17d 78%, #fde68a 100%);
   --desk-hero: url('/assets/empty-desk.webp');
 }
 
@@ -186,8 +227,6 @@
   --glass-strong: var(--desk-glass-raised);
   --glass-border: var(--glass-edge, var(--line));
   --glass-rim: var(--specular-rim);
-  --desk-glass: color-mix(in srgb, var(--card) 82%, transparent);
-  --desk-glass-raised: color-mix(in srgb, var(--elevated) 90%, transparent);
   --fluted-stripe: color-mix(in srgb, var(--ink) 3%, transparent);
   --badge-good-bg: var(--good-tint);
   --badge-good-fg: var(--good);
@@ -228,7 +267,7 @@
   }
 }
 @media (max-width: 1179px) { :root { --rail: 68px; } }
-@media (max-width: 699px) { :root { --rail: 0px; } }
+@media (max-width: 639px) { :root { --rail: 0px; } }
 @media (max-width: 560px) {
   :root, :root[data-density] { --space-page: 14px; --space-section: 14px; --surface-pad: 16px; --bar-height: 54px; }
 }
@@ -711,6 +750,8 @@ button:enabled:active { transform: scale(.98); }
   [data-testid="little-tutor-trigger"],
   .prism-border-beam,
   .prism-rim-cv,
+  .nw-prism-rim-cv,
+  .nw-prism-ripple,
   .prism-holo-glare,
   .prism-spot,
   .cc-magic-beam-mask {

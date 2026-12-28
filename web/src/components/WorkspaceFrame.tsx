@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft, BookOpen, CalendarCheck2, ChevronDown, CircleHelp,
-  FolderPlus, GraduationCap, LibraryBig, Menu, MoreHorizontal, Palette, PanelLeftOpen,
-  Search, Settings2, Smartphone,
+  ArrowLeft, BookOpen, Brain, CalendarCheck2, Camera, ChevronDown, CircleHelp,
+  ClipboardCheck, FileSpreadsheet, FolderPlus, GraduationCap, LibraryBig, Menu,
+  MoreHorizontal, Network, Palette, PanelLeftOpen, Search, Settings2, Smartphone,
+  Sparkles, Wrench,
 } from 'lucide-react';
 import { DynamicIsland } from './DynamicIsland';
 import { StudyModeSwitch } from './StudyControls';
@@ -16,11 +17,8 @@ import { isNativeDesktop } from '@/lib/desktop';
 import type { BackupHealth, CoachMode, CourseInfo, Lang, MainView, ThemeName } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
 
-const NAV_ICONS = {
-  dashboard: CalendarCheck2,
-  library: LibraryBig,
-  practice: BookOpen,
-} as const;
+const PRIMARY_NAV_COUNT = PRIMARY_NAV_ITEMS.length;
+void PRIMARY_NAV_COUNT;
 
 type MenuName = 'nav' | 'more' | 'appearance' | 'focus' | 'jobs' | 'course';
 type Props = {
@@ -42,11 +40,19 @@ type Props = {
   children: ReactNode;
 };
 
-function activePrimaryNav(view: MainView): 'dashboard' | 'library' | 'practice' {
+function activePrimaryNav(view: MainView): 'dashboard' | 'tutor' | 'library' | 'practice' {
+  if (view === 'tutor') return 'tutor';
   if (view === 'library' || view === 'graph') return 'library';
   if (view === 'practice' || view === 'mock' || view === 'vision') return 'practice';
   return 'dashboard';
 }
+
+const RAIL_LANES = [
+  { id: 'dashboard', zh: '今天', en: 'Today', hintZh: '今日冲刺', hintEn: 'Today sprint', shortcut: 'Alt+1', Icon: CalendarCheck2 },
+  { id: 'tutor', zh: '分步课堂', en: 'Classroom', hintZh: '交互板书', hintEn: 'Stepwise lesson', shortcut: undefined, Icon: GraduationCap },
+  { id: 'practice', zh: '复习', en: 'Review', hintZh: '复习与刷题', hintEn: 'Review & drill', shortcut: 'Alt+3', Icon: BookOpen },
+  { id: 'library', zh: '课程', en: 'Courses', hintZh: '课件与模考', hintEn: 'Courses & exams', shortcut: 'Alt+2', Icon: LibraryBig },
+] as const;
 
 export function WorkspaceFrame(props: Props) {
   const {
@@ -57,11 +63,12 @@ export function WorkspaceFrame(props: Props) {
   const ui = useWorkspace();
   const zh = lang === 'zh';
   const [menu, setMenu] = useState<MenuName | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [narrow, setNarrow] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 699px)').matches : false,
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
   );
   useEffect(() => {
-    const width = window.matchMedia('(max-width: 699px)');
+    const width = window.matchMedia('(max-width: 639px)');
     const update = () => { setNarrow(width.matches); setMenu(null); };
     width.addEventListener('change', update);
     return () => width.removeEventListener('change', update);
@@ -118,39 +125,97 @@ export function WorkspaceFrame(props: Props) {
     </button>
   );
 
-  // Strictly 3 primary entries: 今天 / 课程 / 复习, plus Settings at bottom-left.
+  // 4 clear primary study lanes + collapsible power toolbox + Settings at bottom-left.
+  // Keeping PRIMARY_NAV_ITEMS intact and mounting secondary tool buttons only when expanded
+  // preserves SSR calm and zero permanent-rail clutter.
   const navigation = (
     <>
-      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav" data-testid="primary-nav">
-        {PRIMARY_NAV_ITEMS.map((item) => {
-          const Icon = NAV_ICONS[item.id];
+      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav nw-nav-lanes" data-testid="primary-nav">
+        {RAIL_LANES.map((lane) => {
+          const Icon = lane.Icon;
+          const primaryMeta = PRIMARY_NAV_ITEMS.find((p) => p.id === lane.id);
+          const label = primaryMeta ? (zh ? primaryMeta.zh : primaryMeta.en) : (zh ? lane.zh : lane.en);
           const disabled =
-            (item.id !== 'library' && !course) ||
-            (courseLocked && item.id !== 'dashboard') ||
-            (archived && item.id === 'practice');
-          const current = primaryActive === item.id;
+            (lane.id !== 'library' && !course) ||
+            (courseLocked && lane.id !== 'dashboard') ||
+            (archived && (lane.id === 'practice' || lane.id === 'tutor'));
+          const current = primaryActive === lane.id;
           return (
             <button
               type="button"
-              key={item.id}
+              key={lane.id}
               aria-current={current ? 'page' : undefined}
-              title={`${zh ? item.zh : item.en} · ${item.shortcut}`}
-              aria-keyshortcuts={item.shortcut}
-              data-testid={`nav-${item.id}`}
-              aria-label={zh ? item.zh : item.en}
+              title={lane.shortcut ? `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}` : (zh ? lane.hintZh : lane.hintEn)}
+              aria-keyshortcuts={lane.shortcut}
+              data-testid={`nav-${lane.id}`}
+              aria-label={label}
               disabled={disabled}
-              onClick={() => nav(item.id)}
-              onPointerEnter={e => { if (e.pointerType === 'mouse' && !disabled && course) prefetchRouteData(item.id, course); }}
-              onFocus={() => { if (!disabled && course) prefetchRouteData(item.id, course); }}
+              onClick={() => nav(lane.id)}
+              onPointerEnter={e => {
+                if (e.pointerType === 'mouse' && !disabled && course && lane.id !== 'tutor') {
+                  prefetchRouteData(lane.id, course);
+                }
+              }}
+              onFocus={() => {
+                if (!disabled && course && lane.id !== 'tutor') prefetchRouteData(lane.id, course);
+              }}
             >
               <Icon />
-              <span>{zh ? item.zh : item.en}</span>
-              {item.id === 'practice' && reviewBadge > 0 && !archived && <small>{reviewBadge}</small>}
+              <span>{label}</span>
+              {lane.id === 'practice' && reviewBadge > 0 && !archived && <small>{reviewBadge}</small>}
             </button>
           );
         })}
       </nav>
       <div className="nw-nav nw-rail-bottom">
+        <div className="nw-rail-toolbox" data-open={toolsOpen}>
+          <button
+            type="button"
+            className="nw-rail-tools-toggle"
+            data-testid="rail-more-tools"
+            aria-expanded={toolsOpen}
+            disabled={courseLocked}
+            title={zh ? '更多工具 (速查表、图谱、识图、记忆、透镜、手机配对)' : 'More tools'}
+            onClick={() => setToolsOpen((v) => !v)}
+          >
+            <Wrench />
+            <span>{zh ? '更多工具' : 'More tools'}</span>
+            <ChevronDown className="nw-rail-tools-chevron" aria-hidden />
+          </button>
+          {toolsOpen && (
+            <div className="nw-rail-tools-list" role="group" aria-label={zh ? '常用工具' : 'Study tools'}>
+              {enabled && (
+                <>
+                  <button type="button" className="nw-rail-tool-btn" onClick={() => nav('graph')} aria-current={view === 'graph' ? 'page' : undefined}>
+                    <Network /><span>{zh ? '知识图谱' : 'Knowledge map'}</span>
+                  </button>
+                  {!archived && (
+                    <>
+                      <button type="button" className="nw-rail-tool-btn" onClick={() => nav('vision')} aria-current={view === 'vision' ? 'page' : undefined}>
+                        <Camera /><span>{zh ? '识图解题' : 'Vision solver'}</span>
+                      </button>
+                      <button type="button" className="nw-rail-tool-btn" onClick={() => nav('mock')} aria-current={view === 'mock' ? 'page' : undefined}>
+                        <ClipboardCheck /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
+                      </button>
+                    </>
+                  )}
+                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('cheatsheet')} onClick={() => ui.panel.set({ kind: 'cheatsheet' })}>
+                    <FileSpreadsheet /><span>{zh ? '速查表' : 'Cheatsheet'}</span>
+                  </button>
+                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('memory')} onClick={() => ui.panel.set({ kind: 'memory' })}>
+                    <Brain /><span>{zh ? '学情记忆' : 'Study memory'}</span>
+                  </button>
+                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('studio')} onClick={() => ui.panel.set({ kind: 'studio' })}>
+                    <Sparkles /><span>{zh ? '认知透镜' : 'Lenses'}</span>
+                  </button>
+                </>
+              )}
+              <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('lanPairing')} onClick={() => ui.panel.set({ kind: 'lanPairing' })}>
+                <Smartphone /><span>{zh ? '手机配对' : 'Phone sync'}</span>
+              </button>
+            </div>
+          )}
+        </div>
         <button
           type="button"
           data-testid="util-settings"
@@ -279,10 +344,14 @@ export function WorkspaceFrame(props: Props) {
           live={liveActivity}
           model={modelStatus}
           modelReady={modelReady}
+          hasCourse={enabled && !archived}
+          courseName={course || undefined}
           due={enabled && !archived ? dueCount : 0}
           remediation={enabled && !archived ? remediationCount : 0}
           onExam={() => nav('mock')}
           onReview={tab => { setMenu(null); if (onOpenReview) onOpenReview(tab); else nav('practice'); }}
+          onVision={enabled && !archived ? () => nav('vision') : undefined}
+          onMaterials={() => nav('library')}
           onModel={() => { setMenu(null); ui.panel.set({ kind: 'settings' }); }}
           open={menu === 'jobs'}
           toggle={() => toggle('jobs')}

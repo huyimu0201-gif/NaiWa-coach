@@ -105,26 +105,29 @@
 .nw-model-list small, .nw-model-hint { font-size: 12px; color: var(--mute); font-weight: 480 }
 .nw-model-hint { padding: 8px 10px 4px; margin-top: 4px; border-top: 1px solid var(--line) }
 
-/* Also appears in the reading and practice views, outside .nw-form. */
+/* Compact, non-blocking inline recovery banner so local courseware stays front-and-center. */
 .nw-recovery {
-  line-height: 1.55; text-align: start; padding: 14px 16px; border-radius: 15px;
-  font-size: 14px; color: var(--ink); background: color-mix(in srgb, var(--warn-tint) 46%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); box-shadow: inset 0 1px var(--specular-rim);
+  line-height: 1.5; text-align: start; padding: 10px 14px; border-radius: 14px;
+  font-size: 13px; color: var(--ink);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--warn-tint) 52%, var(--card)), color-mix(in srgb, var(--card) 90%, transparent));
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, var(--glass-border));
+  box-shadow: inset 0 1px 0 var(--specular-rim);
   white-space: normal; overflow-wrap: anywhere;
 }
-.nw-recovery-top { flex-wrap: wrap; justify-content: space-between }
-.nw-recovery-top strong { font-weight: 610; flex: 1 1 220px; gap: 7px }
+.nw-recovery-top { flex-wrap: wrap; justify-content: space-between; gap: 8px }
+.nw-recovery-top strong { font-weight: 610; flex: 1 1 200px; gap: 7px; font-size: 13.5px }
 .nw-recovery-top svg { flex: none; color: var(--warn) }
 .nw-recovery-top button {
-  background: var(--elevated); color: var(--accent); padding: 7px 12px; gap: 5px; cursor: pointer;
-  border: 1px solid var(--line-strong); border-radius: 10px; font-weight: 590;
+  background: var(--elevated); color: var(--accent); padding: 5px 11px; gap: 5px; cursor: pointer;
+  min-height: 32px; font-size: 12.5px;
+  border: 1px solid var(--line-strong); border-radius: 9px; font-weight: 600;
 }
 .nw-recovery-top button svg { color: inherit }
 .nw-recovery-top button:hover { border-color: var(--accent) }
-.nw-recovery p { margin-top: 7px; color: var(--mute) }
-.nw-recovery details { margin-top: 4px; font-size: 13px; color: var(--mute) }
+.nw-recovery p { margin-top: 4px; color: var(--mute); font-size: 12.5px }
+.nw-recovery details { margin-top: 4px; font-size: 12px; color: var(--mute) }
 .nw-recovery summary { cursor: pointer; font-weight: 540 }
-.nw-recovery code { display: block; padding: 6px 0 0; user-select: text }
+.nw-recovery code { display: block; padding: 4px 0 0; user-select: text }
 
 @media (max-width: 540px) {
   .nw-teacher-paths button { gap: 7px; padding: 10px 12px }

@@ -48,12 +48,12 @@ import { toast } from '@/components/ui/sonner';
 import '@/styles/study.css';
 
 const tabs = [
-  { id: 'fsrs', zh: '到期复习', en: 'Due cards', Icon: Layers },
-  { id: 'remediation', zh: '卡壳补救', en: 'Remediation', compact: 'Catch up', Icon: ShieldAlert },
-  { id: 'blind', zh: '跨章盲测', en: 'Blind test', Icon: Shuffle },
-  { id: 'errors', zh: '错因档案', en: 'Error profile', compact: 'Errors', Icon: Tag },
-  { id: 'drill', zh: '分步刷题', en: 'Practice', Icon: BookOpenCheck },
-  { id: 'cloze', zh: '挖空回忆', en: 'Cloze', Icon: Brain },
+  { id: 'fsrs', zh: '到期复习', en: 'Due cards', tier: 'primary', Icon: Layers },
+  { id: 'remediation', zh: '错题攻坚', en: 'Remediation', compact: 'Catch up', tier: 'primary', Icon: ShieldAlert },
+  { id: 'blind', zh: '跨章盲测', en: 'Blind test', tier: 'secondary', Icon: Shuffle },
+  { id: 'errors', zh: '错因档案', en: 'Error profile', compact: 'Errors', tier: 'secondary', Icon: Tag },
+  { id: 'drill', zh: '分步刷题', en: 'Practice', tier: 'secondary', Icon: BookOpenCheck },
+  { id: 'cloze', zh: '挖空回忆', en: 'Cloze', tier: 'secondary', Icon: Brain },
 ] as const;
 export type PracticeTab = typeof tabs[number]['id'];
 
@@ -1179,15 +1179,17 @@ export function PracticeView({
       )}
       <section className="study-practice-main">
         <header className="study-practice-header">
-          <div className="study-review-strip" data-testid="review-mode-rail">
+          <div className="study-review-strip" data-testid="review-mode-rail" data-has-mock={Boolean(onOpenMock)}>
           <div role="tablist" aria-label={zh ? '练习方式' : 'Practice mode'} className="study-tabs">
-            {tabs.map(({ id, Icon, ...tab }, index) => (
+            {tabs.map(({ id, Icon, tier, ...tab }, index) => (
               <button
                 type="button"
                 key={id}
                 id={`practice-tab-${id}`}
                 ref={element => { tabRefs.current[index] = element; }}
                 data-testid={`practice-tab-${id}`}
+                data-tier={tier}
+                className={tier === 'primary' ? 'nw-review-primary-tab' : 'nw-review-secondary-pill'}
                 role="tab"
                 aria-selected={subTab === id}
                 aria-controls="practice-content"
@@ -1205,7 +1207,7 @@ export function PracticeView({
                   setSubTab(tabs[next].id);
                 }}
               >
-                <Icon size={16} aria-hidden />
+                <Icon size={tier === 'primary' ? 16 : 14} aria-hidden />
                 {!zh && 'compact' in tab ? (
                   <>
                     <span className="study-tab-long">{tab.en}</span>
@@ -1216,7 +1218,7 @@ export function PracticeView({
             ))}
           </div>
             {onOpenMock && (
-              <button type="button" className="study-review-mock" data-testid="review-open-mock" onClick={onOpenMock}>
+              <button type="button" className="study-review-mock nw-review-primary-tab" data-tier="primary" data-testid="review-open-mock" onClick={onOpenMock}>
                 <ClipboardCheck size={16} aria-hidden /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
               </button>
             )}

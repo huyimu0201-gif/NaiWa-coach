@@ -113,7 +113,7 @@ function WorkspaceRoot() {
     syncNativeAppearance(root, dark);
     localStorage.setItem('cc_theme', theme);
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', {
-      alabaster: '#eef2ea', crystal: '#eaf0fa', warm: '#221e19', obsidian: '#131a1c',
+      alabaster: '#ecefe6', crystal: '#e6eefb', warm: '#1b1713', obsidian: '#0e1417',
     }[theme]);
   }, [theme]);
   useEffect(() => {

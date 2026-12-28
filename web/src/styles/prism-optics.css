@@ -250,6 +250,12 @@
 .cc-bar-fill--good   { background: var(--good); }
 .cc-bar-fill--warn   { background: var(--warn); }
 .cc-bar-fill--danger { background: var(--danger); }
+.cc-bar-fill--prism {
+  background: var(--prism-bar-grad, linear-gradient(90deg, var(--aperture-a, var(--accent)), var(--aperture-b, var(--accent)), var(--aperture-c, var(--accent))));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 0 10px -1px var(--aperture-halo, transparent);
+}
 
 .cc-bar-fill--indeterminate {
   position: absolute;
@@ -291,20 +297,20 @@
   );
 }
 
-.cc-swatch-alabaster-0 { background-color: #f3f2ea; }
+.cc-swatch-alabaster-0 { background-color: #f2f1e8; }
 .cc-swatch-alabaster-1 { background-color: #fffefa; }
 .cc-swatch-alabaster-2 { background-color: #0f6253; }
 
-.cc-swatch-obsidian-0  { background-color: #111719; }
-.cc-swatch-obsidian-1  { background-color: #1c2628; }
+.cc-swatch-obsidian-0  { background-color: #0c1114; }
+.cc-swatch-obsidian-1  { background-color: #172125; }
 .cc-swatch-obsidian-2  { background-color: #7ed4c0; }
 
-.cc-swatch-crystal-0   { background-color: #eff3fb; }
+.cc-swatch-crystal-0   { background-color: #ecf2fc; }
 .cc-swatch-crystal-1   { background-color: #ffffff; }
-.cc-swatch-crystal-2   { background-color: #2c5bb0; }
+.cc-swatch-crystal-2   { background-color: #2557b0; }
 
-.cc-swatch-warm-0      { background-color: #1e1a16; }
-.cc-swatch-warm-1      { background-color: #2a251f; }
+.cc-swatch-warm-0      { background-color: #161310; }
+.cc-swatch-warm-1      { background-color: #25201b; }
 .cc-swatch-warm-2      { background-color: #f1c17d; }
 
 /* 8. Little Tutor Floating Selection Action Pill (CSSOM --lt-x / --lt-y) */
@@ -1283,17 +1289,17 @@
 
 .nw-aperture-halo {
   position: absolute;
-  inset: -34%;
+  inset: -40%;
   border-radius: 9999px;
   pointer-events: none;
   z-index: 0;
   background: radial-gradient(
     closest-side,
     var(--ap-halo) 0%,
-    color-mix(in srgb, var(--ap-b) 24%, transparent) 52%,
-    transparent 86%
+    color-mix(in srgb, var(--ap-b) 28%, transparent) 54%,
+    transparent 88%
   );
-  opacity: 0.85;
+  opacity: 0.92;
   transition: opacity 220ms var(--ease-out);
 }
 
@@ -1305,15 +1311,16 @@
   background: conic-gradient(
     from -35deg,
     var(--ap-a) 0deg,
-    var(--ap-b) 88deg,
-    #ffffff 152deg,
-    var(--ap-c) 210deg,
-    var(--ap-spark) 275deg,
+    var(--ap-b) 78deg,
+    #ffffff 142deg,
+    var(--ap-c) 198deg,
+    var(--ap-spark) 272deg,
     var(--ap-a) 360deg
   );
   box-shadow:
-    0 0 0 0.75px color-mix(in srgb, var(--ap-c) 45%, transparent),
-    0 0 10px -1px var(--ap-halo);
+    0 0 0 0.85px color-mix(in srgb, var(--ap-c) 56%, transparent),
+    0 0 12px -1px var(--ap-halo),
+    inset 0 1px 1px rgba(255, 255, 255, 0.55);
 }
 
 .nw-aperture-core {
@@ -1322,12 +1329,12 @@
   border-radius: 9999px;
   z-index: 2;
   background:
-    radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.22) 24%, transparent 48%),
-    radial-gradient(circle at 66% 72%, color-mix(in srgb, var(--ap-b) 74%, transparent) 0%, transparent 64%),
-    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--ap-a) 55%, var(--ap-core)) 0%, var(--ap-core) 88%);
+    radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.28) 22%, transparent 48%),
+    radial-gradient(circle at 68% 74%, color-mix(in srgb, var(--ap-b) 80%, transparent) 0%, transparent 64%),
+    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--ap-a) 62%, var(--ap-core)) 0%, var(--ap-core) 86%);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.62),
-    inset 0 -1.5px 3px rgba(0, 0, 0, 0.55);
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.72),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.58);
 }
 
 .nw-aperture--xs .nw-aperture-core { inset: 2px; }
@@ -1374,6 +1381,69 @@
   .nw-aperture-core { background: Canvas; box-shadow: none; }
   .nw-aperture-iris { background: Highlight; filter: none; }
   .nw-aperture-halo { display: none; }
+}
+
+/* 27. Live Cursor-Tracking Prism Rim Canvas & Optical Click Ripple (0 idle rAF, strict CSP) */
+[data-prism-rim-host="1"] {
+  position: relative;
+}
+
+.nw-prism-rim-cv {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 6;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  contain: strict;
+}
+
+[data-prism-ripple-host="1"] {
+  position: relative;
+  overflow: hidden;
+}
+
+.nw-prism-ripple {
+  position: absolute;
+  left: var(--rx, 50%);
+  top: var(--ry, 50%);
+  width: var(--rs, 96px);
+  height: var(--rs, 96px);
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 5;
+  transform: translate(-50%, -50%) scale(0);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--aperture-c, var(--accent)) 46%, rgba(255, 255, 255, 0.35)) 0%,
+    color-mix(in srgb, var(--aperture-b, var(--accent)) 22%, transparent) 48%,
+    transparent 74%
+  );
+  animation: nw-ripple-wave 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes nw-ripple-wave {
+  0%   { transform: translate(-50%, -50%) scale(0.08); opacity: 0.78; }
+  70%  { opacity: 0.32; }
+  100% { transform: translate(-50%, -50%) scale(1.05); opacity: 0; }
+}
+
+:root[data-prism-motion="off"] .nw-prism-rim-cv,
+:root[data-prism-motion="off"] .nw-prism-ripple,
+:root[data-prism-win-blur="1"] .nw-prism-rim-cv,
+:root[data-prism-reduced-trans="1"] .nw-prism-rim-cv {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .nw-prism-rim-cv,
+  .nw-prism-ripple {
+    display: none !important;
+  }
 }
 
 /* Skip painting distant rows without windowing away find-in-page or print. */

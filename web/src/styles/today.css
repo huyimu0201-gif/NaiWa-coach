@@ -329,17 +329,18 @@
   display: flex;
   align-items: center;
   border-radius: 24px;
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--glass-border));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--glass-border));
   background:
-    radial-gradient(ellipse 360px 220px at 8% 12%, color-mix(in srgb, var(--aperture-b, var(--accent)) 14%, transparent), transparent 72%),
-    radial-gradient(ellipse at 58% 95%, color-mix(in srgb, var(--desk-amber) 20%, transparent), transparent 67%),
-    linear-gradient(114deg, color-mix(in srgb, var(--card) 92%, transparent) 15%, color-mix(in srgb, var(--desk-mint) 31%, var(--side)) 83%);
+    radial-gradient(ellipse 380px 230px at 8% 12%, color-mix(in srgb, var(--aperture-b, var(--accent)) 16%, transparent), transparent 72%),
+    radial-gradient(ellipse 420px 300px at 82% 52%, var(--mascot-rim, transparent), transparent 70%),
+    radial-gradient(ellipse at 58% 95%, var(--mascot-rim-2, color-mix(in srgb, var(--desk-amber) 20%, transparent)), transparent 67%),
+    linear-gradient(114deg, color-mix(in srgb, var(--card) 90%, transparent) 16%, color-mix(in srgb, var(--desk-mint) 24%, var(--desk-glass)) 84%);
   box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
   transition: border-color 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
 }
 .nw-today .nw-focus-hero:hover,
 .nw-today .nw-focus-hero:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--glass-border));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
 }
 .nw-focus-hero::before {
   content: '';
@@ -347,9 +348,10 @@
   inset: -4% -1% -5% 34%;
   z-index: -1;
   background: var(--desk-hero) 87% 50% / cover no-repeat;
-  mask-image: linear-gradient(90deg, transparent 3%, #000 52%, #000 98%, transparent),
-    linear-gradient(0deg, transparent, #000 17%, #000 87%, transparent);
+  mask-image: linear-gradient(90deg, transparent 4%, #000 46%, #000 84%, transparent 100%),
+    linear-gradient(0deg, transparent 4%, #000 22%, #000 84%, transparent 100%);
   mask-composite: intersect;
+  filter: drop-shadow(0 0 28px var(--mascot-rim, transparent));
 }
 [data-theme=warm] .nw-focus-hero::before {
   inset: -3% -4% -6% 51%;
@@ -462,12 +464,17 @@
 .nw-today-secondary {
   display: grid;
   border-radius: 19px; padding-inline: clamp(14px, 1.6vw, 22px);
-  background: color-mix(in srgb, var(--desk-glass) 78%, transparent);
-  border: 1px solid var(--line);
-  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+  background:
+    linear-gradient(172deg, color-mix(in srgb, var(--specular-rim) 14%, transparent), transparent 36%),
+    var(--desk-glass);
+  backdrop-filter: blur(18px) saturate(1.32);
+  -webkit-backdrop-filter: blur(18px) saturate(1.32);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
 }
 .nw-today-secondary > .nw-practice-plan {
   background: transparent; border: none; border-radius: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
 }
 .nw-today-secondary > .nw-practice-plan + .nw-practice-plan { border-top: 1px solid var(--line); }
 .nw-today-secondary > .nw-practice-plan > summary { padding: 14px 0; font-size: 15px; font-weight: 560; gap: 11px; }

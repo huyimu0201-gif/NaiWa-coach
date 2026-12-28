@@ -115,7 +115,7 @@ export function PrismProgressBar({
 }: {
   value: number;
   max?: number;
-  tone?: 'accent' | 'good' | 'warn' | 'danger';
+  tone?: 'accent' | 'good' | 'warn' | 'danger' | 'prism';
   thin?: boolean;
   indeterminate?: boolean;
   className?: string;
@@ -149,6 +149,7 @@ export function PrismProgressBar({
           tone === 'good' && 'cc-bar-fill--good',
           tone === 'warn' && 'cc-bar-fill--warn',
           tone === 'danger' && 'cc-bar-fill--danger',
+          tone === 'prism' && 'cc-bar-fill--prism',
           indeterminate && 'cc-bar-fill--indeterminate',
         )}
       />

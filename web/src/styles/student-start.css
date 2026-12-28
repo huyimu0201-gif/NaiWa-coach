@@ -66,15 +66,20 @@
 /* The whole illustration is inside the drop target. Keep the handoff from
    paper to artwork behind the text even when the window snaps to half width. */
 .nw-picker-welcome {
+  position: relative;
   flex-direction: column; flex-wrap: nowrap;
   align-items: flex-start; justify-content: center;
   min-height: clamp(338px, min(54vh, 47vw), 520px);
   padding: clamp(38px, 5.5vw, 78px); gap: clamp(20px, 3.2vh, 34px);
-  border: 1px solid var(--line); border-radius: clamp(24px, 3vw, 34px); overflow: clip;
-  background: radial-gradient(ellipse 80% 160% at 86% 10%, color-mix(in srgb, var(--desk-mint) 35%, transparent), transparent),
-    radial-gradient(ellipse at 12% 80%, color-mix(in srgb, var(--desk-amber) 17%, transparent), transparent 72%),
-    var(--card);
-  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+  border: 1px solid var(--glass-border); border-radius: clamp(24px, 3vw, 34px); overflow: clip;
+  background:
+    radial-gradient(ellipse 68% 90% at 82% 52%, var(--mascot-rim, transparent), transparent 68%),
+    radial-gradient(ellipse 80% 160% at 86% 10%, color-mix(in srgb, var(--desk-mint) 32%, transparent), transparent),
+    radial-gradient(ellipse at 12% 80%, var(--mascot-rim-2, color-mix(in srgb, var(--desk-amber) 17%, transparent)), transparent 72%),
+    var(--desk-glass);
+  backdrop-filter: blur(20px) saturate(1.36);
+  -webkit-backdrop-filter: blur(20px) saturate(1.36);
+  box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
 }
 .nw-picker-welcome::after {
   content: ""; z-index: -1; pointer-events: none;
@@ -87,7 +92,10 @@
   content: ""; z-index: -2; pointer-events: none;
   position: absolute; inset: 0 -1% 0 34%;
   background: var(--desk-hero) 86% 49% / cover no-repeat;
-  mask-image: linear-gradient(90deg, transparent 4%, #000 52%);
+  mask-image: linear-gradient(90deg, transparent 4%, #000 50%, #000 94%, transparent),
+    linear-gradient(0deg, transparent 2%, #000 18%, #000 88%, transparent);
+  mask-composite: intersect;
+  filter: drop-shadow(0 0 28px var(--mascot-rim, transparent));
 }
 [data-theme=warm] .nw-picker-welcome::before {
   inset: 0 -4% 0 47%; background-position: center 44%;
