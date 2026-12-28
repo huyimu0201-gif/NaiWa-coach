@@ -199,7 +199,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-search kbd { font: 500 11px var(--font-sans); color: var(--mute); margin-left: auto; border: 1px solid var(--line); padding: 2px 4px; border-radius: 4px; }
 .nw-nav { display: grid; gap: 3px; }
 .nw-nav-heading { color: var(--mute); font-size: 12px; padding: 5px 11px; font-weight: 520; }
-.nw-nav > button { position: relative; justify-content: start; padding: 7px 10px; gap: 12px; color: var(--mute); min-height: var(--nav-hit); text-align: start; }
+.nw-nav > button { position: relative; justify-content: start; padding: 7px 10px 7px 13px; gap: 11px; color: var(--mute); min-height: var(--nav-hit); text-align: start; }
 .nw-nav > button[aria-current] {
   font-weight: 650; color: var(--accent);
   background: linear-gradient(118deg, color-mix(in srgb, var(--desk-mint) 34%, var(--card)), color-mix(in srgb, var(--desk-glass) 92%, transparent));
