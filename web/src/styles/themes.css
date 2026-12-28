@@ -16,19 +16,19 @@
 :root,
 [data-theme="alabaster"] {
   color-scheme: light;
-  --window-surface: #f1f3ec;
-  --paper: #f4f3eb;
-  --side: #e9eee7;
+  --window-surface: #eef2ea;
+  --paper: #f3f2ea;
+  --side: #e7ede5;
   --card: #fffefa;
   --elevated: #ffffff;
-  --ink: #1c2420;
-  --mute: #4e5d54;
-  --line: #e4e4de;
-  --line-strong: #b6bcb5;
+  --ink: #17211d;
+  --mute: #47584f;
+  --line: #dde1d9;
+  --line-strong: #b0bab2;
   --accent: #0f6253;
   --solid: #116657;
   --solid-ink: #ffffff;
-  --tint: #e6f2ee;
+  --tint: #e3f2ec;
   --good: #166346;
   --good-tint: #e6f4ec;
   --warn: #8c4d14;
@@ -38,29 +38,36 @@
   --focus: #0c6556;
   --sun: #e8b36b;
   --ridge: #cde0d8;
-  --shadow-card: 0 16px 40px -24px #304a3650, 0 2px 4px #263e280b;
-  --shadow-island: 0 16px 36px -13px #273e3555, 0 2px 5px #24302717;
+  --shadow-card: 0 1px 2px #1a2d220d, 0 14px 36px -22px #26423244, 0 2px 6px -2px #1c312412;
+  --shadow-island: 0 1px 2px #162a2114, 0 18px 40px -14px #1d3a2f4a, 0 4px 12px -4px #182b231c;
   --desk-mint: #a9d7c4;
   --desk-amber: #eed599;
-  --specular-rim: #fffffff0;
+  --specular-rim: #fffffff5;
+  --glass-edge: color-mix(in srgb, #0f6253 14%, #cfd6ce);
+  --aperture-a: #0f766e;
+  --aperture-b: #10b981;
+  --aperture-c: #5eead4;
+  --aperture-spark: #f0c274;
+  --aperture-core: #0a3b33;
+  --aperture-halo: rgba(16, 185, 129, 0.34);
   --desk-hero: url('/assets/hero-light.webp');
 }
 
 [data-theme="obsidian"] {
   color-scheme: dark;
-  --window-surface: #181f20;
-  --paper: #151b1d;
-  --side: #1b2626;
-  --card: #222c2d;
-  --elevated: #283536;
-  --ink: #ebefee;
-  --mute: #afbec0;
-  --line: #394647;
-  --line-strong: #4e5d66;
+  --window-surface: #131a1c;
+  --paper: #111719;
+  --side: #162022;
+  --card: #1c2628;
+  --elevated: #233032;
+  --ink: #eef4f3;
+  --mute: #a9bcc0;
+  --line: #2f3e40;
+  --line-strong: #465a5d;
   --accent: #7ed4c0;
   --solid: #84dac6;
-  --solid-ink: #102a24;
-  --tint: #1f3734;
+  --solid-ink: #0c2620;
+  --tint: #1b3431;
   --good: #87dca9;
   --good-tint: #1a352a;
   --warn: #edc083;
@@ -70,29 +77,36 @@
   --focus: #86e2cf;
   --sun: #f5ce93;
   --ridge: #2a403e;
-  --shadow-card: 0 18px 36px -23px #000c, 0 2px 6px #0002;
-  --shadow-island: 0 14px 38px -11px #000c, 0 2px 6px #0005;
+  --shadow-card: 0 1px 2px #00000066, 0 18px 38px -20px #000000c8, 0 2px 8px -2px #0000004d;
+  --shadow-island: 0 1px 2px #0000007a, 0 18px 44px -12px #000000d9, 0 4px 14px -4px #00000075;
   --desk-mint: #3d796f;
   --desk-amber: #a97c49;
-  --specular-rim: #e8fff12b;
+  --specular-rim: #e4fff62e;
+  --glass-edge: #b8f5e51e;
+  --aperture-a: #2dd4bf;
+  --aperture-b: #7ed4c0;
+  --aperture-c: #b8f7e4;
+  --aperture-spark: #f5ce93;
+  --aperture-core: #0a1718;
+  --aperture-halo: rgba(126, 212, 192, 0.42);
   --desk-hero: url('/assets/hero-dark.webp');
 }
 
 [data-theme="crystal"] {
   color-scheme: light;
-  --window-surface: #edf2fb;
-  --paper: #f1f4fb;
-  --side: #eaf0f9;
+  --window-surface: #eaf0fa;
+  --paper: #eff3fb;
+  --side: #e5ecf8;
   --card: #ffffff;
   --elevated: #ffffff;
-  --ink: #192641;
-  --mute: #475a78;
-  --line: #dce3f0;
-  --line-strong: #a9bad4;
-  --accent: #315ba9;
-  --solid: #335db0;
+  --ink: #16233d;
+  --mute: #455878;
+  --line: #d4deef;
+  --line-strong: #9fb3d4;
+  --accent: #2c5bb0;
+  --solid: #2f5fb5;
   --solid-ink: #ffffff;
-  --tint: #e3edff;
+  --tint: #e1ecff;
   --good: #0f654f;
   --good-tint: #e1f2eb;
   --warn: #854209;
@@ -102,29 +116,36 @@
   --focus: #174ea9;
   --sun: #efaf71;
   --ridge: #ccdafa;
-  --shadow-card: 0 16px 42px -23px #5169a142, 0 2px 4px #152e420b;
-  --shadow-island: 0 16px 36px -12px #3a54815a, 0 2px 5px #243c6b17;
+  --shadow-card: 0 1px 2px #152b540d, 0 14px 38px -22px #2c4a823f, 0 2px 6px -2px #1d356014;
+  --shadow-island: 0 1px 2px #152b5416, 0 18px 42px -13px #28467a4d, 0 4px 12px -4px #1d36661c;
   --desk-mint: #b8d3f0;
   --desk-amber: #f0d9a2;
-  --specular-rim: #fffffff5;
+  --specular-rim: #fffffff8;
+  --glass-edge: color-mix(in srgb, #2c5bb0 16%, #c8d6ec);
+  --aperture-a: #2563eb;
+  --aperture-b: #38bdf8;
+  --aperture-c: #a5d8ff;
+  --aperture-spark: #dbeafe;
+  --aperture-core: #142a56;
+  --aperture-halo: rgba(56, 189, 248, 0.38);
   --desk-hero: url('/assets/mascot-thinking.webp');
 }
 
 [data-theme="warm"] {
   color-scheme: dark;
-  --window-surface: #27231e;
-  --paper: #25211c;
-  --side: #26221d;
-  --card: #2c2822;
-  --elevated: #37312a;
-  --ink: #f6ecdb;
-  --mute: #d0c1ae;
-  --line: #463e35;
-  --line-strong: #756556;
+  --window-surface: #221e19;
+  --paper: #1e1a16;
+  --side: #24201b;
+  --card: #2a251f;
+  --elevated: #342e27;
+  --ink: #f7eedf;
+  --mute: #d0c0ab;
+  --line: #433a31;
+  --line-strong: #6d5d4e;
   --accent: #f1c17d;
   --solid: #f0c186;
-  --solid-ink: #342311;
-  --tint: #473727;
+  --solid-ink: #2e1e0e;
+  --tint: #443424;
   --good: #afd4ab;
   --good-tint: #2c402f;
   --warn: #ffcc87;
@@ -134,11 +155,18 @@
   --focus: #ffd792;
   --sun: #ffce7d;
   --ridge: #524638;
-  --shadow-card: 0 18px 38px -24px #000c, 0 2px 6px #0002;
-  --shadow-island: 0 14px 38px -11px #000c, 0 2px 6px #0005;
+  --shadow-card: 0 1px 2px #00000066, 0 18px 40px -20px #000000cc, 0 2px 8px -2px #00000050;
+  --shadow-island: 0 1px 2px #0000007a, 0 18px 44px -12px #000000db, 0 4px 14px -4px #00000078;
   --desk-mint: #709389;
-  --desk-amber: #af7950;
-  --specular-rim: #fff5e12d;
+  --desk-amber: #b88154;
+  --specular-rim: #fff4df2c;
+  --glass-edge: #ffe5bd1e;
+  --aperture-a: #d97706;
+  --aperture-b: #f1c17d;
+  --aperture-c: #fde68a;
+  --aperture-spark: #fff4d6;
+  --aperture-core: #1e160f;
+  --aperture-halo: rgba(241, 193, 125, 0.42);
   --desk-hero: url('/assets/empty-desk.webp');
 }
 
@@ -154,12 +182,12 @@
   --background: var(--paper);
   --rdp-accent-color: var(--accent);
   --rdp-accent-background-color: var(--tint);
-  --glass: var(--card);
-  --glass-strong: var(--card);
-  --glass-border: var(--line);
-  --glass-rim: transparent;
-  --desk-glass: color-mix(in srgb, var(--card) 79%, transparent);
-  --desk-glass-raised: color-mix(in srgb, var(--elevated) 92%, transparent);
+  --glass: var(--desk-glass);
+  --glass-strong: var(--desk-glass-raised);
+  --glass-border: var(--glass-edge, var(--line));
+  --glass-rim: var(--specular-rim);
+  --desk-glass: color-mix(in srgb, var(--card) 82%, transparent);
+  --desk-glass-raised: color-mix(in srgb, var(--elevated) 90%, transparent);
   --fluted-stripe: color-mix(in srgb, var(--ink) 3%, transparent);
   --badge-good-bg: var(--good-tint);
   --badge-good-fg: var(--good);
@@ -364,17 +392,17 @@ button:enabled:active { transform: scale(.98); }
 .sui-agent-orb-layer-1 {
   background: conic-gradient(
     from 20deg,
-    var(--accent),
+    var(--aperture-a, var(--accent)),
     transparent 28%,
-    color-mix(in srgb, var(--good) 70%, var(--accent)) 48%,
+    var(--aperture-b, color-mix(in srgb, var(--good) 70%, var(--accent))) 48%,
     transparent 72%,
-    var(--accent)
+    var(--aperture-a, var(--accent))
   );
 }
 .sui-agent-orb-layer-2 {
   background: conic-gradient(
     from 200deg,
-    color-mix(in srgb, var(--warn) 60%, var(--accent)),
+    var(--aperture-c, color-mix(in srgb, var(--warn) 60%, var(--accent))),
     transparent 32%,
     var(--solid) 58%,
     transparent 82%

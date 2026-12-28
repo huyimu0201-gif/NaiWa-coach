@@ -25,11 +25,11 @@
 .prism-orb--sm { --orb-size: 9px; }
 .prism-orb--md { --orb-size: 12px; }
 
-.prism-orb[data-orb-state="ready"]   { --orb-glow: #28c796; --orb-rim: #12857b; --orb-period: 4.4s; }
-.prism-orb[data-orb-state="active"]  { --orb-glow: #3cc8f8; --orb-rim: #6d5ff5; --orb-period: 2.2s; }
-.prism-orb[data-orb-state="paused"]  { --orb-glow: #e6a846; --orb-rim: #b86a24; --orb-period: 3.6s; }
-.prism-orb[data-orb-state="warn"]    { --orb-glow: #f5b14c; --orb-rim: #d66830; --orb-period: 3.2s; }
-.prism-orb[data-orb-state="blocked"] { --orb-glow: #f25f78; --orb-rim: #b3325c; --orb-period: 3.8s; }
+.prism-orb[data-orb-state="ready"]   { --orb-glow: var(--aperture-b, #28c796); --orb-rim: var(--aperture-a, #12857b); --orb-period: 4.4s; }
+.prism-orb[data-orb-state="active"]  { --orb-glow: var(--aperture-c, #7ed4c0); --orb-rim: var(--aperture-a, #0f766e); --orb-period: 2.2s; }
+.prism-orb[data-orb-state="paused"]  { --orb-glow: var(--warn, #e6a846); --orb-rim: #b86a24; --orb-period: 3.6s; }
+.prism-orb[data-orb-state="warn"]    { --orb-glow: var(--warn, #f5b14c); --orb-rim: #d66830; --orb-period: 3.2s; }
+.prism-orb[data-orb-state="blocked"] { --orb-glow: var(--danger, #f25f78); --orb-rim: #b3325c; --orb-period: 3.8s; }
 
 .prism-orb::after {
   content: "";
@@ -79,18 +79,18 @@
   content: "";
   position: absolute;
   inset: 0 auto auto 0;
-  width: 112px;
+  width: 118px;
   aspect-ratio: 1;
   border-radius: 50%;
   background: radial-gradient(
     closest-side,
     rgba(255, 255, 255, 0.96) 2%,
-    color-mix(in srgb, var(--accent) 90%, #5eead4) 30%,
-    color-mix(in srgb, var(--accent) 45%, #8b7cff) 66%,
+    var(--aperture-c, var(--accent)) 28%,
+    var(--aperture-a, var(--accent)) 62%,
     transparent
   );
   offset-path: inset(0 round var(--beam-radius, 34px));
-  animation: prism-beam-lap var(--beam-period, 4.8s) linear infinite;
+  animation: prism-beam-lap var(--beam-period, 4.4s) linear infinite;
 }
 
 [data-state="paused"] > .prism-border-beam {
@@ -291,21 +291,21 @@
   );
 }
 
-.cc-swatch-alabaster-0 { background-color: #f4efe6; }
-.cc-swatch-alabaster-1 { background-color: #fffdf8; }
-.cc-swatch-alabaster-2 { background-color: #1c6258; }
+.cc-swatch-alabaster-0 { background-color: #f3f2ea; }
+.cc-swatch-alabaster-1 { background-color: #fffefa; }
+.cc-swatch-alabaster-2 { background-color: #0f6253; }
 
-.cc-swatch-obsidian-0  { background-color: #0f1116; }
-.cc-swatch-obsidian-1  { background-color: #171a22; }
-.cc-swatch-obsidian-2  { background-color: #79b8ec; }
+.cc-swatch-obsidian-0  { background-color: #111719; }
+.cc-swatch-obsidian-1  { background-color: #1c2628; }
+.cc-swatch-obsidian-2  { background-color: #7ed4c0; }
 
-.cc-swatch-crystal-0   { background-color: #f4f7fb; }
+.cc-swatch-crystal-0   { background-color: #eff3fb; }
 .cc-swatch-crystal-1   { background-color: #ffffff; }
-.cc-swatch-crystal-2   { background-color: #2c6ac6; }
+.cc-swatch-crystal-2   { background-color: #2c5bb0; }
 
-.cc-swatch-warm-0      { background-color: #151311; }
-.cc-swatch-warm-1      { background-color: #1e1b18; }
-.cc-swatch-warm-2      { background-color: #eab67a; }
+.cc-swatch-warm-0      { background-color: #1e1a16; }
+.cc-swatch-warm-1      { background-color: #2a251f; }
+.cc-swatch-warm-2      { background-color: #f1c17d; }
 
 /* 8. Little Tutor Floating Selection Action Pill (CSSOM --lt-x / --lt-y) */
 .cc-little-popover {
@@ -534,7 +534,7 @@
   background: radial-gradient(
     closest-side,
     rgba(255, 255, 255, 0.92) 0%,
-    color-mix(in srgb, var(--accent) 85%, #38bdf8) 38%,
+    var(--aperture-b, var(--accent)) 38%,
     transparent 76%
   );
   opacity: 0;
@@ -775,7 +775,7 @@
 }
 
 .prism-rim-cv {
-  --rim-spectrum: rgba(28,98,88,.72), rgba(42,138,118,.45) 35%, rgba(180,120,62,.25) 72%, rgba(180,120,62,0);
+  --rim-spectrum: rgba(15, 98, 83, 0.72), rgba(16, 185, 129, 0.45) 35%, rgba(232, 179, 107, 0.28) 72%, rgba(232, 179, 107, 0);
   position: absolute;
   inset: -1px;
   z-index: 12;
@@ -787,15 +787,15 @@
 }
 
 :root[data-theme="crystal"] .prism-rim-cv {
-  --rim-spectrum: rgba(37,95,184,.78), rgba(14,165,233,.48) 38%, rgba(124,58,237,.24) 74%, rgba(124,58,237,0);
+  --rim-spectrum: rgba(44, 91, 176, 0.78), rgba(56, 189, 248, 0.50) 38%, rgba(165, 216, 255, 0.28) 74%, rgba(165, 216, 255, 0);
 }
 
 :root[data-theme="obsidian"] .prism-rim-cv {
-  --rim-spectrum: rgba(255,255,255,.92), rgba(121,184,236,.74) 24%, rgba(155,136,238,.42) 56%, rgba(82,209,166,.22) 85%, rgba(82,209,166,0);
+  --rim-spectrum: rgba(255, 255, 255, 0.92), rgba(126, 212, 192, 0.78) 26%, rgba(45, 212, 191, 0.46) 56%, rgba(245, 206, 147, 0.22) 84%, rgba(45, 212, 191, 0);
 }
 
 :root[data-theme="warm"] .prism-rim-cv {
-  --rim-spectrum: rgba(255,245,230,.88), rgba(234,182,122,.68) 30%, rgba(217,119,87,.34) 65%, rgba(217,119,87,0);
+  --rim-spectrum: rgba(255, 244, 223, 0.90), rgba(241, 193, 125, 0.72) 30%, rgba(217, 119, 6, 0.36) 65%, rgba(217, 119, 6, 0);
 }
 
 .prism-rim-cv {
@@ -1206,22 +1206,174 @@
 
 /* 25. Extended 0fps Blur / Reduced Motion Hibernation */
 :root[data-prism-win-blur="1"] .cc-dropzone--active,
-:root[data-prism-win-blur="1"] .prism-task-flow {
+:root[data-prism-win-blur="1"] .prism-task-flow,
+:root[data-prism-win-blur="1"] .nw-aperture-ring,
+:root[data-prism-win-blur="1"] .nw-aperture-halo,
+:root[data-prism-win-blur="1"] .nw-aperture-iris {
   animation-play-state: paused !important;
 }
 
 :root[data-prism-motion="off"] .cc-dropzone--active,
-:root[data-prism-motion="off"] .prism-task-flow {
+:root[data-prism-motion="off"] .prism-task-flow,
+:root[data-prism-motion="off"] .nw-aperture-ring,
+:root[data-prism-motion="off"] .nw-aperture-halo,
+:root[data-prism-motion="off"] .nw-aperture-iris {
   animation: none !important;
   transform: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cc-dropzone--active,
-  .prism-task-flow {
+  .prism-task-flow,
+  .nw-aperture-ring,
+  .nw-aperture-halo,
+  .nw-aperture-iris {
     animation: none !important;
     transform: none !important;
   }
+}
+
+/* 26. Multi-Layered Optical Aperture (光圈) — Calm static jewel at rest (0 idle rAF / 0 idle loops);
+   smooth prismatic spin & breathing halo only when active/streaming/running. */
+.nw-aperture {
+  --ap-size: 24px;
+  --ap-a: var(--aperture-a, var(--accent));
+  --ap-b: var(--aperture-b, var(--accent));
+  --ap-c: var(--aperture-c, var(--accent));
+  --ap-spark: var(--aperture-spark, #ffffff);
+  --ap-core: var(--aperture-core, #0c1818);
+  --ap-halo: var(--aperture-halo, color-mix(in srgb, var(--accent) 36%, transparent));
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--ap-size);
+  height: var(--ap-size);
+  border-radius: 9999px;
+  isolation: isolate;
+}
+
+.nw-aperture--xs { --ap-size: 16px; }
+.nw-aperture--sm { --ap-size: 20px; }
+.nw-aperture--md { --ap-size: 24px; }
+.nw-aperture--lg { --ap-size: 28px; }
+
+.nw-aperture[data-state="warn"],
+.nw-aperture[data-state="paused"],
+.nw-aperture[data-state="due"] {
+  --ap-a: var(--warn);
+  --ap-b: var(--sun);
+  --ap-c: #fff1cc;
+  --ap-halo: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.nw-aperture[data-state="exam"] {
+  --ap-a: var(--danger);
+  --ap-b: var(--warn);
+  --ap-c: #ffd8dc;
+  --ap-halo: color-mix(in srgb, var(--danger) 38%, transparent);
+}
+
+.nw-aperture[data-state="done"] {
+  --ap-a: var(--good);
+  --ap-b: var(--aperture-b);
+  --ap-c: #dcffee;
+  --ap-halo: color-mix(in srgb, var(--good) 42%, transparent);
+}
+
+.nw-aperture-halo {
+  position: absolute;
+  inset: -34%;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    closest-side,
+    var(--ap-halo) 0%,
+    color-mix(in srgb, var(--ap-b) 24%, transparent) 52%,
+    transparent 86%
+  );
+  opacity: 0.85;
+  transition: opacity 220ms var(--ease-out);
+}
+
+.nw-aperture-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  z-index: 1;
+  background: conic-gradient(
+    from -35deg,
+    var(--ap-a) 0deg,
+    var(--ap-b) 88deg,
+    #ffffff 152deg,
+    var(--ap-c) 210deg,
+    var(--ap-spark) 275deg,
+    var(--ap-a) 360deg
+  );
+  box-shadow:
+    0 0 0 0.75px color-mix(in srgb, var(--ap-c) 45%, transparent),
+    0 0 10px -1px var(--ap-halo);
+}
+
+.nw-aperture-core {
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 9999px;
+  z-index: 2;
+  background:
+    radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.22) 24%, transparent 48%),
+    radial-gradient(circle at 66% 72%, color-mix(in srgb, var(--ap-b) 74%, transparent) 0%, transparent 64%),
+    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--ap-a) 55%, var(--ap-core)) 0%, var(--ap-core) 88%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.62),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.55);
+}
+
+.nw-aperture--xs .nw-aperture-core { inset: 2px; }
+
+.nw-aperture-iris {
+  position: relative;
+  z-index: 3;
+  width: 44%;
+  height: 44%;
+  background: radial-gradient(circle at 50% 50%, #ffffff 0%, var(--ap-c) 62%, transparent 100%);
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  opacity: 0.92;
+  filter: drop-shadow(0 0 3px var(--ap-c));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-ring {
+    animation: nw-aperture-spin 2.6s linear infinite;
+  }
+  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-halo {
+    animation: nw-aperture-breathe 2.2s ease-in-out infinite;
+  }
+  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-iris {
+    animation: nw-aperture-spark 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes nw-aperture-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes nw-aperture-breathe {
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+
+@keyframes nw-aperture-spark {
+  0%, 100% { transform: scale(0.86); opacity: 0.78; }
+  50% { transform: scale(1.16); opacity: 1; }
+}
+
+@media (forced-colors: active) {
+  .nw-aperture-ring { background: Highlight; box-shadow: none; }
+  .nw-aperture-core { background: Canvas; box-shadow: none; }
+  .nw-aperture-iris { background: Highlight; filter: none; }
+  .nw-aperture-halo { display: none; }
 }
 
 /* Skip painting distant rows without windowing away find-in-page or print. */

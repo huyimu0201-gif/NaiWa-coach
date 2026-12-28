@@ -328,7 +328,15 @@ export function DashboardView(props: DashboardProps) {
             </section>
           ) : <section className="nw-sheet nw-focus-hero" data-testid="today-primary-card">
             <div className="nw-focus-copy">
-              <p className="nw-eyebrow">{primaryAction.eyebrow}</p>
+              <p className="nw-eyebrow">
+                <span className="nw-aperture nw-aperture--xs" data-state="idle" aria-hidden="true">
+                  <span className="nw-aperture-halo" />
+                  <span className="nw-aperture-ring" />
+                  <span className="nw-aperture-core" />
+                  <span className="nw-aperture-iris" />
+                </span>
+                {primaryAction.eyebrow}
+              </p>
               <h2 className="nw-focus-title" data-testid="next-lesson">{primaryAction.title}</h2>
               <p className="nw-focus-desc">{primaryAction.detail}</p>
               <div className="nw-actions">

@@ -30,6 +30,7 @@ type Props = {
   sectionTitle?: string;
   liveActivity?: boolean;
   modelStatus?: string;
+  modelReady?: boolean;
   onOpenReview?: (tab: 'fsrs' | 'remediation') => void;
   onHome: () => void; onSelectCourse: (name: string) => Promise<void>;
   onChangeCoachMode: (mode: CoachMode) => void;
@@ -51,7 +52,7 @@ export function WorkspaceFrame(props: Props) {
   const {
     lang, course, courses, zen, inWorkspace, theme, onToggleLang, onTheme, archived,
     onHome, onNavigate, onBack, view, courseLocked, dueCount, remediationCount = 0,
-    onSelectCourse, jobs, liveActivity, modelStatus, onOpenReview,
+    onSelectCourse, jobs, liveActivity, modelStatus, modelReady, onOpenReview,
   } = props;
   const ui = useWorkspace();
   const zh = lang === 'zh';
@@ -277,6 +278,7 @@ export function WorkspaceFrame(props: Props) {
           locked={courseLocked}
           live={liveActivity}
           model={modelStatus}
+          modelReady={modelReady}
           due={enabled && !archived ? dueCount : 0}
           remediation={enabled && !archived ? remediationCount : 0}
           onExam={() => nav('mock')}

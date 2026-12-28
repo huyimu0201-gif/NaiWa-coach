@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowRight, Check, ChevronDown, Clock3, Layers, Loader2, Lock, Pause, Play, Settings2, ShieldAlert, Square, Unplug } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Clock3, Layers, Lock, Pause, Play, Settings2, ShieldAlert, Square, Unplug } from 'lucide-react';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
+import { PrismProgressBar } from '@/components/ui/PrismPrimitives';
 import type { Lang } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
 import { formatClock } from '@/lib/utils';
@@ -11,6 +12,7 @@ type Props = {
   locked: boolean;
   live?: boolean;
   model?: string;
+  modelReady?: boolean;
   due: number;
   remediation: number;
   controller: ReturnType<typeof useJobController>;
@@ -20,6 +22,32 @@ type Props = {
   open: boolean;
   toggle: () => void;
 };
+
+type ApertureState = 'idle' | 'active' | 'done' | 'warn' | 'exam';
+
+function OpticalAperture({
+  state,
+  size = 'md',
+  testId,
+}: {
+  state: ApertureState;
+  size?: 'xs' | 'sm' | 'md';
+  testId?: string;
+}) {
+  return (
+    <span
+      className={`nw-aperture nw-aperture--${size}`}
+      data-state={state}
+      data-testid={testId}
+      aria-hidden="true"
+    >
+      <span className="nw-aperture-halo" />
+      <span className="nw-aperture-ring" />
+      <span className="nw-aperture-core" />
+      <span className="nw-aperture-iris" />
+    </span>
+  );
+}
 
 // Stream and evidence updates only affect the lesson itself.
 function useJobHeaders() {
@@ -56,7 +84,19 @@ function useActivityFlash(due: number, model?: string) {
   return flash;
 }
 
-export function DynamicIsland({ lang, locked, live, model, due, remediation, controller, onExam, onReview, onModel, open, toggle }: Props) {
+function conciseModelLabel(model?: string, ready?: boolean, zh = true): string {
+  if (!model) return ready ? (zh ? '模型就绪' : 'Ready') : (zh ? '本地讲义' : 'Offline notes');
+  const trimmed = model.trim();
+  const tail = trimmed.split(' · ').at(-1)?.trim() || trimmed;
+  if (!ready && /未连接|离线|仅使用本地|not connected|offline/i.test(trimmed)) {
+    return zh ? '离线讲义' : 'Offline';
+  }
+  return tail;
+}
+
+export function DynamicIsland({
+  lang, locked, live, model, modelReady, due, remediation, controller, onExam, onReview, onModel, open, toggle,
+}: Props) {
   const ui = useWorkspace();
   const zh = lang === 'zh';
   const remaining = useStore(ui.clock.remaining);
@@ -68,7 +108,17 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
   const visibleFlash = flash === 'due' && due + remediation === 0 ? null : flash;
   const mood = locked ? 'exam' : visibleFlash === 'model' ? 'model' : running || live ? 'active' : jobs.length ? 'paused'
     : done ? 'done' : visibleFlash ?? 'idle';
-  const idleLabel = zh ? '奶蛙' : 'NaiWa';
+  const apertureState: ApertureState =
+    mood === 'active' ? 'active'
+      : mood === 'exam' ? 'exam'
+        : mood === 'paused' || mood === 'due' ? 'warn'
+          : mood === 'done' || mood === 'model' ? 'done'
+            : 'idle';
+  const beamState = mood === 'active' ? 'running' : mood === 'paused' ? 'paused' : 'idle';
+  const isModelOnline = modelReady ?? Boolean(model && !/未连接|离线|仅使用本地|not connected|offline/i.test(model));
+  const shortModel = conciseModelLabel(model, isModelOnline, zh);
+
+  const idleLabel = zh ? '奶蛙 AI' : 'NaiWa AI';
   const status = locked ? (zh ? '闭卷进行中' : 'Exam in progress')
     : mood === 'model' ? (zh ? 'AI 老师状态已更新' : 'AI teacher updated')
     : live ? (zh ? '正在讲解' : 'Teaching')
@@ -78,18 +128,54 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
     : visibleFlash === 'due' ? (zh ? due + remediation + ' 项待复习' : due + remediation === 1 ? '1 review due' : due + remediation + ' reviews due')
     : idleLabel;
 
-  const headline = open && mood === 'idle' ? (zh ? '学习动态' : 'Study activity') : status;
+  const headline = open && mood === 'idle' ? (zh ? '学习中控' : 'Study hub') : status;
+  const subline = mood === 'model' && model ? shortModel
+    : mood === 'active' && live ? (isModelOnline ? shortModel : (zh ? '实时板书' : 'Live notes'))
+    : mood === 'active' && jobs[0] ? (
+      jobs[0].progress && jobs[0].progress.total > 0
+        ? `${jobs[0].progress.current} / ${jobs[0].progress.total}`
+        : (jobs[0].progress?.stage || jobs[0].stage)
+          ? stageLabel((jobs[0].progress?.stage || jobs[0].stage) as string, lang)
+          : (zh ? '处理中' : 'Running')
+    )
+    : mood === 'idle' ? shortModel
+    : undefined;
+
+  const statusTag = locked ? (zh ? '闭卷锁屏中' : 'Closed exam')
+    : mood === 'active' ? (zh ? 'AI 运行中' : 'Active')
+    : mood === 'paused' ? (zh ? '任务已暂停' : 'Paused')
+    : isModelOnline ? (zh ? 'AI 已就绪' : 'AI ready')
+    : (zh ? '离线模式' : 'Offline mode');
+
   return (
-    <div className="nw-activity" data-testid="dynamic-island" data-menu="jobs" data-mood={mood}
-      data-expanded={open || mood !== 'idle'} data-open={open}>
-      <button type="button" className="nw-island-trigger" onClick={toggle} aria-expanded={open}
+    <div
+      className="nw-activity"
+      data-testid="dynamic-island"
+      data-menu="jobs"
+      data-mood={mood}
+      data-state={beamState}
+      data-expanded={open || mood !== 'idle'}
+      data-open={open}
+    >
+      <span className="prism-border-beam" aria-hidden="true" />
+      <button
+        type="button"
+        className="nw-island-trigger"
+        onClick={toggle}
+        aria-expanded={open}
         aria-controls={open ? 'nw-island-panel' : undefined}
-        aria-label={jobs.length ? (zh ? '后台任务' : 'Background jobs') : (zh ? '奶蛙活动与状态' : 'NaiWa activity and status')}>
-        <span className="nw-coach-avatar" data-pose={mood === 'done' ? 'cheer' : mood === 'active' ? 'focus' : 'thinking'} aria-hidden="true" />
-        <span className="nw-island-label" role="status" aria-live="polite" aria-atomic="true"
-          data-testid={mood === 'done' ? 'island-done-pill' : undefined}>
+        aria-label={jobs.length ? (zh ? '后台任务' : 'Background jobs') : (zh ? '奶蛙活动与模型状态' : 'NaiWa activity and model status')}
+      >
+        <OpticalAperture state={apertureState} size="md" testId="island-aperture" />
+        <span
+          className="nw-island-label"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid={mood === 'done' ? 'island-done-pill' : undefined}
+        >
           <span key={headline}>{headline}</span>
-          {mood === 'model' && model && <small title={model}>{model.split(' · ').at(-1)}</small>}
+          {subline && <small title={model || subline}>{subline}</small>}
         </span>
         {mood === 'done' || mood === 'model' ? <Check aria-hidden />
           : mood === 'active' ? <span className="nw-island-wave" aria-hidden><i /><i /><i /></span>
@@ -97,27 +183,63 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
         <ChevronDown className="nw-island-chevron" aria-hidden />
       </button>
       {remaining !== null && (
-        <button type="button" data-testid="island-mock-timer" onClick={onExam}
-          className={'nw-pill ' + (remaining < 300 ? 'urgent' : '')} title={zh ? '返回考场' : 'Return to exam'}>
+        <button
+          type="button"
+          data-testid="island-mock-timer"
+          onClick={onExam}
+          className={'nw-pill ' + (remaining < 300 ? 'urgent' : '')}
+          title={zh ? '返回考场' : 'Return to exam'}
+        >
           {locked ? <Lock /> : <Clock3 />}<span className="nw-time" data-testid="mock-countdown">{formatClock(remaining)}</span>
         </button>
       )}
       {open && (
-        <section id="nw-island-panel" className="nw-popover nw-jobs" data-testid="island-live-panel"
-          aria-label={zh ? '奶蛙 · 学习状态' : 'NaiWa · Study activity'}>
+        <section
+          id="nw-island-panel"
+          className="nw-popover nw-jobs"
+          data-testid="island-live-panel"
+          aria-label={zh ? '奶蛙 · 学习状态与模型' : 'NaiWa · Study activity & model'}
+        >
+          <div className="nw-island-status-bar">
+            <span className="nw-island-status-pill">
+              <span className="nw-island-status-dot" data-ready={isModelOnline || mood === 'active'} aria-hidden="true" />
+              {statusTag}
+            </span>
+            <span>
+              {jobs.length > 0
+                ? (zh ? `${jobs.length} 项任务` : `${jobs.length} job(s)`)
+                : due + remediation > 0
+                  ? (zh ? `${due + remediation} 项待复习` : `${due + remediation} due`)
+                  : (zh ? '当前安静待命' : 'Standing by')}
+            </span>
+          </div>
+
           {locked && <button type="button" className="nw-btn quiet" onClick={onExam}>
             <Lock />{zh ? '返回考场' : 'Return to exam'}<ArrowRight />
           </button>}
-          {live && <p className="nw-island-live"><Loader2 aria-hidden className="animate-spin" />
-            {zh ? '正在写这节课的板书' : 'Working on your lesson'}</p>}
+          {live && (
+            <p className="nw-island-live">
+              <OpticalAperture state="active" size="xs" />
+              {zh ? '正在实时生成本节板书' : 'Working on your lesson'}
+            </p>
+          )}
           {jobs.map(job => {
             const id = job.jobId;
             const paused = job.phase === 'paused';
             const stage = job.progress?.stage || job.stage;
+            const hasTotal = Boolean(job.progress && job.progress.total > 0);
             return <div key={id} className="nw-island-job">
               <strong>{job.label}</strong>
               <p>{paused ? (zh ? '已暂停' : 'Paused') : stage && stageLabel(stage, lang)}
-                {job.progress && job.progress.total > 0 ? ' · ' + job.progress.current + ' / ' + job.progress.total : null}</p>
+                {hasTotal ? ' · ' + job.progress!.current + ' / ' + job.progress!.total : null}</p>
+              {hasTotal && (
+                <PrismProgressBar
+                  value={job.progress!.current}
+                  max={job.progress!.total}
+                  tone={paused ? 'warn' : 'accent'}
+                  thin
+                />
+              )}
               <div className="nw-actions">
                 {job.isIndexJob && <button type="button" className="nw-btn" data-testid={paused ? 'island-resume-btn' : 'island-pause-btn'}
                   onClick={() => void (paused ? handleResumeJob(id) : handlePauseJob(id))}>
@@ -131,19 +253,25 @@ export function DynamicIsland({ lang, locked, live, model, due, remediation, con
           })}
           {!locked && (
             <div className="nw-island-links">
+              <button type="button" className="nw-island-model-btn" data-testid="island-model-switch" onClick={onModel} title={model}>
+                <Settings2 />
+                <span className="nw-island-model-meta">
+                  <small>{zh ? '当前 AI 老师与模型' : 'Active AI teacher & model'}</small>
+                  <span className="nw-island-model">{model || (zh ? '配置 AI 老师' : 'Configure AI teacher')}</span>
+                </span>
+                <span className="nw-island-switch-tag">{zh ? '切换' : 'Switch'}</span>
+                <ArrowRight />
+              </button>
               {due > 0 && <button type="button" onClick={() => onReview('fsrs')}>
                 <Layers /><span>{zh ? '到期复习' : 'Due cards'}</span><b>{due}</b><ArrowRight />
               </button>}
               {remediation > 0 && <button type="button" onClick={() => onReview('remediation')}>
                 <ShieldAlert /><span>{zh ? '卡壳补救' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
               </button>}
-              <button type="button" onClick={onModel} title={model}>
-                <Settings2 /><span className="nw-island-model">{model || (zh ? 'AI 老师' : 'AI teacher')}</span><ArrowRight />
-              </button>
             </div>
           )}
           {!locked && !live && !jobs.length && !due && !remediation && (
-            <p>{zh ? '有新板书、后台任务或到期复习时，我会在这里提醒你。' : 'I’ll let you know when lesson notes, jobs, or reviews need your attention.'}</p>
+            <p>{zh ? '开讲板书、后台导入任务或到期复习都会实时汇总到这里。' : 'Live lessons, background jobs, and due reviews appear here.'}</p>
           )}
         </section>
       )}

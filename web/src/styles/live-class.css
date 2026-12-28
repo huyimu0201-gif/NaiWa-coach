@@ -312,19 +312,38 @@
 /* Streaming area + non-intrusive "查看最新" pill */
 .tb-stream {
   position: relative;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--aperture-b, var(--accent)) 28%, var(--glass-border));
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--aperture-b, var(--accent)) 9%, transparent), transparent 56%),
+    color-mix(in srgb, var(--card) 74%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--specular-rim),
+    0 10px 26px -16px var(--aperture-halo);
+}
+
+.tb-stream::before {
+  content: "";
+  position: absolute;
+  inset: -1px 18px auto;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--aperture-b, var(--accent)) 35%, var(--aperture-c, var(--accent)) 52%, transparent);
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .tb-stream-bar .study-caption, .tb-check-outcome {
   display: inline-flex; align-items: center; gap: 9px;
 }
-.tb-stream-bar .study-caption { color: var(--accent); }
+.tb-stream-bar .study-caption { color: var(--accent); font-weight: 600; }
 .tb-header-actions > button:disabled { text-decoration: none; }
 .tb-header-actions [data-testid=live-start]:enabled {
   border-radius: 12px; color: var(--accent);
-  background: color-mix(in srgb, var(--desk-mint) 20%, var(--card));
-  box-shadow: inset 0 1px var(--specular-rim);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--glass-border));
+  background: linear-gradient(150deg, color-mix(in srgb, var(--desk-mint) 26%, var(--card)), var(--card));
+  box-shadow: inset 0 1px 0 var(--specular-rim), 0 4px 12px -6px var(--aperture-halo);
 }
 
 .tb-stream-bar {

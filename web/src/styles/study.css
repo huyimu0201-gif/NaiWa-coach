@@ -54,10 +54,26 @@
   position: relative;
   min-width: 0;
   padding: var(--study-pad);
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 18px;
-  background: var(--desk-glass);
-  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+  background:
+    linear-gradient(172deg, color-mix(in srgb, var(--specular-rim) 15%, transparent), transparent 34%),
+    var(--desk-glass);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
+}
+:root[data-prism-reduced-trans="1"] .study-sheet {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--card);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .study-sheet {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--card);
+  }
 }
 .study-empty, .study-loading {
   min-height: 220px;

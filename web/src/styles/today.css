@@ -329,10 +329,17 @@
   display: flex;
   align-items: center;
   border-radius: 24px;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--glass-border));
   background:
-    radial-gradient(ellipse at 58% 95%, color-mix(in srgb, var(--desk-amber) 19%, transparent), transparent 67%),
-    linear-gradient(114deg, var(--card) 15%, color-mix(in srgb, var(--desk-mint) 29%, var(--side)) 83%);
-  box-shadow: inset 0 1px var(--specular-rim), var(--shadow-card);
+    radial-gradient(ellipse 360px 220px at 8% 12%, color-mix(in srgb, var(--aperture-b, var(--accent)) 14%, transparent), transparent 72%),
+    radial-gradient(ellipse at 58% 95%, color-mix(in srgb, var(--desk-amber) 20%, transparent), transparent 67%),
+    linear-gradient(114deg, color-mix(in srgb, var(--card) 92%, transparent) 15%, color-mix(in srgb, var(--desk-mint) 31%, var(--side)) 83%);
+  box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
+  transition: border-color 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
+}
+.nw-today .nw-focus-hero:hover,
+.nw-today .nw-focus-hero:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--glass-border));
 }
 .nw-focus-hero::before {
   content: '';
@@ -366,10 +373,6 @@
 }
 .nw-focus-copy { display: grid; gap: 13px; width: min(56%, 590px); line-break: auto; overflow-wrap: anywhere; }
 .nw-focus-copy .nw-eyebrow { display: flex; align-items: center; gap: 9px; line-height: 1.6; }
-.nw-focus-copy .nw-eyebrow::before {
-  content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
-  background: var(--sun); box-shadow: 0 0 0 4px color-mix(in srgb, var(--sun) 16%, transparent);
-}
 .nw-focus-title {
   margin: 0;
   font-size: clamp(23px, 3vw, 41px);

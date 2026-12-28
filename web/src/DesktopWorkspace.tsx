@@ -717,6 +717,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
       dueCount={dueCount} remediationCount={remediationCount} sectionTitle={currentConceptTitle}
       liveActivity={view === 'tutor' && liveActivity} onOpenReview={openReview}
       modelStatus={teacher.ready ? teacher.destination : teacher.status}
+      modelReady={teacher.ready}
       courseLocked={courseLocked} archived={archived}
       onPocket={isDesktopOnPhone ? () => ui.mobileDesktopOverride.set(false) : undefined}
       inWorkspace={visible} jobs={jobs}>

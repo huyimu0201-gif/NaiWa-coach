@@ -644,8 +644,15 @@ export function LiveClassroom({
   const streamPreview = streaming && (
     <section className="tb-stream study-prose" data-testid="live-stream" ref={streamStartRef}>
       <div className="tb-stream-bar">
-        <span className="study-caption" role="status"><span className="nw-coach-avatar" data-pose="focus" aria-hidden />
-          {zh ? '正在板书…' : 'Writing notes…'}</span>
+        <span className="study-caption" role="status">
+          <span className="nw-aperture nw-aperture--sm" data-state="active" aria-hidden="true">
+            <span className="nw-aperture-halo" />
+            <span className="nw-aperture-ring" />
+            <span className="nw-aperture-core" />
+            <span className="nw-aperture-iris" />
+          </span>
+          {zh ? '正在板书…' : 'Writing notes…'}
+        </span>
         <button type="button" className="study-quiet" data-testid="live-stop" onClick={() => void stop()}>
           <Square size={13} />{zh ? '停止' : 'Stop'}
         </button>
