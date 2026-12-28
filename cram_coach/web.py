@@ -693,7 +693,8 @@ class Handler(BaseHTTPRequestHandler):
                     checked=True,
                     available=[
                         name
-                        for name in ("codex", "agy", "claude", "ollama", "doubao")
+                        for name in ("codex", "agy", "claude", "ollama", "doubao",
+                                     "gemini", "qwen", "opencode", "aider", "kimi")
                         if latest.get(name, {}).get("available")
                     ],
                 )
@@ -821,6 +822,7 @@ class Handler(BaseHTTPRequestHandler):
                 conditional = True
             elif action in (
                 "status",
+                "concept",
                 "search",
                 "search_evidence",
                 "backup_health",
@@ -834,6 +836,10 @@ class Handler(BaseHTTPRequestHandler):
                 out = handle(jobs.data, action, _pool=self.server.pool, **p)
             elif action in {
                 "file_tiers",
+                "materials",
+                "pages",
+                "questions",
+                "question_bank",
                 "t0_mastery",
                 "courses",
                 "overview",

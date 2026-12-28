@@ -80,6 +80,13 @@ class _Route:
         ).digest()
 
 
+def is_embedding(name, entry):
+    capabilities = entry.get("capabilities")
+    return (isinstance(capabilities, list) and "embedding" in capabilities) or bool(
+        _EMBED_MODEL.search(name) and "rerank" not in name.lower()
+    )
+
+
 def local_model(entry):
     """Classify one Ollama tag identically for retrieval and desktop discovery."""
     from . import providers
@@ -93,18 +100,14 @@ def local_model(entry):
         or re.search(r"[:-]cloud\b", name, re.I)
     ):
         return None
-    capabilities = entry.get("capabilities")
-    embedding = (
-        isinstance(capabilities, list) and "embedding" in capabilities
-    ) or bool(_EMBED_MODEL.search(name) and "rerank" not in name.lower())
-    return name, embedding
+    return name, is_embedding(name, entry)
 
 
 def _discover(url):
     from . import providers
 
     target = providers.endpoint(url, local=True)
-    prefix = target.path.rstrip("/").removesuffix("/v1")
+    prefix = providers._ollama_prefix(target.path)
     now = monotonic()
     until, route = _LOCAL.get(url, (0, None))
     if until > now:
@@ -115,7 +118,10 @@ def _discover(url):
         until, route = _LOCAL.get(url, (0, None))
         if until > monotonic():
             return route
-        result = providers._probe_json(target, prefix + "/api/tags", 0.04)
+        _, _, interactive, _ = _POLICY.get()
+        result = providers._probe_json(
+            target, prefix + "/api/tags", 0.35 if interactive else 0.04
+        )
         route = None
         tags = result.get("models")
         for entry in tags if isinstance(tags, list) else []:
@@ -178,7 +184,9 @@ def _request(route, texts, timeout):
     target = providers.endpoint(route.url, local=local)
     prefix = target.path.rstrip("/")
     path = (
-        prefix.removesuffix("/v1") + "/api/embed" if local else prefix + "/embeddings"
+        providers._ollama_prefix(prefix) + "/api/embed"
+        if local
+        else prefix + "/embeddings"
     )
     client = (
         http.client.HTTPSConnection
@@ -313,12 +321,16 @@ def _fetch(cache, route, ids, missing, cancel, deadline):
         return {}
 
 
-def _rank(cache, route, pages, query, cancel, passages):
+def _rank(cache, route, pages, query, cancel, passages, *, interactive=False):
     scores, query_vector = {}, None
     namespace = route.namespace
     # Cache each successful batch. Long courses warm incrementally across
     # requests, without detached workers or a second study-database writer.
     deadline = monotonic() + 3
+    # A local runner may need several seconds to cold-load bge-m3. Give only
+    # the first uncached batch of an interactive search a startup allowance.
+    # Further batches, background evidence and remote APIs keep the normal budget.
+    startup = route.provider == "local" and interactive
     entries = chain([(None, query, 0)], pages)
     while batch := list(islice(entries, 128)):
         if cancel and cancel.is_set():
@@ -334,7 +346,9 @@ def _rank(cache, route, pages, query, cancel, passages):
                 return {}
             if deadline - monotonic() < 0.05:
                 break
-            vectors.update(_fetch(cache, route, ids, missing, cancel, deadline))
+            batch_deadline = deadline + 7 if startup else deadline
+            startup = False
+            vectors.update(_fetch(cache, route, ids, missing, cancel, batch_deadline))
         for key, (pid, _, offset) in zip(keys, batch):
             vector = vectors.get(key)
             if pid is None:
@@ -383,6 +397,7 @@ def rank(db, course, query, *, passages=None):
                 query[:500],
                 cancel or threading.Event(),
                 passages if passages is not None else {},
+                interactive=allow_read,
             )
     except (
         OSError,

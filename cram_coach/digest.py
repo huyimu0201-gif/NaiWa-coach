@@ -8,9 +8,9 @@ from .db import connect
 
 
 def originals(db, course, cid=None):
-    from .verification import Pool
+    from .course_cache import excluded_questions
 
-    held = Pool(db, course).held
+    held = set(excluded_questions(db, course))
     scope = (
         """ AND (q.concept_id=? OR (q.concept_id IS NULL AND EXISTS
     (SELECT 1 FROM concept_pages m WHERE m.page_id=q.page_id AND m.concept_id=?)))"""
@@ -128,7 +128,7 @@ def summarize(data, course, concept_id):
             material,
             instruction='仅根据讨论提炼三条不同的考前要点。只返回 JSON 对象 {"points":["要点一","要点二","要点三"]}。',
         )
-        if result.get("provider") == "offline" or result.get("error"):
+        if result.get("provider") == "offline" or result.get("error") or result.get("partial"):
             raise ValueError("Provider unavailable")
         points = cards.parse_json(result["text"]).get("points")
         if (

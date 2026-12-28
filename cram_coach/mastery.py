@@ -9,6 +9,7 @@ import json
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from tzlocal import get_localzone_name
+from . import course_cache
 
 # Callers join q (active_questions) and p (pages). A generated exercise or
 # one-condition variant never counts as an independent pass on its parent.
@@ -128,12 +129,12 @@ def _hint_pending(db, course, qid, at=None, *, grading=False):
     return latest is not None and latest[0] == "hint"
 
 
-def used_hint(db, course, qid, previous_attempt):
+def used_hint(db, course, qid, previous_attempt, *, from_step=4):
     """Ignore a late provider reply after navigation or a newer grade."""
     active = db.execute(
-        """SELECT 1 FROM courses WHERE name=? AND current=? AND step=4
+        """SELECT 1 FROM courses WHERE name=? AND current=? AND step BETWEEN ? AND 4
         AND (SELECT max(id) FROM attempts WHERE course=? AND qid=?) IS ?""",
-        (course, qid, course, qid, previous_attempt),
+        (course, qid, from_step, course, qid, previous_attempt),
     ).fetchone()
     if active:
         # A hint belongs to this question even when it has no T0 projection.
@@ -340,6 +341,13 @@ def progress(
         raise ValueError("Expected limit 0..100")
     zone = user_zone(timezone)
     todo = pending(cram_24h_mode)
+    return course_cache.snapshot(
+        db, course, "mastery.progress", (cram_24h_mode, limit, variants, zone.key),
+        lambda: _progress(db, course, cram_24h_mode, limit, variants, zone, todo),
+    )
+
+
+def _progress(db, course, cram_24h_mode, limit, variants, zone, todo):
     total, mastered, red, remaining, first_pass = db.execute(
         f"""SELECT count(*),count(*) FILTER(WHERE tm.mastered),
         count(*) FILTER(WHERE tm.red_card),count(*) FILTER(WHERE {todo}), count(*) FILTER(WHERE tm.closed_book_passes>0) {SOURCE}""",
@@ -350,8 +358,8 @@ def progress(
     if remaining and limit:
         from .verification import Pool
 
-        pool = Pool(db, course)
-        held = pool.held
+        pool = Pool(db, course) if variants else None
+        held = set(course_cache.excluded_questions(db, course, pool))
         for row in db.execute(
             f"""SELECT q.id qid,coalesce(tm.red_card,0) red_card,
            coalesce(tm.closed_book_passes,0) closed_book_passes,coalesce(tm.spaced_passes,0) spaced_passes,

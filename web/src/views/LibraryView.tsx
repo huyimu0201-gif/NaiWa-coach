@@ -10,6 +10,7 @@ import { validateNewName, type LibraryChange } from '@/lib/libraryState';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { CourseCover, libraryCoverSources } from '@/components/CourseCover';
 import { MaterialPicker } from '@/components/MaterialPicker';
+import { CatalogWindow } from '@/components/CatalogWindow';
 import type { MaterialSelection } from '@/lib/materialSelection';
 import { CourseMaterialHealth, NaiwaPackageBar } from '@/components/CourseHealthAndPackage';
 import { toast } from '@/components/ui/sonner';
@@ -355,6 +356,8 @@ export function LibraryView({
                         await onChange({ kind: 'package', course: importedName });
                       }}
                     />
+                    {onOpenPage && <CatalogWindow course={c.name} lang={lang}
+                      onOpen={(pageId, cite, quote) => onOpenPage(c.name, pageId, cite, quote)} />}
                     <CourseMaterialHealth
                       course={c.name}
                       lang={lang}

@@ -5,6 +5,7 @@ import {
   Search, Settings2, Smartphone,
 } from 'lucide-react';
 import { DynamicIsland } from './DynamicIsland';
+import { StudyModeSwitch } from './StudyControls';
 import { FocusControl, TopUtilities } from './TopUtilities';
 import { useWorkspace } from '@/lib/workspaceStore';
 import { useOverlayLayer } from '@/lib/overlayStack';
@@ -32,6 +33,7 @@ type Props = {
   onOpenReview?: (tab: 'fsrs' | 'remediation') => void;
   onHome: () => void; onSelectCourse: (name: string) => Promise<void>;
   onChangeCoachMode: (mode: CoachMode) => void;
+  onChangeStudyMode?: (mode: NonNullable<CourseInfo['study_mode']>) => Promise<void>;
   onNavigate: (v: MainView, tab?: 'courses' | 'backups' | 'trash') => void;
   onBack?: () => void;
   onPocket?: () => void;
@@ -259,6 +261,10 @@ export function WorkspaceFrame(props: Props) {
                 )}
               </div>
             )}
+            {course && !archived && !courseLocked && props.onChangeStudyMode &&
+              <StudyModeSwitch key={course} lang={lang} disabled={liveActivity}
+                mode={courses.find(c => c.name === course)?.study_mode ?? 'cram'}
+                onSave={props.onChangeStudyMode} />}
             {archived && <span className="nw-chip muted nw-wide">{zh ? '已归档' : 'Archived'}</span>}
           </>
         ) : brand}

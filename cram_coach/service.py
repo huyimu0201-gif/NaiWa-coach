@@ -12,7 +12,7 @@ from .search import page, search
 from . import indexing, learn, little, memory, mock_exam, outline, srs, tutor, vision
 from .graph import graph
 from . import ai_index, course_lifecycle, evidence, lenses, papers, sprint, time_machine
-from . import material_health, verification
+from . import material_health, verification, study_settings
 
 
 class DraftError(ValueError):
@@ -27,7 +27,9 @@ def setup(db, course, args):
     if "exam_date" in args:
         args["exam"] = args["exam_date"]
     course_lifecycle.validate_name(course)
-    db.execute("INSERT OR IGNORE INTO courses(name) VALUES (?)", (course,))
+    db.execute("INSERT OR IGNORE INTO courses(name,coach_mode) VALUES (?,'free')", (course,))
+    if study_settings.EDIT_FIELDS.intersection(args):
+        study_settings.update(db, course, args)
     for key in (
         "template",
         "exam",
@@ -90,7 +92,7 @@ def _catalog(db, course, action, args):
         return row["status"] == "active"
 
     db.execute("BEGIN")
-    if active() and outline.unassigned(db, course):
+    if active() and outline.needs_index(db, course):
         # Never upgrade a stale read snapshot. Recheck both permissions and
         # pending work under the writer lock in case another tab got there first.
         db.rollback()
@@ -109,7 +111,9 @@ def _catalog(db, course, action, args):
 def _doctor_options(params):
     return {
         k: params[k]
-        for k in ("scope", "base_url", "api_key", "cli_paths")
+        for k in (
+            "scope", "base_url", "api_key", "cli_paths", "local_url", "draft", "provider"
+        )
         if k in params
     }
 
@@ -154,6 +158,7 @@ def handle(data, action, course="", *, _pool=None, **args):
             args["values"],
             api_key=args.get("api_key"),
             api_key_url=args.get("api_key_url"),
+            api_key_provider=args.get("api_key_provider", "openai"),
         )
         return saved | {"current_version": __version__}
     if action == "doctor":
@@ -201,6 +206,18 @@ def handle(data, action, course="", *, _pool=None, **args):
             return _catalog(db, course, action, args)
         if course:
             sprint.guard(db, course, action, args)
+        if action in ("study_settings", "study_feedback"):
+            write = action == "study_feedback" or bool(study_settings.EDIT_FIELDS.intersection(args))
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            sprint.guard(db, course, "mastery" if write else action, args)
+            if action == "study_feedback":
+                return study_settings.feedback(db, course, args)
+            return study_settings.update(db, course, args) if write else study_settings.get(db, course)
+        if action in ("legal_status", "legal_verify"):
+            from . import legal_freshness
+
+            check_course(db, course)
+            return legal_freshness.dispatch(db, course, action, args)
         if action in ("grade", "tutor_reply") and args.get("media_id") is not None:
             raise DraftError(
                 "handwriting_requires_job",
@@ -214,9 +231,10 @@ def handle(data, action, course="", *, _pool=None, **args):
                 demos = {r[0] for r in db.execute("SELECT course FROM local_demos")}
             return dict(
                 courses=[
-                    dict(r, is_demo=r["name"] in demos)
+                    dict({k: r[k] for k in r.keys() if k not in study_settings.INTAKE_FIELDS[1:]},
+                         is_demo=r["name"] in demos, intake=study_settings.intake(r))
                     for r in db.execute(
-                        "SELECT name,mode,exam,template,weights,daily_hours,coach_mode,status,term,scope_id FROM courses JOIN mobile_scopes USING(name) ORDER BY name"
+                        "SELECT name,mode,exam,template,weights,daily_hours,coach_mode,study_mode,old_syllabus,status,term,scope_id,remaining_hours,baseline,goal,focus FROM courses JOIN mobile_scopes USING(name) ORDER BY name"
                     )
                 ]
             )
@@ -352,11 +370,29 @@ def handle(data, action, course="", *, _pool=None, **args):
                 (status, course),
             ).fetchone()
             return dict(row, ok=True)
-        if action in ("file_tier", "file_tiers"):
+        if action == "concept" and type(args.get("metadata_only", False)) is not bool:
+            raise ValueError("Expected boolean metadata_only")
+        if action in ("file_tiers", "materials", "pages", "question_bank", "questions") or (
+            action == "concept" and args.get("metadata_only")
+        ):
+            from . import catalog
+
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            check_course(db, course)
+            if action == "materials":
+                return catalog.files(db, course, args, tiers_only=False)
+            handler = {
+                "file_tiers": catalog.files,
+                "pages": catalog.pages,
+                "question_bank": catalog.questions,
+                "questions": catalog.questions,
+                "concept": catalog.concept,
+            }[action]
+            return handler(db, course, args)
+        if action == "file_tier":
             from . import material_tier
 
-            if action == "file_tiers":
-                return material_tier.list_tiers(db, course)
             db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, action, args)
             return material_tier.set_tier(db, course, args)
@@ -388,7 +424,7 @@ def handle(data, action, course="", *, _pool=None, **args):
             )
             return dict(results=pages, truncated=truncated, evidence_hops=hops)
         if action == "lens_run":
-            return lenses.run(db, data, course, args, standalone=True)
+            return _practice_lens(db, data, course, args)
         if action == "paper_sources":
             return papers.sources(db, course)
         if action in little.ACTIONS | vision.ACTIONS:
@@ -493,12 +529,16 @@ def model(data, task, course="", cancel=None, on_delta=None, **kwargs):
                 return DraftError(
                     "image_unavailable", "找不到本课程的手写图片，请重新上传。"
                 ).payload
+            except vision.HandwritingError as exc:
+                if event.is_set():
+                    return dict(error="Cancelled", keep_draft=True)
+                return dict(exc.details, keep_draft=True, error=exc.details["code"], message=exc.details["warning"])
             except ValueError:
                 if event.is_set():
                     return dict(error="Cancelled", keep_draft=True)
                 return DraftError(
                     "vision_unavailable",
-                    "无法识别手写图片，请检查视觉模型设置和图片清晰度，或移除图片后提交文字。",
+                    "手写识别未完成，已保留草稿。可重试或改用文字。",
                 ).payload
             if event.is_set():
                 return dict(error="Cancelled")
@@ -531,6 +571,24 @@ def model(data, task, course="", cancel=None, on_delta=None, **kwargs):
     return result
 
 
+def _practice_lens(db, data, course, args, **options):
+    """Bind a returned hint only to the same, still unanswered bank question."""
+    from . import mastery
+
+    qid = args.get("question_id")
+    active = None
+    if type(qid) is int:
+        active = db.execute(
+            """SELECT (SELECT max(id) FROM attempts WHERE course=? AND qid=?)
+            FROM courses WHERE name=? AND current=? AND step BETWEEN 1 AND 4""",
+            (course, qid, course, qid),
+        ).fetchone()
+    result = lenses.run(db, data, course, args, standalone=True, **options)
+    if active and result.get("question_id") == qid and result.get("content"):
+        mastery.used_hint(db, course, qid, active[0], from_step=1)
+    return result
+
+
 def _model(data, task, course, event, on_delta, **kwargs):
     from . import providers
 
@@ -542,12 +600,11 @@ def _model(data, task, course, event, on_delta, **kwargs):
         with closing(connect(data)) as db, db:
             check_course(db, course)
             if task == "lens_run":
-                result = lenses.run(
+                result = _practice_lens(
                     db,
                     data,
                     course,
                     kwargs,
-                    standalone=True,
                     cancel=event,
                     local_only=False,
                 )
@@ -576,7 +633,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
             result = providers.run(data, name, material, event, instruction=instruction)
             if event.is_set():
                 raise ValueError("Cancelled")
-            if result["provider"] != "offline":
+            if result["provider"] != "offline" and not result.get("partial"):
                 return result["text"]
 
         with closing(connect(data)) as db, db:
@@ -587,7 +644,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
                 task,
                 kwargs,
                 None if kwargs.get("offline") else ask,
-                context_limit=providers.settings(data)["context_limit"],
+                context_limit=providers.context_budget(data, task),
                 recognize=None
                 if kwargs.get("offline")
                 else lambda mid: vision.handwriting(db, data, course, mid, event),
@@ -600,8 +657,16 @@ def _model(data, task, course, event, on_delta, **kwargs):
         return learn.request(data, course, task, event, on_delta=on_delta, **kwargs)
     if task == "doctor":
         return providers.doctor(cancel=event, data=data, **_doctor_options(kwargs))
-    if task in ("test", "test_light", "test_teacher"):
-        material = {}
+    if task in providers.CONNECTION_TASKS:
+        return providers.test_connection(
+            data,
+            task,
+            event,
+            on_delta=on_delta,
+            draft=kwargs.get("draft"),
+            role=kwargs.get("role"),
+            offline=bool(kwargs.get("offline")),
+        )
     else:
         if task not in ("bridge", "explain", "grade", "variant", "rubric", "diagnose"):
             raise ValueError("Invalid task")
@@ -650,7 +715,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
                         db,
                         course,
                         state["id"],
-                        providers.settings(data)["context_limit"],
+                        providers.context_budget(data, task),
                     )
                 )
         if task in ("grade", "rubric", "variant") and state["step"] < 5:
@@ -854,6 +919,9 @@ def import_course(
         index = ai_index.build(db, data, course, args, progress, cancel)
     else:
         index = indexing.build(db, course, mode, progress)
+    from . import legal_freshness
+
+    legal_freshness.index_pending(db, course)
     return dict(
         totals,
         index=index,

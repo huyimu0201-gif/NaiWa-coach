@@ -24,6 +24,7 @@ def test_real_index_end_to_end_long_page_and_lesson_resume(tmp_path):
         return service.handle(tmp_path / "db", action, "Flow", **kwargs)
 
     call("ingest", path=src)
+    call("coach_mode", coach_mode="strict")
     topics = {row["title"]: row for row in call("outline")["concepts"]}
     assert topics["求和公式"]["prereqs"] == [topics["加法"]["id"]]
     session = call("tutor_start", id=topics["求和公式"]["id"], query="加权总分")
@@ -66,6 +67,7 @@ def _dependencies(data):
 
 
 def _derive(call):
+    call("coach_mode", coach_mode="strict")
     first = call("tutor_start", id=1)
     assert first["coach_mode"] == "strict" and first["blocks"] == []
     sid = first["session"]["id"]
@@ -153,7 +155,7 @@ def test_mode_due_and_demand_blocks(tmp_path, course, learned_deck):
         read(visual="raw_svg")
     course("coach_mode", coach_mode="free")
     assert not read()["reminder"] and read()["practice_unlocked"]
-    assert course("tutor_start", id=1)["session"]["mode"] == "quick_card"
+    assert course("tutor_start", id=1, mode="quick_card")["session"]["mode"] == "quick_card"
     assert course("practice", id=1)["step"] == 1
     course("coach_mode", coach_mode="strict")
     with pytest.raises(ValueError):

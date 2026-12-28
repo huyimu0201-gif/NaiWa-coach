@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, Check, ShieldCheck, Loader2, Smartphone } from 'lucide-react';
 import { apiPost, startDoctorJob, studyApi } from '@/lib/api';
-import type { DoctorResult, Lang, ModelJobResult, SettingsConfig, ProviderPreset } from '@/lib/types';
+import type { DoctorEntry, DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
+import { resolveDefaults } from '@/lib/modelConnection';
 import { playSound } from '@/lib/prismSound';
 import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { toast } from '@/components/ui/sonner';
@@ -80,7 +81,7 @@ function VersionSection({ version, lang }: { version: string; lang: Lang }) {
 type SettingsTab = 'teacher' | 'privacy' | 'devices' | 'general' | 'advanced';
 
 export function SettingsDrawer({
-  open, onClose, settings, doctor, onDoctorUpdate, onSettingsUpdated, onRunAsyncJob,
+  open, onClose, settings, doctor, onDoctorUpdate, onSettingsUpdated,
   onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang, appearance, prompt,
 }: {
   open: boolean;
@@ -91,9 +92,6 @@ export function SettingsDrawer({
   doctor: DoctorResult | null;
   onDoctorUpdate: (res: DoctorResult) => void;
   onSettingsUpdated: (s: SettingsConfig) => void;
-  onRunAsyncJob: <T>(
-    task: string, params: Record<string, unknown>, label: string, onDone?: (result: T) => void,
-  ) => Promise<T | null>;
   onReplayOnboarding?: () => void;
   onOpenLanPairing?: () => void;
   onOpenLibrary?: () => void;
@@ -117,7 +115,6 @@ export function SettingsDrawer({
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [probing, setProbing] = useState<ProbeScope | null>(null);
   const [pendingReport, setPendingReport] = useState<DoctorResult | null>(null);
   const [error, setError] = useState('');
@@ -127,7 +124,6 @@ export function SettingsDrawer({
     setTab('teacher');
     setExpert('menu');
     setError('');
-    return () => { probeController.current?.abort(); };
   }, [open]);
 
   useEffect(() => {
@@ -136,22 +132,29 @@ export function SettingsDrawer({
     setClearKey(false);
     setProbing(null);
     setPendingReport(null);
-    return () => { probeController.current?.abort(); };
+    return () => {
+      probeController.current?.abort();
+      probeController.current = null;
+    };
   }, [open, settings]);
 
   if (!draft || !settings) return null;
 
   const report = pendingReport ?? doctor;
-  const preset = presets.find(p => p.id === presetIdForUrl(draft.base_url));
+  const preset = draft.custom_openai ? undefined : presets.find(p => p.id === presetIdForUrl(draft.base_url));
   const hasKey = !clearKey && (!!apiKey || (settings.has_api_key && sameEndpoint(draft.base_url, settings.base_url)));
   const dirty = !!apiKey || clearKey || !!Object.keys(changedSettings(settings, draft)).length;
-  const disabled = !!probing || saving || testing;
+  const disabled = !!probing || saving;
 
-  const invalidate = (provider: string) => {
-    const next = { ...report };
-    delete next[provider];
-    delete next.recommendation;
-    setPendingReport(next);
+  const updateReport = (provider: string, entry?: DoctorEntry) => {
+    setPendingReport(previous => {
+      const next = { ...(previous ?? doctor) };
+      const id = provider === 'local' ? 'ollama' : provider;
+      if (entry) next[id] = entry;
+      else delete next[id];
+      delete next.recommendation;
+      return next;
+    });
   };
 
   const update = (changes: Partial<SettingsConfig>) => {
@@ -160,12 +163,12 @@ export function SettingsDrawer({
       // Unsaved keys are scoped to the endpoint shown when they were entered.
       setApiKey('');
       setClearKey(false);
-      invalidate('openai');
+      updateReport('openai');
     }
-    if (changes.local_url !== undefined && !sameEndpoint(changes.local_url, draft.local_url)) invalidate('ollama');
+    if (changes.local_url !== undefined && !sameEndpoint(changes.local_url, draft.local_url)) updateReport('ollama');
     for (const name of CLI_NAMES) {
       const key = `${name}_path` as const;
-      if (changes[key] !== undefined && changes[key] !== draft[key]) invalidate(name);
+      if (changes[key] !== undefined && changes[key] !== draft[key]) updateReport(name);
     }
     setDraft({ ...draft, ...changes });
   };
@@ -173,13 +176,7 @@ export function SettingsDrawer({
   const save = async (next: SettingsConfig) => {
     if (disabled) return;
     const fail = (page: ExpertPage, message: string) => { jump(page); setError(message); };
-    for (const tier of ['core', 'light'] as const) {
-      const key = `${tier}_model` as const;
-      if ((next[tier] === settings[tier] && next[key] === settings[key]) || next[key]?.trim()) continue;
-      const value = next[tier] === 'openai' ? preset?.model || report?.openai?.default_model
-        : next[tier] === 'local' ? report?.ollama?.default_model : '';
-      if (value) next = { ...next, [key]: value };
-    }
+    next = resolveDefaults(next, settings, report, preset);
     if (next.embedding_provider === 'openai' && !next.embedding_model?.trim()) {
       return fail('search', zh ? '请填写外部嵌入模型名称，或选择本机检索。' : 'Enter the embedding model ID or select local search.');
     }
@@ -199,7 +196,13 @@ export function SettingsDrawer({
         values,
         ...(clearKey || apiKey ? { api_key: clearKey ? '' : apiKey, api_key_url: next.base_url } : {}),
       });
-      if (pendingReport) onDoctorUpdate(pendingReport);
+      const updatedReport = { ...report };
+      if (apiKey || clearKey || Object.keys(values).some(k => /^(?:core|reasoning|base_url|local_url)|_path$/.test(k))) {
+        for (const [name, entry] of Object.entries(updatedReport)) {
+          if (entry?.verified) updatedReport[name] = { ...entry, verified: false };
+        }
+      }
+      if (report) onDoctorUpdate(updatedReport);
       setDraft(updated);
       setApiKey('');
       setClearKey(false);
@@ -224,7 +227,7 @@ export function SettingsDrawer({
   };
 
   const probe = async (scope: ProbeScope) => {
-    if (disabled) return;
+    if (disabled || probeController.current) return;
     const controller = new AbortController();
     probeController.current = controller;
     setProbing(scope);
@@ -239,7 +242,12 @@ export function SettingsDrawer({
       await startDoctorJob<DoctorResult>({
         onDone: res => {
           if (controller.signal.aborted) return;
+          if (!res || (scope === 'openai' && !res.openai)) {
+            return complete(zh ? '未收到检测结果，请重试。' : 'No detection results. Please retry.');
+          }
           const merged = scope === 'openai' ? { ...report, openai: res.openai } : res;
+          if (report?.anthropic) merged.anthropic = report.anthropic;
+          if (scope === 'local' && report?.openai) merged.openai = report.openai;
           if (scope === 'openai') delete merged.recommendation;
           if (dirty) setPendingReport(merged);
           else {
@@ -253,6 +261,7 @@ export function SettingsDrawer({
         onError: err => complete(err.message),
       }, { signal: controller.signal }, {
         scope: scope === 'openai' ? 'openai' : 'all',
+        local_url: scope === 'openai' ? undefined : draft.local_url,
         base_url: scope === 'local' ? settings.base_url : draft.base_url,
         cli_paths: scope === 'openai' ? undefined : Object.fromEntries(CLI_NAMES.map(name => [name, draft[`${name}_path`]])),
         ...(scope === 'local' ? { api_key: '' } : apiKey ? { api_key: apiKey } : {}),
@@ -262,24 +271,10 @@ export function SettingsDrawer({
     }
   };
 
-  const testProvider = async (tier: 'test' | 'test_light') => {
-    if (disabled || dirty) return;
-    setTesting(true);
-    try {
-      const res = await onRunAsyncJob<ModelJobResult>(tier, {}, tier === 'test'
-        ? (zh ? '测试主模型' : 'Testing core model') : (zh ? '测试轻量模型' : 'Testing light model'));
-      if (!res) return;
-      if (res.error || res.warning) toast.warning(res.error || res.warning || '');
-      else if (res.provider === 'offline') toast.info(zh ? '当前模型已关闭，未发起模型请求。' : 'This model is off. No request sent.');
-      else toast.success(zh ? `${res.provider} 连接成功` : `Connected to ${res.provider}`);
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const configured = (updated: SettingsConfig) => {
     const next = { ...doctor };
     delete next.openai;
+    delete next.anthropic;
     delete next.recommendation;
     const target = updated.core === 'local' ? 'ollama' : updated.core;
     if (next[target] && (updated.core !== settings.core || updated.core_model !== settings.core_model)) {
@@ -292,9 +287,31 @@ export function SettingsDrawer({
     setError('');
     onSettingsUpdated(updated);
   };
+  const rescan = async () => {
+    if (disabled || probeController.current) return;
+    const controller = new AbortController();
+    probeController.current = controller;
+    setProbing('local');
+    setError('');
+    try {
+      const tools = await apiPost<DoctorResult>('local_tools', {}, undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      const merged = { ...doctor, ...tools };
+      delete merged.recommendation;
+      onDoctorUpdate(merged);
+      toast.success(zh ? '本机工具列表已更新' : 'Local tool list refreshed');
+    } catch {
+      if (!controller.signal.aborted) setError(zh ? '无法重新扫描本机工具。' : 'Could not scan local tools.');
+    } finally {
+      if (probeController.current === controller) {
+        probeController.current = null;
+        setProbing(null);
+      }
+    }
+  };
   const verified = (provider: string) => {
+    const current = teacherStatus(settings, doctor, lang);
     if (!provider) {
-      const current = teacherStatus(settings, doctor, lang);
       const name = current.provider === 'local' ? 'ollama' : current.provider;
       const info = doctor?.[name];
       if (info) onDoctorUpdate({ ...doctor, [name]: { ...info, verified: false, auth_status: 'unknown' } });
@@ -303,23 +320,41 @@ export function SettingsDrawer({
     const id = provider === 'local' ? 'ollama' : provider;
     onDoctorUpdate({ ...doctor, [id]: {
       flags: [], security: '', ...doctor?.[id], available: true, verified: true, auth_status: 'authenticated',
+      verified_model: current.model,
     } });
   };
   const refreshSearch = async () => {
-    if (disabled) return;
+    if (disabled || probeController.current) return;
+    const controller = new AbortController();
+    probeController.current = controller;
     setProbing('local');
     setError('');
+    const finish = (failure = false) => {
+      if (controller.signal.aborted) return;
+      probeController.current = null;
+      setProbing(null);
+      if (failure) setError(zh ? '暂时无法检查本机服务，请稍后重试。' : 'Could not check local search. Please retry.');
+    };
     try {
-      const result = await apiPost<DoctorResult>('local_tools');
-      const merged = { ...report, ollama: result.ollama };
-      if (dirty) setPendingReport(merged);
-      else onDoctorUpdate(merged);
-      toast.info(zh ? '已更新本机检索状态' : 'Local search status updated');
-    } catch {
-      setError(zh ? '暂时无法检查本机服务，请稍后重试。' : 'Could not check local search. Please retry.');
-    } finally { setProbing(null); }
+      await startDoctorJob({
+        onDone: result => {
+          if (controller.signal.aborted) return;
+          if (!result?.ollama) return finish(true);
+          if (dirty) updateReport('ollama', result.ollama);
+          else {
+            setPendingReport(null);
+            onDoctorUpdate({ ...report, ollama: result.ollama });
+          }
+          finish();
+          toast.info(zh ? '已更新本机检索状态' : 'Local search status updated');
+        },
+        onCancelled: () => finish(),
+        onError: () => finish(true),
+      }, { signal: controller.signal }, { provider: 'local', draft: { local_url: draft.local_url } });
+    } catch { finish(true); }
   };
-  const common = { draft, saved: settings, report, update, lang, preset };
+  const common = { draft, saved: settings, report, update, lang, preset, onRefresh: updateReport,
+    apiKey: clearKey ? '' : apiKey || undefined };
   const routeOptions = { ...common, hasKey, onConnections: () => jump('connections'),
     onDetect: refreshSearch, detecting: !!probing };
   const close = () => { if (!saving) onClose(); };
@@ -342,10 +377,10 @@ export function SettingsDrawer({
       <Panel<SettingsTab> name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
         tabs={prompt ? guidedTabs : schoolTabs}
         active={tab} onTab={value => { setTab(value); setExpert('menu'); }} onClose={close} locked={saving}
-        footer={(dirty || !!error || !!prompt || !!probing || testing) && <>
+        footer={(dirty || !!error || !!prompt || !!probing) && <>
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
           <span role="status" className="nw-form-change">
-            {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…') : testing ? (zh ? '测试中…' : 'Testing…')
+            {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…')
               : dirty ? (zh ? '尚未保存' : 'Unsaved changes') : ''}
           </span>
           <button type="button" className={'nw-form-button' + (prompt && current.configured && !dirty ? ' primary' : '')}
@@ -367,6 +402,7 @@ export function SettingsDrawer({
                 : (zh ? '连接后就能请 AI 讲解。你也可以随时返回，继续读讲义和做题。' : 'Connect for explanations or return to your notes and practice at any time.')}</p>}
             {dirty && <p className="nw-form-help">{zh ? '请先保存设置，再更换 AI 老师。' : 'Save changes before switching teachers.'}</p>}
             <TeacherSetup lang={lang} settings={settings} report={doctor} disabled={disabled || dirty}
+              onRescan={rescan} scanning={!!probing}
               onConfigured={configured} onVerified={verified} onSavingChange={setSaving}
               onRoles={() => jump('roles')} onAdvanced={() => jump('connections')} onLocalGuide={() => jump('local')} />
           </>}
@@ -415,11 +451,11 @@ export function SettingsDrawer({
               setKey={(key, clear) => {
                 setApiKey(key);
                 setClearKey(!!clear);
-                invalidate('openai');
+                updateReport('openai');
                 setError('');
               }}
               onQuickConfigured={configured}
-              onProbe={probe} onBind={values => save({ ...draft, ...values })} onTest={testProvider} />}
+              onProbe={probe} onBind={values => save({ ...draft, ...values })} />}
           </>}
         </fieldset>
       </Panel>

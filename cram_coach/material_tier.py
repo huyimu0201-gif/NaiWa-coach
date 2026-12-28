@@ -93,11 +93,12 @@ def coverage(db, course, nodes):
         exercises.setdefault(name, set())
     for cid, pid, fid, stem, options in db.execute(
         """SELECT c.id,p.id,p.file_id,q.stem,q.options
-        FROM concepts c JOIN concept_pages m ON m.concept_id=c.id
-        JOIN active_pages p ON p.id=m.page_id AND p.course=c.course
-        LEFT JOIN active_questions q ON q.page_id=p.id AND q.course=c.course
+        FROM concepts c CROSS JOIN concept_pages m ON m.concept_id=c.id
+        CROSS JOIN active_pages p ON p.id=m.page_id AND p.course=c.course
+        LEFT JOIN questions q ON q.page_id=p.id AND q.course=c.course
            AND (q.concept_id IS NULL OR q.concept_id=c.id)
            AND q.label='' AND q.parent IS NULL
+           AND EXISTS(SELECT 1 FROM active_questions v WHERE v.id=q.id AND v.course=c.course)
         WHERE c.active AND c.course=?""",
         (course,),
     ):
@@ -335,7 +336,7 @@ def review(db, data, course, batch, cancel=None):
             cancel,
             instruction=INSTRUCTION,
         )
-        if result["provider"] == "offline":
+        if result["provider"] == "offline" or result.get("partial"):
             return
         for item in cards.parse_json(result["text"])["files"]:
             fid, tier, score, reason = (
@@ -369,19 +370,10 @@ def review(db, data, course, batch, cancel=None):
         )
 
 
-def list_tiers(db, course):
-    return dict(
-        files=[
-            dict(r)
-            for r in db.execute(
-                """SELECT t.*,f.path FROM file_tiers t
-        JOIN files f ON t.file_id=f.id AND t.course=f.course WHERE t.course=?
-        AND NOT EXISTS (SELECT 1 FROM retired_files r WHERE r.id=f.id)
-        ORDER BY t.file_id""",
-                (course,),
-            )
-        ]
-    )
+def list_tiers(db, course, args=None):
+    from . import catalog
+
+    return catalog.files(db, course, args or {})
 
 
 def set_tier(db, course, args):

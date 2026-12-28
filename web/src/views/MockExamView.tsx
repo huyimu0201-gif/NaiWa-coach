@@ -3,7 +3,7 @@ import { bindShortcuts } from '@/lib/shortcuts';
 import { useOverlayGuard } from '@/lib/overlayStack';
 import { DraftSlot } from '@/components/ui/DraftSlot';
 import { createStore, useStore, useWorkspace } from '@/lib/workspaceStore';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   AlertCircle,
@@ -30,6 +30,7 @@ import {
 import { teacherStatus } from '@/lib/teacherSetup';
 import { MISTAKE_TAGS, QUESTION_KIND_META, mistakeTagLabel } from '@/lib/i18n';
 import {
+  examTitle,
   readSubmittedExams,
   removeSubmittedExam,
   upsertSubmittedExam,
@@ -118,12 +119,16 @@ function examDrafts(exam?: MockExam) {
   return {
     revision: createStore(exam?.revision ?? 0),
     pending: createStore(0),
-    answers: new Map(exam?.items.map(it => [it.item_id, createStore(it.student_answer)])),
-    filled: createStore(new Set(exam?.items.filter(it => it.student_answer.trim()).map(it => it.item_id))),
+    answers: new Map(exam?.items.map(it => [it.item_id, createStore(it.student_answer ?? '')])),
+    filled: createStore(new Set(exam?.items.filter(it => it.student_answer?.trim()).map(it => it.item_id))),
   };
 }
 
-export function MockExamView({
+export function MockExamView(props: MockExamViewProps) {
+  return <CourseExam key={props.course} {...props} />;
+}
+
+function CourseExam({
   course,
   pendingExamId = null,
   onPendingExamConsumed,
@@ -163,6 +168,14 @@ export function MockExamView({
   const [disputeNextCursor, setDisputeNextCursor] = useState<number | null>(null);
   const [loadingDisputes, setLoadingDisputes] = useState(false);
   const [selectedDispute, setSelectedDispute] = useState<DisputeItem | null>(null);
+  const disputeRequest = useRef(0);
+  const generation = useRef(0);
+  const submittingNow = useRef(false);
+  useLayoutEffect(() => () => {
+    generation.current++;
+    disputeRequest.current++;
+    saveQueueRef.current = null;
+  }, []);
 
   const hasOverlay = useOverlayGuard();
   const itemCount = exam?.items.length ?? 0;
@@ -189,8 +202,9 @@ export function MockExamView({
   const consumed = useRef(false);
   const initExam = useCallback(
     (loaded: MockExam, keepActiveIdx = false, initialTier: GradingTier = 'local') => {
-      if (loaded.error) {
-        toast.error(loaded.error);
+      if (!loaded || loaded.error || loaded.course !== course || !Array.isArray(loaded.items)
+          || (loaded.status === 'submitted' && !loaded.report)) {
+        toast.error(loaded?.error || (lang === 'zh' ? '试卷数据不完整，请重新打开。' : 'Incomplete exam. Please reopen it.'));
         return;
       }
       setExam(loaded);
@@ -214,7 +228,7 @@ export function MockExamView({
       }
       onExamStateChanged(loaded);
     },
-    [onExamStateChanged],
+    [course, lang, onExamStateChanged],
   );
 
   // P0-03 & V5-05: Auto-restore active/pending exam and load recent submitted reports on course switch
@@ -224,6 +238,16 @@ export function MockExamView({
       consumed.current = false;
       return;
     }
+    generation.current++;
+    submittingNow.current = false;
+    setCreating(false);
+    setSubmitting(false);
+    setRestoring(false);
+    setUploadingPhotoId(null);
+    setAdjudicatingKey(null);
+    setLightbox(null);
+    setSubTab('exam');
+    setSelectedDispute(null);
     setExam(null);
     setRecentSubmitted(readSubmittedExams(course));
     setActiveIdx(0);
@@ -282,6 +306,7 @@ export function MockExamView({
   const loadDisputes = useCallback(
     async (beforeItemId?: number | null) => {
       if (!course) return;
+      const request = ++disputeRequest.current;
       setLoadingDisputes(true);
       try {
         const res = await apiPost<MockDisputesResponse>('mock_disputes', {
@@ -289,14 +314,15 @@ export function MockExamView({
           limit: 50,
           ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
         });
+        if (request !== disputeRequest.current) return;
         setDisputes((prev) =>
           beforeItemId ? [...prev, ...(res.items ?? [])] : res.items ?? [],
         );
         setDisputeNextCursor(res.next_before_item_id ?? null);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (request === disputeRequest.current) toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoadingDisputes(false);
+        if (request === disputeRequest.current) setLoadingDisputes(false);
       }
     },
     [course],
@@ -310,13 +336,15 @@ export function MockExamView({
 
   const handleSubmitExam = useCallback(
     async (opts?: { textOnly?: boolean }) => {
-      if (!exam || exam.status === 'submitted' || submitting) return;
+      const queue = saveQueueRef.current;
+      if (!exam || exam.status !== 'active' || submittingNow.current || !queue || uploadingPhotoId != null) return;
+      const start = generation.current;
+      submittingNow.current = true;
       setSubmitting(true);
       try {
         // Flush before grading. Do not submit if any item failed to sync!
-        const flushRes = saveQueueRef.current
-          ? await saveQueueRef.current.flush()
-          : { ok: true, failedItemIds: [] };
+        const flushRes = await queue.flush();
+        if (queue !== saveQueueRef.current) return;
         if (!flushRes.ok) {
           toast.error(
             lang === 'zh'
@@ -326,9 +354,8 @@ export function MockExamView({
           return;
         }
 
-        const currentRev = saveQueueRef.current?.getRevision() ?? exam.revision;
         const params = {
-          course, exam_id: exam.exam_id, revision: currentRev, tier, dual_grade: dual,
+          course, exam_id: exam.exam_id, revision: queue.getRevision(), tier, dual_grade: dual,
           text_only: textOnly || !!opts?.textOnly,
         };
         const res = tier === 'local' && params.text_only
@@ -337,7 +364,8 @@ export function MockExamView({
               'mock_submit', params,
               lang === 'zh' ? '正在核对答卷…' : 'Checking answers…',
             );
-        if (!res || res.error) {
+        if (queue !== saveQueueRef.current) return;
+        if (!res || res.error || res.exam_id !== exam.exam_id || res.status !== 'submitted') {
           if (!params.text_only) setTextOnlyFallback(true);
           if (res?.error) toast.error(res.error);
           return;
@@ -351,49 +379,42 @@ export function MockExamView({
             : `Submitted · Score ${res.score ?? '—'}/${res.total_points}`,
         );
       } catch (err) {
+        if (start !== generation.current) return;
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setSubmitting(false);
+        if (start === generation.current) {
+          submittingNow.current = false;
+          setSubmitting(false);
+        }
       }
     },
-    [exam, submitting, course, dual, tier, textOnly, initExam, lang, onRunAsyncJob],
+    [exam, uploadingPhotoId, course, dual, tier, textOnly, initExam, lang, onRunAsyncJob],
   );
 
   submitRef.current = handleSubmitExam;
 
   const onTimeout = useCallback(() => {
-    if (autoSubmittedRef.current) return;
+    if (autoSubmittedRef.current || uploadingPhotoId != null) return;
     autoSubmittedRef.current = true;
     void submitRef.current();
-  }, []);
+  }, [uploadingPhotoId]);
 
   const handleCreateExam = async (payload: Record<string, unknown>, allowModelSupplement: boolean) => {
     if (creating) return;
+    const start = generation.current;
     playSound(payload.mode === 'closed' ? 'lock' : 'uplink');
     const initialTier = payload.dual_grade && dualAvailable ? (reasoningEnabled ? 'core' : 'light') : 'local';
-    if (allowModelSupplement && reasoningEnabled) {
-      setCreating(true);
-      try {
-        const res = await onRunAsyncJob<MockExam>(
-          'mock_create',
-          payload,
-          lang === 'zh' ? '正在按蓝图组卷并按需补题...' : 'Assembling mock exam...',
-        );
-        if (res) initExam(res, false, initialTier);
-      } finally {
-        setCreating(false);
-      }
-      return;
-    }
-
     setCreating(true);
     try {
-      const res = await apiPost<MockExam>('mock_create', payload);
-      initExam(res, false, initialTier);
+      const res = allowModelSupplement && reasoningEnabled
+        ? await onRunAsyncJob<MockExam>('mock_create', payload,
+          lang === 'zh' ? '正在按蓝图组卷并按需补题...' : 'Assembling mock exam...')
+        : await apiPost<MockExam>('mock_create', payload);
+      if (res && start === generation.current) initExam(res, false, initialTier);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (start === generation.current) toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setCreating(false);
+      if (start === generation.current) setCreating(false);
     }
   };
 
@@ -407,7 +428,7 @@ export function MockExamView({
       media_id?: number | null;
     },
   ) => {
-    if (!exam || exam.status !== 'active' || !saveQueueRef.current) return;
+    if (!exam || exam.status !== 'active' || !saveQueueRef.current || submittingNow.current) return;
     if (patch.student_answer !== undefined) {
       drafts.answers.get(itemId)?.set(patch.student_answer);
       const filled = Boolean(patch.student_answer.trim());
@@ -454,15 +475,17 @@ export function MockExamView({
   };
 
   const handleRetryFailedSaves = async () => {
-    if (!saveQueueRef.current) return;
+    const queue = saveQueueRef.current;
+    if (!queue || submittingNow.current) return;
     drafts.pending.set(n => n + 1);
     try {
-      const res = await saveQueueRef.current.retryFailed(
+      const res = await queue.retryFailed(
         (rev) => drafts.revision.set(rev),
-        (err) => toast.error(err.message),
+        (err) => { if (queue === saveQueueRef.current) toast.error(err.message); },
       );
+      if (queue !== saveQueueRef.current) return;
+      setFailedItems(new Map(queue.getFailedItems().map(({ itemId, error }) => [itemId, error])));
       if (res.ok) {
-        setFailedItems(new Map());
         toast.success(lang === 'zh' ? '全部草稿已重新同步保存' : 'All items synced');
       }
     } finally {
@@ -471,28 +494,42 @@ export function MockExamView({
   };
 
   const handleUploadAnswerPhoto = async (itemId: number, file: Blob) => {
+    const queue = saveQueueRef.current;
+    if (!queue || submittingNow.current || uploadingPhotoId != null) return;
     setUploadingPhotoId(itemId);
     try {
       const media = await uploadMedia(course, file);
+      if (queue !== saveQueueRef.current) return;
       enqueueSave(itemId, { media_id: media.id });
       playSound('glint');
       toast.success(lang === 'zh' ? `已附上手写答卷图 #${media.id}` : `Attached photo #${media.id}`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (queue === saveQueueRef.current) toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setUploadingPhotoId(null);
+      if (queue === saveQueueRef.current) setUploadingPhotoId(null);
     }
   };
 
   const handleAdjudicate = async (
     targetExamId: number,
     itemId: number,
-    revision: number,
+    revision: number | undefined,
     decision: 'primary' | 'auxiliary' | 'review',
   ) => {
+    const start = generation.current;
     const key = `${targetExamId}-${itemId}-${decision}`;
     setAdjudicatingKey(key);
     try {
+      // The disputes list has no exam revision. Fetch that paper's current
+      // revision when the item is not from the open report.
+      if (revision == null) {
+        const paper = await apiPost<MockExam>('mock_get', { course, exam_id: targetExamId });
+        if (start !== generation.current) return;
+        if (paper?.exam_id !== targetExamId || !Number.isInteger(paper.revision)) {
+          throw new Error(lang === 'zh' ? '请刷新争议列表。' : 'Refresh the disputes list.');
+        }
+        revision = paper.revision;
+      }
       const updated = await apiPost<MockExam>('mock_adjudicate', {
         course,
         exam_id: targetExamId,
@@ -500,19 +537,19 @@ export function MockExamView({
         revision,
         decision,
       });
+      if (start !== generation.current) return;
       if (exam?.exam_id === targetExamId) {
         initExam(updated, true);
-      }
+      } else setRecentSubmitted(upsertSubmittedExam(updated));
       if (subTab === 'disputes') {
         await loadDisputes(null);
+        if (start !== generation.current) return;
         const refreshedItem = updated.items.find((it) => it.item_id === itemId);
-        if (selectedDispute?.item_id === itemId && refreshedItem?.cross_grade) {
-          setSelectedDispute({
-            ...selectedDispute,
-            earned_points: refreshedItem.earned_points ?? selectedDispute.earned_points,
-            cross_grade: refreshedItem.cross_grade,
-          });
-        }
+        setSelectedDispute(current => current?.item_id === itemId && refreshedItem?.cross_grade ? {
+          ...current,
+          earned_points: refreshedItem.earned_points ?? current.earned_points,
+          cross_grade: refreshedItem.cross_grade,
+        } : current);
       }
       playSound('snap');
       toast.success(
@@ -521,9 +558,9 @@ export function MockExamView({
           : lang === 'zh' ? '已采纳并重算单题与总分' : 'Adjudicated & recalculated score',
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (start === generation.current) toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setAdjudicatingKey(null);
+      if (start === generation.current) setAdjudicatingKey(null);
     }
   };
 
@@ -534,7 +571,7 @@ export function MockExamView({
         header: lang === 'zh' ? '试卷' : 'Exam',
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold text-[var(--ink)]">{row.original.title}</div>
+            <div className="font-semibold text-[var(--ink)]">{examTitle(row.original.title, lang)}</div>
             <div className="font-mono text-xs text-[var(--mute)]">#{row.original.exam_id}</div>
           </div>
         ),
@@ -653,7 +690,7 @@ export function MockExamView({
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1">
                 <div className="text-sm font-bold text-[var(--ink)]">
-                  {selectedDispute.title} · {selectedDispute.chapter}
+                  {examTitle(selectedDispute.title, lang)} · {selectedDispute.chapter}
                 </div>
                 <StreamMarkdown content={selectedDispute.stem} lang={lang} className="text-sm" />
               </div>
@@ -684,7 +721,7 @@ export function MockExamView({
                 handleAdjudicate(
                   selectedDispute.exam_id,
                   selectedDispute.item_id,
-                  exam?.exam_id === selectedDispute.exam_id ? exam.revision : 0,
+                  exam?.exam_id === selectedDispute.exam_id ? exam.revision : undefined,
                   decision,
                 )
               }
@@ -707,18 +744,21 @@ export function MockExamView({
 
   const handleReopenSubmitted = async (examId: number) => {
     if (!course) return;
+    const start = generation.current;
     setRestoring(true);
     try {
       const loaded = await apiPost<MockExam>('mock_get', { course, exam_id: examId });
+      if (start !== generation.current) return;
       initExam(loaded);
       playSound('glint');
     } catch (err) {
+      if (start !== generation.current) return;
       if (err instanceof ApiError && err.status === 404) {
         setRecentSubmitted(removeSubmittedExam(course, examId));
       }
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setRestoring(false);
+      if (start === generation.current) setRestoring(false);
     }
   };
 
@@ -750,7 +790,7 @@ export function MockExamView({
               />
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--mute)]">
-                  <span>{exam.title}</span>
+                  <span>{examTitle(exam.title, lang)}</span>
                   {(report.cross_graded_items ?? 0) > 0 ? (
                     <span className="cc-badge-accent rounded-full px-2 py-0.5 text-xs">
                       {lang === 'zh' ? `双评 ${report.cross_graded_items} 题` : `${report.cross_graded_items} cross-graded`}
@@ -818,7 +858,7 @@ export function MockExamView({
             <h3 className="text-sm font-bold text-[var(--ink)]">
               {lang === 'zh' ? '各章得分率' : 'Chapter Mastery'}
             </h3>
-            {Object.entries(report.chapters).map(([ch, stat]) => {
+            {Object.entries(report.chapters ?? {}).map(([ch, stat]) => {
               const pct = Math.round(stat.rate * 100);
               return (
                 <div key={ch} className="space-y-1">
@@ -842,7 +882,7 @@ export function MockExamView({
             <h3 className="text-sm font-bold text-[var(--ink)]">
               {lang === 'zh' ? '本次错因分布' : 'Mistake Breakdown'}
             </h3>
-            {Object.keys(report.mistake_counts).length === 0 ? (
+            {Object.keys(report.mistake_counts ?? {}).length === 0 ? (
               <p className="text-sm text-[var(--good)]">
                 {lang === 'zh' ? '本次未触发错因记录，继续保持！' : 'No mistakes tagged in this session.'}
               </p>
@@ -895,7 +935,7 @@ export function MockExamView({
                     ) : null}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {sp.concept_id !== null ? (
+                    {sp.concept_id != null ? (
                       <button
                         type="button"
                         onClick={() => onJumpToConcept(sp.concept_id!)}
@@ -908,7 +948,7 @@ export function MockExamView({
                   </div>
                 </div>
 
-                {sp.missed.length > 0 ? (
+                {sp.missed?.length > 0 ? (
                   <div className="space-y-1 text-sm text-[var(--danger)]">
                     {sp.missed.map((m, mi) => (
                       <div key={mi}>{m}</div>
@@ -916,7 +956,7 @@ export function MockExamView({
                   </div>
                 ) : null}
 
-                {sp.comparison.length > 0 ? (
+                {sp.comparison?.length > 0 ? (
                   <div className="overflow-x-auto rounded-xl border border-[var(--line)]">
                     <table className="w-full min-w-[440px] border-collapse text-sm">
                       <thead>
@@ -940,7 +980,7 @@ export function MockExamView({
                             </td>
                             <td className="px-3 py-2 text-[var(--ink)] align-top">{row.evidence}</td>
                             <td className="px-3 py-2 align-top">
-                              {row.page_id !== null && row.cite ? (
+                              {row.page_id != null && row.cite ? (
                                 <button
                                   type="button"
                                   onClick={() => onOpenPage(row.page_id!, row.cite, row.evidence)}
@@ -990,7 +1030,7 @@ export function MockExamView({
                   </span>
                   {item.type ? (
                     <span className="rounded-full bg-[var(--tint)] px-2 py-0.5 text-xs font-semibold text-[var(--accent)]">
-                      {lang === 'zh' ? QUESTION_KIND_META[item.type].zh : QUESTION_KIND_META[item.type].en}
+                      {QUESTION_KIND_META[item.type]?.[lang] ?? item.type}
                     </span>
                   ) : null}
                   <span className="text-[var(--mute)]">{item.chapter}</span>
@@ -1151,7 +1191,7 @@ export function MockExamView({
       data-testid="mock-active-exam"
       className="nw-page nw-exam-room space-y-4"
     >
-      <div className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+      <div className="nw-exam-toolbar surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           {exam.mode === 'closed' ? (
             <span className="cc-badge-danger inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold">
@@ -1229,7 +1269,7 @@ export function MockExamView({
           {textOnlyFallback && !textOnly ? (
             <button
               type="button"
-              disabled={submitting || hasAnyUnsynced}
+              disabled={submitting || hasAnyUnsynced || uploadingPhotoId != null}
               onClick={() => handleSubmitExam({ textOnly: true })}
               className="cc-badge-warn inline-flex items-center gap-1 rounded-xl px-3 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
@@ -1239,7 +1279,7 @@ export function MockExamView({
           <button
             type="button"
             data-testid="mock-submit-btn"
-            disabled={submitting || hasAnyUnsynced}
+            disabled={submitting || hasAnyUnsynced || uploadingPhotoId != null}
             onClick={() => handleSubmitExam()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-4 py-2 text-sm sm:text-sm font-semibold text-[var(--solid-ink)] hover:brightness-110 cursor-pointer disabled:opacity-50"
           >
@@ -1323,7 +1363,7 @@ export function MockExamView({
               </span>
               {currentItem.type ? (
                 <span className="rounded-full bg-[var(--tint)] px-2 py-0.5 text-xs font-semibold text-[var(--accent)]">
-                  {lang === 'zh' ? QUESTION_KIND_META[currentItem.type].zh : QUESTION_KIND_META[currentItem.type].en}
+                  {QUESTION_KIND_META[currentItem.type]?.[lang] ?? currentItem.type}
                 </span>
               ) : null}
               <span>{currentItem.chapter}</span>
@@ -1372,10 +1412,11 @@ export function MockExamView({
             <div className="space-y-1.5">
               <textarea
                 data-testid="mock-answer-input"
+                disabled={submitting}
                 rows={4}
                 value={answer}
                 onChange={(e) => enqueueSave(currentItem.item_id, { student_answer: e.target.value })}
-            placeholder={lang === 'zh' ? '输入作答，自动保存…' : 'Type your answer (auto-saved)…'}
+                placeholder={lang === 'zh' ? '输入作答，自动保存…' : 'Type your answer (auto-saved)…'}
                 className={cn(
                   'w-full rounded-xl border bg-[var(--paper)] p-3.5 text-sm text-[var(--ink)] focus:outline-none',
                   answer.length > MAX_ANSWER_LEN || currentFailedMsg
@@ -1411,7 +1452,7 @@ export function MockExamView({
               compact
               accept={{ 'image/png': ['.png'], 'image/jpeg': ['.jpg', '.jpeg'] }}
               maxSize={6 * 1024 * 1024}
-              disabled={uploadingPhotoId === currentItem.item_id}
+              disabled={submitting || uploadingPhotoId != null}
               onFiles={(files) => {
                 if (files[0]) handleUploadAnswerPhoto(currentItem.item_id, files[0]);
               }}
@@ -1454,6 +1495,7 @@ export function MockExamView({
                 </button>
                 <button
                   type="button"
+                  disabled={submitting || uploadingPhotoId === currentItem.item_id}
                   onClick={() => enqueueSave(currentItem.item_id, { media_id: null })}
                   className="rounded-lg border border-[var(--line)] px-2.5 py-1 text-[13px] text-[var(--danger)] hover:bg-[var(--danger-tint)] cursor-pointer"
                 >
@@ -1468,6 +1510,7 @@ export function MockExamView({
               <button
                 type="button"
                 data-testid="mock-flag-btn"
+                disabled={submitting}
                 onClick={() => enqueueSave(currentItem.item_id, { flagged: !currentItem.flagged })}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
@@ -1482,6 +1525,7 @@ export function MockExamView({
               <button
                 type="button"
                 data-testid="mock-guess-btn"
+                disabled={submitting}
                 onClick={() => enqueueSave(currentItem.item_id, { guessed: !currentItem.guessed })}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
@@ -1495,6 +1539,7 @@ export function MockExamView({
               </button>
               <select
                 value={currentItem.mistake_tag || ''}
+                disabled={submitting}
                 onChange={(e) =>
                   enqueueSave(currentItem.item_id, { mistake_tag: e.target.value as MistakeTag | '' })
                 }

@@ -13,7 +13,7 @@ import re
 import secrets
 from unicodedata import normalize
 
-from . import engine, learning_evidence as evidence, mastery
+from . import engine, learning_evidence as evidence, mastery, question_quality
 
 ACTIONS = {
     "verification_start",
@@ -86,8 +86,8 @@ def backfill(db, course=None):
         expose(db, name, stems)
 
 
-# Each strategy includes a visible, ungraded diagnostic alongside the locally
-# marked exercise. A generative model cannot award credit for its own probe.
+# The probe is an internal design cue for the single active classroom check.
+# Only a separate unseen holdout/variant can establish independent mastery.
 STRATEGIES = {
     "fact": (
         "事实记忆型",
@@ -96,8 +96,8 @@ STRATEGIES = {
     ),
     "concept": (
         "概念理解型",
-        "先用生活类比，再映射精确定义，用反例说明边界。",
-        "类比在哪里不再成立？给出一个反例。",
+        "从精确定义和适用边界出发，按需用例子或反例辅助理解。",
+        "这个概念在什么条件下不再适用？给出一个反例。",
     ),
     "procedure": (
         "程序计算型",
@@ -151,7 +151,7 @@ def strategy(node, text=""):
 
 
 def stage(method, step):
-    """Move from a prompted example to an independent probe."""
+    """Choose the design cue for this stage. Never append it to the lecture."""
     followups = {
         "fact": (
             "只看线索，按顺序补出被遮住的两项。",
@@ -282,6 +282,8 @@ class Pool:
         self.course = course
         self.by_topic = defaultdict(dict)
         self.held = set()
+        self.rejected = set()
+        self.invalid_pages = set()
         self.protected = set()
         self._previews = None
         self.pages = set()
@@ -301,12 +303,16 @@ class Pool:
                LEFT JOIN concept_pages m ON m.page_id=q.page_id
                LEFT JOIN concepts c ON c.id=m.concept_id AND c.course=q.course AND c.active
                  AND (q.concept_id IS NULL OR q.concept_id=c.id)
-               WHERE q.course=? AND length(trim(q.stem))>0 ORDER BY q.id""",
+               WHERE q.course=? ORDER BY q.id""",
             (course,),
         ):
-            key = fingerprint(row["stem"])
+            key = fingerprint(row["stem"] or "")
             groups[key].append(row)
             if row["label"] or row["parent"] is not None:
+                continue
+            if not question_quality.valid(row):
+                self.rejected.add(row["id"])
+                self.invalid_pages.add(row["page_id"])
                 continue
             answer = engine.reference(row)[0].strip()
             if not answer:
@@ -370,7 +376,7 @@ class Pool:
         if self._previews is None:
             self._previews = set()
             for row in db.execute(f"SELECT q.* {mastery.SOURCE}", (self.course,)):
-                if row["id"] in self.held:
+                if row["id"] in self.held or row["id"] in self.rejected:
                     continue
                 try:
                     item = engine.change_condition(
@@ -387,7 +393,7 @@ class Pool:
 
         for p in pages:
             p["body"] = (p["body"] or "").partition(OCR_LABEL)[0]
-            if p["id"] in self.pages:
+            if p["id"] in self.pages or p["id"] in self.invalid_pages:
                 stems = [
                     r["stem"]
                     for r in db.execute(
@@ -395,7 +401,7 @@ class Pool:
                        AND parent IS NULL AND label='' ORDER BY id""",
                         (self.course, p["id"]),
                     )
-                    if r["id"] not in self.held
+                    if r["id"] not in self.held and r["id"] not in self.rejected
                 ]
                 p["body"] = "\n".join(stems)[: len(p["body"])]
                 p["anchor"] = ""

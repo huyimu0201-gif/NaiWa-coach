@@ -230,6 +230,8 @@ def _card(db, course, row, zh, pool):
     ).fetchone()
     tag = latest[0] if latest else ""
     if row["question_id"]:
+        if row["question_id"] in pool.rejected or row["question_id"] in pool.held:
+            return
         q = db.execute(
             _QUESTIONS + " AND q.id=?", (course, row["question_id"])
         ).fetchone()
@@ -271,7 +273,7 @@ def _card(db, course, row, zh, pool):
             ) AND '('||p.filename||' p.'||p.num||')'=? ORDER BY p.id LIMIT 1""",
             (course, row["concept_id"], row["source_ref"]),
         ).fetchone()
-        if not page or page["id"] in pool.pages:
+        if not page or page["id"] in pool.pages or page["id"] in pool.invalid_pages:
             return
         if kind in ("reasoning", "transfer"):
             # Recover the actual exercise behind a generated reasoning prompt.
@@ -302,7 +304,7 @@ def _candidates(db, course, today, zh, timezone):
         + " AND q.parent IS NULL AND q.label='' ORDER BY q.frequency DESC,q.id LIMIT ?",
         (course, _LIMIT),
     ):
-        if q["id"] not in pool.held:
+        if q["id"] not in pool.held and q["id"] not in pool.rejected:
             yield _question(q, zh)
     for card in db.execute(
         """SELECT * FROM available_cards WHERE course=? AND question_id IS NULL

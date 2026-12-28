@@ -101,6 +101,7 @@ function SourceSession({
     }
 
     let active = true;
+    const controller = new AbortController();
     let createdBlobUrl: string | null = null;
     setLoading(true);
     setError(null);
@@ -111,7 +112,7 @@ function SourceSession({
 
     // One read snapshot binds the bitmap, glyph positions, page version and
     // reverse links. Keeping the previous image would risk a cross-page crop.
-    apiPost<SourceReply>('source_context', { course, id: pageId, ...(reveal && { reveal: true }) })
+    apiPost<SourceReply>('source_context', { course, id: pageId, ...(reveal && { reveal: true }) }, undefined, controller.signal)
       .then(({ image, ...pageData }) => {
         if (!active) return;
         if (image) createdBlobUrl = bitmapUrl(image);
@@ -135,6 +136,7 @@ function SourceSession({
 
     return () => {
       active = false;
+      controller.abort();
       if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
   }, [course, pageId, pageKey, reloadTick]);

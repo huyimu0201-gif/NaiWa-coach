@@ -162,7 +162,7 @@ function TraceSheet({ graph, course, lang, open, trace, via, select, onPlan, arc
         {example ? <>
           {example.number && <small>{zh ? '第 ' + example.number + ' 题' : 'Q' + example.number}
             {example.points != null && (' · ' + example.points + (zh ? ' 分' : ' pt'))}</small>}
-          <StreamMarkdown lang={lang} content={example.quote} />
+          <StreamMarkdown lang={lang} content={example.quote || (zh ? '题干不完整，请核对原页。' : 'Incomplete question. Check the source page.')} />
           <Source item={example} zh={zh} />
           {!archived && example !== miss && <button type="button" disabled={busy} className="nw-trace-link"
             onClick={() => void launch('retry', example.question_id)}>{zh ? '练这道题' : 'Practise'}<ChevronRight /></button>}
@@ -174,7 +174,7 @@ function TraceSheet({ graph, course, lang, open, trace, via, select, onPlan, arc
         {miss ? <>
           <strong>{errorTag}{miss.score != null && ' · ' + miss.score + '%'}</strong>
           {example === miss ? <p>{tracePrompt(miss.tag, lang)}</p>
-            : <StreamMarkdown lang={lang} content={miss.quote} />}
+            : <StreamMarkdown lang={lang} content={miss.quote || (zh ? '题干不完整，请核对原页。' : 'Incomplete question. Check the source page.')} />}
           <Source item={miss} zh={zh} />
           {!archived && <button type="button" disabled={busy} data-testid="trace-retry" className="nw-trace-link"
             onClick={() => void launch('retry', miss.question_id)}>{zh ? '重练错题' : 'Retry'}<ChevronRight /></button>}

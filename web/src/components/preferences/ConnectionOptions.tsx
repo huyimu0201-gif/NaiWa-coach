@@ -1,19 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Globe2, Loader2, Monitor, Stethoscope, Zap } from 'lucide-react';
-import type { DoctorEntry, DoctorResult, DoctorValues, Lang, SettingsConfig } from '@/lib/types';
+import { Check, Copy, Globe2, Loader2, Monitor, Stethoscope } from 'lucide-react';
+import type { DoctorEntry, DoctorResult, DoctorValues, Lang, ProviderPreset, SettingsConfig } from '@/lib/types';
+import { resolveDefaults } from '@/lib/modelConnection';
+import { ConnectionActions } from './ConnectionActions';
 import { MODEL_ROLE_META } from '@/lib/i18n';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
+import { guides } from './LocalSetupGuide';
 import { ProviderQuickSetup } from './ProviderQuickSetup';
 import { CLI_NAMES, isEmbedding, providerName, sameEndpoint, validEndpoint } from './modelPrivacy';
 
-const INSTALL_URLS: Record<string, string> = {
-  ollama: 'https://ollama.com/download',
-  codex: 'https://github.com/openai/codex',
-  claude: 'https://code.claude.com/docs/en/quickstart',
-  agy: 'https://antigravity.google/product/antigravity-cli/',
-  doubao: 'https://www.doubao.com/work/docs/zh-cn/doubao-cli',
-};
+const INSTALL_URLS = Object.fromEntries(Object.entries(guides)
+  .map(([name, guide]) => [name === 'local' ? 'ollama' : name, guide.url]));
 
 export async function copyCommand(command: string, success: string, lang: Lang) {
   try {
@@ -62,7 +60,7 @@ function ProviderResult({ name, info, lang, update }: {
       {info.available && (info.models_timeout || !models?.length) && (
         <p className="nw-form-help">
           {info.models_timeout ? (zh ? '获取模型列表超时。' : 'Model list timed out. ') : ''}
-          {zh ? '可在「模型与隐私」中输入模型名称。' : 'Enter a model ID under Models & privacy.'}
+          {zh ? '可在「对话与教学」刷新和选择模型。' : 'Refresh and choose models under Teaching & chat.'}
         </p>
       )}
       {info.available && models?.length ? (
@@ -70,7 +68,7 @@ function ProviderResult({ name, info, lang, update }: {
           <p className="nw-form-help">{zh ? '点选为主模型，保存后生效。嵌入模型请在「模型与隐私」指定。'
             : 'Pick a core model, then save. Set embedding models separately under Models & privacy.'}</p>
           <div className="nw-form-compact-list nw-form-actions">
-            {models.map(({ id, source }) => isEmbedding(id) ? (
+            {models.map(({ id, source }) => isEmbedding(id) || info.embedding_models?.includes(id) ? (
               <span key={id} className="nw-form-help">{id} · {zh ? '嵌入模型' : 'Embedding'}</span>
             ) : (
               <button key={id} type="button" className="nw-form-button"
@@ -105,13 +103,13 @@ type Props = {
   disabled: boolean;
   onProbe: (scope: ProbeScope) => void;
   onBind: (values: DoctorValues) => void;
-  onTest: (tier: 'test' | 'test_light') => void;
+  preset?: ProviderPreset;
   onQuickConfigured?: (updated: SettingsConfig) => void;
 };
 
 export function ConnectionOptions({
   lang, draft, saved, update, apiKey, hasKey, clearKey, setKey, dirty, report,
-  probing, disabled, onProbe, onBind, onTest, onQuickConfigured,
+  probing, disabled, onProbe, onBind, preset, onQuickConfigured,
 }: Props) {
   const zh = lang === 'zh';
   const [includeApi, setIncludeApi] = useState(false);
@@ -119,12 +117,13 @@ export function ConnectionOptions({
   const recommendation = report?.recommendation;
   const hasReport = report && Object.keys(report).some(name => name !== 'recommendation');
   const endpointChanged = !sameEndpoint(draft.base_url, saved.base_url);
-  const localChanged = !sameEndpoint(draft.local_url, saved.local_url);
+  const testDraft = { ...resolveDefaults(draft, saved, report, preset), api_key: clearKey ? '' : apiKey || undefined };
   const apiReady = hasKey && validEndpoint(draft.base_url);
   return (
     <>
       {onQuickConfigured && (
-        <ProviderQuickSetup lang={lang} disabled={disabled} onConfigured={onQuickConfigured} />
+        <ProviderQuickSetup lang={lang} disabled={disabled || dirty} onConfigured={onQuickConfigured}
+          settings={saved} report={dirty ? undefined : report} />
       )}
       <section className="nw-form-card">
         <SectionTitle icon={Monitor}>{zh ? '本机连接' : 'Local services'}</SectionTitle>
@@ -134,9 +133,8 @@ export function ConnectionOptions({
             autoComplete="off" spellCheck={false} onChange={e => update({ local_url: e.target.value })} />
         </label>
         <p className="nw-form-help">
-          {localChanged ? (zh ? '请先保存新的本机地址，再检测模型。' : 'Save the new loopback URL before detection.')
-            : (zh ? '只接受 localhost、127.0.0.1 或 [::1] 上的本机服务。'
-              : 'Accepts services on localhost, 127.0.0.1 or [::1] only.')}
+          {zh ? '只接受 localhost、127.0.0.1 或 [::1] 上的本机服务。'
+            : 'Accepts services on localhost, 127.0.0.1 or [::1] only.'}
         </p>
         <details className="nw-form-stack">
           <summary>{zh ? '自定义 CLI 路径' : 'Custom CLI paths'}</summary>
@@ -160,7 +158,7 @@ export function ConnectionOptions({
           ? '对话、视觉或向量服务选择兼容 API 后，才会向此地址提交对应任务的数据。密钥绑定当前端点，更换地址需重新输入。'
           : 'Chat, vision and embeddings use this endpoint only when selected. Keys are bound to this URL. Enter a new key if you change it.'}</p>
         <label className="nw-form-field">
-          <span>{zh ? '兼容 API 地址' : 'API endpoint'}</span>
+          <span>{zh ? 'OpenAI 兼容 API 地址' : 'OpenAI-compatible API endpoint'}</span>
           <input type="url" autoComplete="off" spellCheck={false} data-testid="settings-base-url" value={draft.base_url}
             className="nw-form-input nw-form-code" onChange={e => update({ base_url: e.target.value })} />
         </label>
@@ -197,8 +195,8 @@ export function ConnectionOptions({
       <section className="nw-form-card">
         <SectionTitle icon={Stethoscope}>{zh ? '检测与测试' : 'Diagnostics'}</SectionTitle>
         <p className="nw-form-help">{zh
-          ? '检测本机 Ollama 与 CLI，部分 CLI 可能联网查询账号和模型列表。连通测试按已保存配置发送简短测试指令。'
-          : 'Checks Ollama and local CLIs. A CLI may go online to check sign-in or models. Tests send a short prompt using saved settings.'}</p>
+          ? '检测本机 Ollama 与 CLI，部分 CLI 可能联网查询账号和模型列表。测试按当前选择发送简短消息，不保存修改。'
+          : 'Checks Ollama and local CLIs. A CLI may go online to check sign-in or models. Tests use current selections without saving.'}</p>
         {apiReady && (
           <label className="nw-form-option">
             <input type="checkbox" data-testid="settings-include-api" checked={includeApi} onChange={e => setIncludeApi(e.target.checked)} />
@@ -206,7 +204,7 @@ export function ConnectionOptions({
           </label>
         )}
         <div className="nw-form-actions">
-          <button type="button" className="nw-form-button" disabled={disabled || localChanged}
+          <button type="button" className="nw-form-button" disabled={disabled || !validEndpoint(draft.local_url, true)}
             data-testid="settings-doctor" onClick={() => {
               onProbe(includeApi && apiReady ? 'all' : 'local');
               setIncludeApi(false);
@@ -214,18 +212,15 @@ export function ConnectionOptions({
             {probing && probing !== 'openai' && <Loader2 size={16} className="animate-spin" />}
             {(includeApi && apiReady) ? (zh ? '检测本机与 API' : 'Detect local & API') : (zh ? '检测本机服务' : 'Detect locally')}
           </button>
-          <button type="button" className="nw-form-button" data-testid="settings-test-core"
-            disabled={disabled || dirty} onClick={() => onTest('test')}>
-            <Zap aria-hidden size={15} />{zh ? '测试主模型' : 'Test core'}
-          </button>
-          <button type="button" className="nw-form-button" disabled={disabled || dirty} onClick={() => onTest('test_light')}>
-            <Zap aria-hidden size={15} />{zh ? '测试轻量模型' : 'Test light'}
-          </button>
+          <ConnectionActions lang={lang} testId="settings-test-core" role="core" draft={testDraft}
+            disabled={disabled} label={zh ? '测试主模型' : 'Test core'} />
+          <ConnectionActions lang={lang} testId="settings-test-light" role="light" draft={testDraft}
+            disabled={disabled} label={zh ? '测试轻量模型' : 'Test light'} />
         </div>
-        {dirty && <p className="nw-form-help">{zh ? '保存改动后可测试连接或应用推荐。' : 'Save changes before testing or applying recommendations.'}</p>}
+        {dirty && recommendation?.available && <p className="nw-form-help">{zh ? '保存改动后可应用推荐。' : 'Save changes before applying recommendations.'}</p>}
         {hasReport && (
           <div className="nw-form-list" data-testid="settings-probe-result">
-            {Object.entries(report).filter(([name]) => name !== 'recommendation').map(([name, info]) => (
+            {Object.entries(report).filter(([name, info]) => name !== 'recommendation' && info).map(([name, info]) => (
               <ProviderResult key={name} name={name} info={info} lang={lang} update={update} />
             ))}
           </div>

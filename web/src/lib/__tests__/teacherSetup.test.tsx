@@ -128,7 +128,7 @@ describe('teacher controls', () => {
 
   it('renders the official links, explicit local command choices and manual recheck only in advanced setup', () => {
     const html = renderToStaticMarkup(<LocalSetupGuide lang="zh" report={report} onDetect={noop} detecting={false} />);
-    expect(html.match(/target="_blank"/g)?.length).toBe(5);
+    expect(html.match(/target="_blank"/g)?.length).toBe(10);
     for (const command of ['codex login', 'claude auth login', 'agy login', 'doubao login', 'ollama pull nomic-embed-text']) {
       expect(html).toContain(command);
     }

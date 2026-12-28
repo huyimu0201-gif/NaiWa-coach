@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from . import material_tier, priority
+from . import course_cache, material_tier, priority
 
 
 def subject_labels(db, nodes):
@@ -75,8 +75,16 @@ def unassigned(db, course):
     return [p for p in rows if layers.get(p["file_id"]) != "ignore"]
 
 
+def needs_index(db, course):
+    """Cache only the presence of work, never the pages or their source paths."""
+    return course_cache.snapshot(
+        db, course, "needs_index", (), lambda: bool(unassigned(db, course))
+    )
+
+
 def index(db, course):
     """Index only unassigned pages, including additions after a model merge."""
+    same_snapshot = db.in_transaction
     missing = unassigned(db, course)
     if not missing:
         return
@@ -110,9 +118,13 @@ def index(db, course):
             "UPDATE concepts SET stars=3 WHERE id=(SELECT min(id) FROM concepts WHERE course=? AND active AND NOT locked)",
             (course,),
         )
+    # Publish the clean result against the post-index revision. This avoids
+    # another anti-join on the first read after a successful lazy index.
+    if same_snapshot:
+        course_cache.snapshot(db, course, "needs_index", (), lambda: False)
 
 
-def schedule(nodes, emergency):
+def schedule(nodes, emergency, study_mode="cram"):
     by_id = {n["id"]: n for n in nodes}
     highest = max((n["stars"] or 1 for n in nodes), default=3)
     pending = [n["id"] for n in nodes if (n["stars"] or 1) == highest]
@@ -126,10 +138,19 @@ def schedule(nodes, emergency):
 
     def push(n):
         weakness = (3 - n["mastery"]) * 2 + (2 - n["assessment"])
+        # Only consider topics whose prerequisites have already been emitted.
+        # Count repeated questions once by frequency. Choice items are faster
+        # to rehearse than long responses when the point yield is comparable.
+        weight = (n["stars"] or 1) * max(1, n.get("exam_points") or 1)
+        original_count = n.get("exam_count", n.get("question_count", 0))
+        quick_share = (n.get("quick_count") or 0) / max(1, original_count)
+        frequency = max(1, n.get("exam_frequency") or 1, original_count)
+        roi = weight * frequency * (1 + .5 * quick_share)
         heapq.heappush(
             ready,
             (
                 emergency and not n["core"],
+                -roi if study_mode == "cram" else 0,
                 n.get("priority_rank", float("inf")),
                 -((n["stars"] or 1) * 3 + weakness),
                 n["id"],
@@ -156,25 +177,48 @@ def schedule(nodes, emergency):
     return ordered
 
 
-def overview(db, course, plan=False, offset=0, *, args=None):
-    options = dict(args or {}, offset=offset)
-    settings = db.execute(
-        "SELECT exam,daily_hours FROM courses WHERE name=?", (course,)
-    ).fetchone()
-    days = priority.exam_days(settings["exam"], options.get("timezone"))
-    emergency = days is not None and 0 <= days <= 3
+def _nodes(db, course):
+    # A LEFT JOIN against the expanded active_questions view can materialize
+    # questions from *every* course. Probe the visibility view by primary key
+    # after matching the course and page, including sealed paper exclusions.
     rows = db.execute(
         """
-        SELECT c.*,count(q.id) question_count,EXISTS(
+        SELECT c.*,count(q.id) question_count,
+          count(*) FILTER(WHERE q.label='') exam_count,
+          max(q.frequency) FILTER(WHERE q.label='') exam_frequency,
+          count(*) FILTER(WHERE q.label='' AND q.options!='') quick_count,
+          max(pi.points) exam_points,EXISTS(
           SELECT 1 FROM concept_notes WHERE concept_id=c.id AND card IS NOT NULL) has_card FROM concepts c
         JOIN concept_pages m ON m.concept_id=c.id
-        LEFT JOIN active_questions q ON q.page_id=m.page_id AND q.course=c.course AND q.parent IS NULL
+        LEFT JOIN questions q ON q.page_id=m.page_id AND q.course=c.course AND q.parent IS NULL
           AND (q.concept_id IS NULL OR q.concept_id=c.id)
+          AND EXISTS(SELECT 1 FROM active_questions v WHERE v.id=q.id AND v.course=c.course)
+        LEFT JOIN paper_items pi ON pi.question_id=q.id
         WHERE c.course=? AND c.active GROUP BY c.id""",
         (course,),
     )
     nodes = [{**r, "prereqs": json.loads(r["prereqs"])} for r in rows]
     subject_labels(db, nodes)
+    return nodes
+
+
+def overview(db, course, plan=False, offset=0, *, args=None):
+    options = dict(args or {}, offset=offset)
+    settings = db.execute(
+        "SELECT exam,daily_hours,study_mode FROM courses WHERE name=?", (course,)
+    ).fetchone()
+    days = priority.exam_days(settings["exam"], options.get("timezone"))
+    if plan:
+        return _overview(db, course, settings, days, options, plan=True)
+    return course_cache.snapshot(
+        db, course, "outline", (days,),
+        lambda: _overview(db, course, settings, days, options, plan=False),
+    )
+
+
+def _overview(db, course, settings, days, options, *, plan):
+    emergency = days is not None and 0 <= days <= 3
+    nodes = _nodes(db, course)
     allocation = priority.build(db, course, options, calendar=True) if plan else {}
     if plan:
         ranks = {}
@@ -185,7 +229,8 @@ def overview(db, course, plan=False, offset=0, *, args=None):
                 node["priority_rank"] = ranks[node["id"]]
     result = (
         dict(
-            concepts=schedule(nodes, emergency),
+            concepts=schedule(nodes, emergency, settings["study_mode"]),
+            study_mode=settings["study_mode"],
             daily_hours=settings["daily_hours"],
             days=days,
             emergency=emergency,
@@ -197,7 +242,8 @@ def overview(db, course, plan=False, offset=0, *, args=None):
     from . import learning_path, verification
 
     result["coverage"] = material_tier.coverage(db, course, result["concepts"])
-    verification.enrich(db, course, result["concepts"])
+    pool = verification.enrich(db, course, result["concepts"])
+    course_cache.excluded_questions(db, course, pool)
     result["new_concept_ids"] = [
         n["id"] for n in result["concepts"] if n["study_state"] == "unseen"
     ]

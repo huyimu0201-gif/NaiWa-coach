@@ -72,6 +72,11 @@ def test_draft_paths_do_not_persist(tmp_path, monkeypatch):
         "claude": other,
         "doubao": "",
         "agy": "",
+        "gemini": "",
+        "qwen": "",
+        "opencode": "",
+        "aider": "",
+        "kimi": "",
     }
     service.handle(tmp_path, "doctor", cli_paths={"codex": ""})
     assert probe.call_args.kwargs["cli_paths"]["codex"] == ""

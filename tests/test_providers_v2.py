@@ -214,7 +214,8 @@ def isolated_home(monkeypatch, tmp_path):
 
 def test_doctor(monkeypatch, isolated_home):
     def probe(self, args, cancel):
-        assert args == (["exec", "--help"] if self.name == "codex" else ["--help"])
+        prefix = {"codex": ["exec"], "opencode": ["run"]}.get(self.name, [])
+        assert args == [*prefix, "--help"]
         return " ".join(cli.PRESETS[self.name])
 
     monkeypatch.setattr(cli.CliSubprocessProvider, "probe", probe)
@@ -237,7 +238,7 @@ def test_doctor_dual_cli(tmp_path, monkeypatch, image, isolated_home):
     values = p.doctor(data=tmp_path)["recommendation"]["values"]
     assert not (tmp_path / "config.toml").exists()
     saved = p.save(tmp_path, values)
-    assert not saved["has_api_key"] and not saved["vision"]
+    assert not saved["has_api_key"] and saved["vision"] is image
     assert saved["core_model"] and saved["core_effort"] == "high"
     assert p.route_for(saved, "explain") == ("codex", saved["core_model"])
     assert p.route_for(saved, "vision_solve") == ("codex" if image else "offline", saved["core_model"] if image else "")

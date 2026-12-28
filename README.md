@@ -21,7 +21,7 @@
 
 ## Download and try the demo
 
-**Windows desktop.** Double-click `NaiWa-Coach.exe`. The app includes Python and uses WebView2. Select the offline lesson on the cover to begin. To try all bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and close the old window before upgrading.
+**Windows desktop.** Double-click `NaiWa-Coach.exe`. The app includes Python and uses WebView2. Select the offline lesson on the cover to begin. To try all bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and quit the old version before upgrading. In v6.3.1, closing the window keeps the lesson and background work running in the system tray. Click the frog or launch the same library again to resume. Right-click the frog and choose **Quit NaiWa Coach** to exit.
 
 **Python 3.11 or later.** From the folder containing the downloaded wheel, use a virtual environment and run the following commands. The wheel includes the web app and uses your browser. The native Windows host ships with the EXE.
 
@@ -38,10 +38,13 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 
 ## Live tutor and course compiler
 
+The workflow below applies to the v6.3.2 source tree. The download links above still point to the published v6.3.0 packages.
+
 1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
 2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.
-3. Read the local handout and jump to its sources. **AI explanation** shares this lesson's excerpts, linked questions, recent errors and conversation with the selected provider. Stop, ask a question or request a different example. Saved turns survive a reload.
-4. Complete the lesson checks or pass independent verification to unlock eligible cards. Opening a full source page uses up the unseen status of questions on that page.
+3. Pick **Finals cram** for prerequisites and high-value topics or **Deep study** for three interactive sections. In **Adjust study plan**, enter the exam date, hours left, starting point, goal and optional focus. Each course keeps its own plan locally.
+4. Read the offline handout and check its sources. When you ask the AI teacher, the selected provider receives your plan, relevant excerpts, linked questions, recent mistakes and discussion. Ask follow-ups or use **Save and adapt with AI** to change pace mid-lesson. Generate checks on demand. A failed request leaves the lesson and existing checks available. Saved objective questions work offline.
+5. New courses start in free mode. You can consult the lecture, ask for help on bank questions or reveal the solution. Strict mode requires two hints before revealing a solution. Four confidence choices and a mistake tag guide the next explanation. Closed-book verification is tracked separately. Opening a source page uses up the unseen status of questions on that page.
 
 ## A study session
 
@@ -148,8 +151,10 @@ Start with local rules. Check **Settings → AI teacher** for the current destin
 | --- | --- |
 | Full-text search, local grading, local FSRS fitting | These paths require no external model. |
 | Local Ollama | Auto-discovery checks the configured loopback service for installed models. It does not download a model. |
-| OpenAI-compatible API | Explicitly configure a compatible endpoint, model ID and, if required, a key bound to that endpoint. Enabled tasks can send prompts, excerpts, answers or selected images. Check overrides for each role. |
-| CLI | A local executable can forward prompts to its signed-in service. Choose a trusted executable and review its account and permissions. |
+| Image input | Compatible connections enable image input by default. You can switch it off in settings. Select **Check my handwritten work** for feedback on the original images. Sealed exams require separate approval. |
+| Custom OpenAI or Anthropic API | Configure the URL, endpoint-specific key and model ID. Enabled tasks can send prompts, excerpts and answers. Check overrides for each role. |
+| CLI | Rescan tools to find Gemini CLI, Qwen Code, OpenCode, Aider, Kimi CLI and existing clients. A local executable can forward prompts to its signed-in service. Choose a trusted executable and review its account and permissions. |
+| Law and standard checks | Citation detection is local. Each lookup requires consent. Only the regulation title or GB identifier is queried. Article and edition comparisons run locally. Use the course syllabus switch to keep the original version. |
 | External embeddings | Configure this independently of chat. In the command palette, consent is scoped to the query, course selection and endpoint. External indexing can include course passages. Choose full-text only to disable embeddings. |
 
 Use `naiwa-coach doctor` to inspect available commands. A connection test can contact its provider. For disconnected use, disable external routes, select local full-text retrieval and keep scan recognition off. Model output and embedding caches can contain sensitive derivatives. Protect the whole profile. New `NAIWA_COACH_*` environment variables take precedence over corresponding `CRAM_COACH_*` values.
@@ -179,6 +184,8 @@ ruff check .
 python -m pytest -q
 python tests/audit_release.py
 ```
+
+Run `python -m pytest -q -s tests/test_course_scale.py` to report cold latency, the 95th percentile of 40 warm HTTP reads per endpoint, JSON sizes and SQL plan checks for a 20-file course with 1,000 pages and 2,000 questions. With Playwright and Chromium available, run `python tests/browser_study_modes.py` after building the frontend. It uses disposable libraries and loopback OpenAI and Anthropic fixtures.
 
 For browser checks, use a Python environment with Playwright and Chromium. Pass `--python` to select the server interpreter when needed. Run `python tests/browser_live.py`, `python tests/browser_wave2.py` and `python tests/browser_pocket.py`. Regenerate these screenshots with `python tests/capture_readme.py --output ./gallery` in a separate output folder. They use the bundled demo, a temporary library and 2× browser rendering. Run the [Wave 3 checks](docs/WAVE3_HANDOFF.md) for canvas, PDF, graph, audio and offline recovery. The five `tests/browser_wave3*.py` scripts use temporary synthetic courses. The HTTPS test also needs `cryptography` in the browser test environment. See the [Wave 1 contracts](docs/WAVE1_HANDOFF.md) and [Wave 2 handoff](docs/WAVE2_HANDOFF.md) for earlier workflows.
 

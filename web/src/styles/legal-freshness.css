@@ -1,0 +1,54 @@
+.law-check {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tint) 48%, var(--card));
+  padding: 0 14px;
+  color: var(--ink);
+  font-size: .875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.law-check[data-warning="true"] {
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--line));
+}
+.law-check-toggle, .law-check-row, .law-syllabus, .law-check-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+.law-check-toggle {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 0;
+  font-weight: 600;
+  text-align: left;
+  color: var(--ink);
+}
+.law-check-toggle > :last-child { margin-inline-start: auto; }
+.law-check-toggle[aria-expanded="true"] > :last-child { transform: rotate(180deg); }
+.law-check-toggle > span, .law-check small, .law-check-meta, .law-check-help {
+  color: var(--mute);
+  font-size: .8125rem;
+  font-weight: 440;
+}
+.law-check-panel { display: grid; gap: 10px; padding: 2px 0 12px; }
+.law-check-panel p { margin: 0; }
+.law-warning, .law-check [role="alert"], .law-check-meta strong { color: var(--warn); }
+.law-syllabus { width: fit-content; cursor: pointer; }
+.law-syllabus input { accent-color: var(--accent); }
+.law-entry { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.law-check-row { justify-content: space-between; }
+.law-check-row button, .law-check-meta a { color: var(--accent); }
+.law-check-meta a { display: inline-flex; align-items: center; gap: 3px; text-decoration: underline; }
+.law-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.law-compare > div { padding: 10px 12px; border-radius: 8px; background: var(--card); }
+.law-compare > div:last-child { background: var(--good-tint); }
+.law-current summary { cursor: pointer; color: var(--accent); }
+.law-compare p, .law-current p { margin-top: 4px; white-space: pre-line; max-height: 14rem; overflow: auto; }
+@container (max-width: 460px) {
+  .law-compare { grid-template-columns: 1fr; }
+  .law-check-toggle .law-warning { flex-basis: 100%; order: 1; }
+}

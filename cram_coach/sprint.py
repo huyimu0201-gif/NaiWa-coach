@@ -3,7 +3,7 @@
 from datetime import datetime, UTC
 from math import ceil, floor, log1p
 
-from . import mastery, mock_exam, priority, srs
+from . import course_cache, mastery, mock_exam, priority, srs
 from .graph import weak_chains
 from .drill_filters import RED, latest_review
 
@@ -44,7 +44,25 @@ def guard(db, course, action, args):
     return lock
 
 
-def _stats(db, row, now, cram=False, timezone=None):
+def _window(db, course, now, cram, zone):
+    # The most recent crossed deadline changes even with no writes. This
+    # index seek also handles moving the system clock backwards, unlike a TTL.
+    due = db.execute(
+        """SELECT due_at FROM srs_cards WHERE course=? AND due_at<=?
+           ORDER BY due_at DESC LIMIT 1""",
+        (course, now.isoformat()),
+    ).fetchone()
+    return cram, zone.key, now.astimezone(zone).date(), due[0] if due else None
+
+
+def _stats(db, row, now, cram, zone):
+    return course_cache.snapshot(
+        db, row["name"], "overview", _window(db, row["name"], now, cram, zone),
+        lambda: _course_stats(db, row, now, cram, zone.key),
+    )
+
+
+def _course_stats(db, row, now, cram, timezone):
     name = row["name"]
     days = priority.exam_days(row["exam"], timezone, now)
     locked = bool(mock_exam.closed_lock(db, name))
@@ -90,7 +108,7 @@ def overview(db, args):
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise ValueError("Invalid minutes")
     items = [
-        _stats(db, r, now, mastery.flag(args, "cram_24h_mode"), zone.key) for r in rows
+        _stats(db, r, now, mastery.flag(args, "cram_24h_mode"), zone) for r in rows
     ]
     for item in items:
         roots = [] if item["locked"] else weak_chains(db, item["course"])
@@ -122,11 +140,32 @@ def overview(db, args):
 
 
 def dashboard(db, course, cram_24h_mode=False, *, timezone=None):
-    row = db.execute("SELECT * FROM courses WHERE name=?", (course,)).fetchone()
+    if type(cram_24h_mode) is not bool:
+        raise ValueError("Expected boolean cram_24h_mode")
+    zone = mastery.user_zone(timezone)
     now = datetime.now(UTC)
-    stats = _stats(db, row, now, cram_24h_mode, timezone)
+    # Near-term recency scores may change without a write. Exact card
+    # deadlines and the exam countdown remain independent of this time bucket.
+    flags = _window(db, course, now, cram_24h_mode, zone) + (int(now.timestamp()) // 60,)
+    result = course_cache.snapshot(
+        db, course, "dashboard", flags,
+        lambda: _dashboard(db, course, now, cram_24h_mode, zone),
+    )
+    exam = result["active_exam"]
+    if exam:
+        deadline = datetime.fromisoformat(exam["deadline"])
+        exam["remaining_seconds"] = max(0, ceil((deadline - now).total_seconds()))
+    return result
+
+
+def _dashboard(db, course, now, cram_24h_mode, zone):
+    row = db.execute(
+        """SELECT name,exam,status,term,current,step FROM courses WHERE name=?""",
+        (course,),
+    ).fetchone()
+    stats = _stats(db, row, now, cram_24h_mode, zone)
     active = db.execute(
-        """SELECT * FROM mock_exams WHERE course=? AND status='active'
+        """SELECT id,mode,started_at,duration_min FROM mock_exams WHERE course=? AND status='active'
         ORDER BY mode='closed' DESC,id DESC LIMIT 1""",
         (course,),
     ).fetchone()
@@ -137,7 +176,6 @@ def dashboard(db, course, cram_24h_mode=False, *, timezone=None):
             exam_id=active["id"],
             mode=active["mode"],
             deadline=deadline.isoformat(),
-            remaining_seconds=max(0, ceil((deadline - now).total_seconds())),
         )
     cards, weak, resume = [], [], None
     chains = []
@@ -161,7 +199,8 @@ def dashboard(db, course, cram_24h_mode=False, *, timezone=None):
                 now,
                 50,
                 cram=cram_24h_mode,
-                timezone=timezone,
+                metadata_only=True,
+                timezone=zone.key,
                 post_exam=stats["days"] is not None and stats["days"] < 0,
                 order={} if stats["due_count"] < 2 else None,
             )

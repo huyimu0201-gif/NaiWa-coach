@@ -2,6 +2,7 @@ export type ThemeName = 'alabaster' | 'obsidian' | 'crystal' | 'warm';
 export type Lang = 'zh' | 'en';
 export type MainView = 'dashboard' | 'tutor' | 'practice' | 'vision' | 'graph' | 'mock' | 'library';
 export type CoachMode = 'strict' | 'free';
+export type CourseStudyMode = 'cram' | 'deep';
 export type MotionTier = 'standard' | 'subtle' | 'off';
 export type MasteryLevel = 0 | 1 | 2 | 3 | 4 | 5;
 export type MistakeTag =
@@ -13,7 +14,22 @@ export type MistakeTag =
   | 'too_slow'
   | 'guessed';
 
+export interface StudyIntake {
+  exam: string | null;
+  remaining_hours: number | null;
+  baseline: string;
+  goal: string;
+  focus: string;
+}
+
+export interface ModelOutcome {
+  error_code?: string;
+  partial?: boolean;
+  raw_output?: string;
+}
+
 export interface CourseInfo {
+  intake?: StudyIntake;
   scope_id?: string;
   status?: CourseStatus;
   term?: string;
@@ -25,6 +41,8 @@ export interface CourseInfo {
   weights: string;
   daily_hours: number;
   coach_mode: CoachMode;
+  study_mode?: CourseStudyMode;
+  old_syllabus?: boolean;
 }
 
 export interface SettingsConfig {
@@ -33,6 +51,16 @@ export interface SettingsConfig {
   claude_path: string;
   agy_path: string;
   doubao_path: string;
+  gemini_path?: string;
+  qwen_path?: string;
+  opencode_path?: string;
+  aider_path?: string;
+  kimi_path?: string;
+  openai_name?: string;
+  custom_openai?: boolean;
+  anthropic_url?: string;
+  anthropic_name?: string;
+  has_anthropic_key?: boolean;
   light: string;
   core: string;
   light_model: string;
@@ -236,7 +264,7 @@ export interface LensSection {
   content: string;
 }
 
-export interface LensRunResponse {
+export interface LensRunResponse extends ModelOutcome {
   evidence_hops?: EvidenceHop[];
   lens_id: string;
   topic: string;
@@ -291,17 +319,21 @@ export interface PaperSplitResult {
   error?: string;
 }
 
-export interface ModelInfo {
+export interface ReasoningCapabilities {
+  supported_reasoning_levels?: (string | { effort: string })[];
+  effort_levels?: string[];
+  supports_effort?: boolean;
+  default_effort?: string;
+}
+
+export interface ModelInfo extends ReasoningCapabilities {
   effort_models?: Record<string, string>;
   id: string;
   source: 'detected' | 'preset';
-  effort_levels: string[];
-  default_effort: string;
-  supports_effort: boolean;
   supports_vision: boolean;
 }
 
-export interface DoctorEntry {
+export interface DoctorEntry extends ReasoningCapabilities {
   installed?: boolean;
   running?: boolean;
   embedding_models?: string[];
@@ -310,9 +342,6 @@ export interface DoctorEntry {
   login_command?: string;
   model_details?: ModelInfo[];
   default_model?: string;
-  effort_levels?: string[];
-  default_effort?: string;
-  supports_effort?: boolean;
   skipped?: boolean;
   image?: boolean;
   models?: string[];
@@ -321,6 +350,7 @@ export interface DoctorEntry {
   flags: string[];
   security: string;
   verified?: boolean;
+  verified_model?: string;
 }
 
 export type DoctorRole = 'index' | 'reasoning' | 'auxiliary' | 'vision';
@@ -542,6 +572,7 @@ export interface ConfigureProviderInput {
   api_key: string;
   preset?: string;
   model?: string;
+  core_effort?: string;
 }
 
 export interface ScanTranscribeResult {
@@ -576,7 +607,7 @@ export interface LiveStrategy {
   knowledge_type: KnowledgeType;
   label: string;
   teaching: string;
-  probe: string;
+  probe?: string;
 }
 
 export interface ConceptSummary {
@@ -624,6 +655,7 @@ export interface DayPlan {
 }
 
 export interface OutlineResponse {
+  study_mode?: CourseStudyMode;
   new_concept_ids?: number[];
   coverage?: Array<{
     chapter: string; lecture_pages: number; reference_pages: number; bank_pages: number;
@@ -667,7 +699,7 @@ export interface FolderInfo {
   files: number;
 }
 
-export interface ScanRecognition {
+export interface ScanRecognition extends ModelOutcome {
   pending: number;
   recognized: number;
   cached: number;
@@ -675,7 +707,7 @@ export interface ScanRecognition {
   questions: number;
   code?: 'vision_unavailable';
 }
-export interface IngestStats {
+export interface IngestStats extends ModelOutcome {
   scan_recognition?: ScanRecognition;
   material_health?: MaterialHealthSummary;
   new_t0_detected?: boolean;
@@ -697,7 +729,7 @@ export interface IngestStats {
   trace?: TraceEvent[];
   paper_candidates?: PaperSourceItem[];
   paper_split?: PaperSplitResult;
-  index?: {
+  index?: ModelOutcome & {
     pages: number;
     batches: number;
     concepts: number;
@@ -716,6 +748,7 @@ export interface IngestStats {
 }
 
 export interface PageRecord {
+  snippet?: string;
   id: number;
   course?: string;
   file_id?: number;
@@ -746,6 +779,9 @@ export interface ConceptCard {
 }
 
 export interface ConceptDetail {
+  total?: number;
+  offset?: number;
+  has_more?: boolean;
   concept: Omit<ConceptSummary, 'question_count' | 'has_card' | 'core'>;
   pages: PageRecord[];
   truncated: boolean;
@@ -856,6 +892,7 @@ export interface TutorTurn {
   inline_media?: InlineMediaItem[];
   trace?: TraceEvent[];
   meta: {
+    check_id?: string;
     phase?: 'question' | 'keywords' | 'intuition' | 'formula' | 'derivation' | 'worked_answer' | 'variant' | 'grading' | string;
     correct?: boolean;
     mastery_level?: number;
@@ -880,7 +917,17 @@ export interface TutorTurn {
   };
 }
 
-export interface TutorResponse {
+export interface MistakeRecall {
+  id: number;
+  label: string;
+  tag: string;
+  stem: string;
+  options: string;
+  cue: string;
+}
+
+export interface TutorResponse extends ModelOutcome {
+  recall_miss?: boolean;
   can_reveal_step?: boolean;
   tutor_mode?: 'gated' | 'speedrun';
   speedrun_available?: boolean;
@@ -889,14 +936,23 @@ export interface TutorResponse {
   turns: TutorTurn[];
   flow?: 'problem_first' | 'concept' | 'live';
   live?: {
+    intake?: StudyIntake;
+    study_mode?: CourseStudyMode;
+    feedback?: { mastery_level: MasteryLevel; mistake_tag: MistakeTag | null; remediation?: string } | null;
     phase: 'check' | 'passed' | 'listened' | 'complete';
     depth: 'deep' | 'standard' | 'brief';
     sections: string[];
     skipped: number[];
     sources: Array<{ page_id: number; cite: string; quote: string; tier: string }>;
-    check: { stem: string; options: string; cite: string; page_id: number; question_id?: number; kind: string };
+    check: { check_id: string; stem: string; options: string; cite: string; page_id: number; question_id?: number; kind: string;
+      format?: 'mcq' | 'true_false' | 'short_answer' | 'term' };
+    recall?: MistakeRecall | null;
+    exit_recall?: MistakeRecall;
+    pending_teach?: boolean;
+    can_generate?: boolean;
     can_reveal: boolean;
     bank_size: number;
+    can_draw_bank?: boolean;
     strategy?: LiveStrategy;
     verified_mastery?: boolean;
     verified_at?: string | null;
@@ -959,6 +1015,7 @@ export interface PracticeSrsMeta {
 export interface PracticeState {
   assisted?: boolean;
   tutor_mode?: 'gated' | 'speedrun';
+  can_reveal?: boolean;
   speedrun_available?: boolean;
   retest?: Pick<T0Recommendation, 'qid' | 'closed_book_passes' | 'retest_at' | 'retest_local' | 'timezone'>
     & { last_pass_at?: string | null } | null;
@@ -1116,7 +1173,7 @@ export interface LittleTurn {
   compare_target?: string;
 }
 
-export interface LittleThread {
+export interface LittleThread extends ModelOutcome {
   evidence_hops?: EvidenceHop[];
   thread_id: number;
   course: string;
@@ -1132,7 +1189,8 @@ export interface LittleThread {
   error?: string;
 }
 
-export interface VisionSolution {
+export interface VisionSolution extends ModelOutcome {
+  diagnosis?: string;
   solution_id?: number;
   provider: string;
   warning: string;
@@ -1150,7 +1208,7 @@ export interface VisionSolution {
   error?: string;
 }
 
-export interface PageRecognizeResult {
+export interface PageRecognizeResult extends ModelOutcome {
   id?: number;
   provider: string;
   warning: string;
@@ -1372,7 +1430,7 @@ export interface SnapshotRestoreResult {
   remapped: boolean;
 }
 
-export interface ModelJobResult {
+export interface ModelJobResult extends ModelOutcome {
   cache_hit?: boolean;
   scan_recognition?: ScanRecognition;
   evidence_hops?: EvidenceHop[];

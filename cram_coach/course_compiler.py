@@ -11,7 +11,7 @@ import heapq
 import json
 import re
 
-from . import ai_index, indexing, material_tier, outline, providers
+from . import ai_index, indexing, material_tier, outline, providers, structured
 
 MAX_TOPICS = 64
 MAX_BATCH = 128
@@ -36,14 +36,7 @@ def needed(db, course):
         FROM active_pages p WHERE p.course=? LIMIT 17""",
         (course,),
     ).fetchall()
-    if len(rows) > 16 or len({r[0] for r in rows}) > 1 or any(r[1] for r in rows):
-        return True
-    return any(
-        providers.suspicious(tuple(page))
-        for page in db.execute(
-            "SELECT title,anchor,body FROM active_pages WHERE course=?", (course,)
-        )
-    )
+    return len(rows) > 16 or len({r[0] for r in rows}) > 1 or any(r[1] for r in rows)
 
 
 def _compact(value):
@@ -136,11 +129,6 @@ def _collect(db, course, cancel):
             page = dict(row, body=prefix, anchor=row["title"])
         item = indexing.map_page(page)
         sources.mapped[pid] = _compact(item)
-        # Check the unabridged source before sampling. A suspect page may
-        # never contribute a term, sample, title or stem to another batch.
-        if providers.suspicious((body, row["title"], row["anchor"])):
-            sources.blocked.add(pid)
-            continue
         title = _clean(item["title"]) if item["named"] else ""
         if indexing.generic(title):
             title = ""
@@ -151,9 +139,6 @@ def _collect(db, course, cancel):
                 # multiple chapters. Collapse exact repeats but keep every id.
                 cue = _clean(material_tier.public_text(stem))
                 options = _clean(material_tier.public_text(options))
-                if providers.suspicious((cue, options)):
-                    sources.blocked.add(pid)
-                    continue
                 key = _digest(("q", cue, options))
                 weight = (7 if final else 4) + min(6, max(1, frequency or 1))
                 sources.add(
@@ -223,7 +208,7 @@ def _plan_request(units, budget):
     )
     room = budget - len(_compact(payload))
     for i in order[:MAX_BATCH]:
-        entry = units[i].describe(i + 1, min(90, budget // 20))
+        entry = units[i].describe(i + 1, min(320, budget // 125))
         if units[i].questions:
             entry["q"] = 1
         room -= len(_compact(entry)) + 1
@@ -236,49 +221,50 @@ def _plan_request(units, budget):
 
 
 def _plan(obj):
-    """Normalize repeated topics and accept only backward prerequisites."""
+    """Normalize reusable topics, retaining valid forward references and subgraphs."""
     entries = obj.get("concepts")
-    if not isinstance(entries, list) or not 0 < len(entries) <= MAX_TOPICS:
+    if not isinstance(entries, list) or not 0 < len(entries) <= MAX_TOPICS * 2:
         raise ValueError("Invalid plan")
     topics = {}
     for entry in entries:
         if not isinstance(entry, dict):
-            raise ValueError("Invalid topic")
-        chapter, title = entry.get("chapter"), entry.get("title")
-        if any(
-            not isinstance(v, str) or not 0 < len(v) <= 120 for v in (chapter, title)
-        ):
-            raise ValueError("Invalid label")
+            continue
+        try:
+            chapter = structured.clean_field(entry.get("chapter"))
+            title = structured.clean_field(entry.get("title"))
+            stars = structured.integer(entry.get("stars", 2))
+        except ValueError:
+            continue
         chapter, title = _clean(chapter), _clean(title)
         if (
             indexing.generic(chapter)
             or indexing.generic(title)
-            or providers.suspicious((title, chapter))
-        ):
-            raise ValueError("Invalid academic label")
-        stars = entry.get("stars", 2)
-        deps = entry.get("prereqs", [])
-        if (
-            type(stars) is not int
+            or max(len(title), len(chapter)) > 120
             or stars not in (1, 2, 3)
-            or not isinstance(deps, list)
-            or any(not isinstance(v, str) for v in deps)
         ):
-            raise ValueError("Invalid topic fields")
+            continue
+        deps = entry.get("prereqs", entry.get("prerequisites", []))
+        if not isinstance(deps, list):
+            deps = [deps]
+        parents = [indexing._key(v) for v in deps if isinstance(v, str)]
         key = indexing._key(title)
         if key in topics:
             topics[key]["stars"] = max(stars, topics[key]["stars"])
+            topics[key]["prereqs"].extend(parents)
             continue
-        parents = [
-            topics[k]["title"] for v in deps if (k := indexing._key(v)) in topics
-        ]
         topics[key] = dict(
             title=title,
             chapter=chapter,
             stars=stars,
-            prereqs=list(dict.fromkeys(parents)),
+            prereqs=parents,
         )
-    return {"concepts": list(topics.values())}
+    if not topics or len(topics) > MAX_TOPICS:
+        raise ValueError("Invalid plan")
+    for topic in topics.values():
+        topic["prereqs"] = [topics[k]["title"] for k in topic["prereqs"] if k in topics]
+    nodes = list(topics.values())
+    ai_index.prune_edges(nodes)
+    return {"concepts": nodes}
 
 
 def _assignment(obj, pending, size):
@@ -290,13 +276,11 @@ def _assignment(obj, pending, size):
     for pair in pairs:
         if not isinstance(pair, list) or len(pair) != 2:
             continue
-        source, target = pair
-        if (
-            type(source) is not int
-            or source not in pending
-            or type(target) is not int
-            or not 1 <= target <= size
-        ):
+        try:
+            source, target = map(structured.integer, pair)
+        except ValueError:
+            continue
+        if source not in pending or not 1 <= target <= size:
             continue
         if source in result and result[source] != target:
             conflict.add(source)
@@ -388,7 +372,9 @@ def _batches(units, topics, budget, assignments):
     for i, unit in enumerate(units, 1):
         if i in assignments:
             continue
-        row = unit.describe(i, min(76, available // 4))
+        row = unit.describe(
+            i, min(320, available // 4, max(76, budget // MAX_BATCH - 30))
+        )
         cost = len(_compact(row)) + 1
         if rows and (room < cost or len(rows) >= MAX_BATCH):
             yield dict(payload, pages=rows)
@@ -405,6 +391,7 @@ class Checkpoints:
     def __init__(self, db, data, course, cancel, counts):
         self.db, self.data, self.course = db, data, course
         self.cancel, self.counts = cancel, counts
+        self.issue = {}
 
     def _key(self, instruction, payload):
         return (
@@ -441,14 +428,20 @@ class Checkpoints:
                 raise ValueError("Cancelled")
             try:
                 self.counts["model_calls"] += 1
+                details = {}
                 reply = ai_index.generate_json(
-                    self.data, payload, self.cancel, instruction
+                    self.data, payload, self.cancel, instruction, details=details
                 )
                 try:
-                    return validate(reply)
+                    validated = validate(reply)
+                    if not validated:
+                        raise ValueError("No usable assignments")
+                    return validated
                 except ValueError as exc:
                     raise ai_index.Unavailable(
-                        "分章模型回复格式不完整", split=True
+                        "分章模型回复格式不完整",
+                        split=True,
+                        raw=details.get("raw_output"),
                     ) from exc
             except ai_index.Unavailable as exc:
                 if self.cancel.is_set():
@@ -508,6 +501,7 @@ class Checkpoints:
                 # hiccup can instead be repaired without touching other batches.
                 if not exc.retry or exc.limited:
                     raise
+                self.issue = exc.details
                 if not exc.split:
                     return
                 matches = {}
@@ -618,11 +612,12 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     assignments = {}
     topics = []
     warning, paused = "", False
+    issue = {}
     ai = not local and not args.get("offline")
     if units and ai:
         writer = Checkpoints(db, data, course, cancel, counts)
         try:
-            budget = min(20000, providers.settings(data)["context_limit"])
+            budget = providers.context_budget(data, "index")
             topics = writer.plan(_plan_request(units, budget))
             progress("map", 1, 1, "")
             # An exact explicit anchor already names its canonical topic.
@@ -649,8 +644,11 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
                     )
                 processed += len(payload["pages"])
                 progress("reduce", processed, total, "")
+            if len(assignments) != total:
+                issue = writer.issue
         except ai_index.Unavailable as exc:
             paused = True
+            issue = writer.issue | exc.details
             checkpoint = (
                 "已保留分章断点，"
                 if counts["new_batches"] or counts["reused_batches"]
@@ -685,6 +683,7 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
         paused=paused,
         warning=warning.strip(),
         batches=counts["new_batches"] + counts["reused_batches"],
+        **issue,
         **counts,
     )
     if not local:

@@ -154,7 +154,7 @@ export function WorkspacePanels(props: PanelProps) {
   const settingsPanel = (guided: boolean) => (
     <SettingsDrawer open lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
       prompt={guided ? teacher.prompt : null} onClose={guided ? teacher.dismiss : close}
-      onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated} onRunAsyncJob={runAsyncJob}
+      onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated}
       onReplayOnboarding={guided ? undefined : () => panel.set({ kind: 'onboarding' })}
       onOpenLanPairing={guided ? undefined : openLan}
       onOpenLibrary={guided ? undefined : () => { close(); onView('library'); }} />

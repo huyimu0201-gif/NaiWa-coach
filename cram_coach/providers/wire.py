@@ -3,9 +3,81 @@
 import json
 import re
 
+from .capabilities import MODEL_ID_RE
+from .privacy import safe_output
+
+
+def safe_model_id(value):
+    """Return a bare model ID, rejecting reflected paths, URLs and credentials."""
+    if (
+        isinstance(value, str)
+        and MODEL_ID_RE.fullmatch(value)
+        and "://" not in value
+        and not re.search(r"(?:^|/)(?:sk-|sess-|rk-|AIza|gsk_|ghp_)", value)
+        and safe_output(value) == value
+    ):
+        return value
+    return ""
+
+
+_ERROR_CODES = {
+    "Cancelled": "cancelled",
+    "API key missing": "auth",
+    "CLI authentication required": "auth",
+    "HTTP 401": "auth",
+    "HTTP 403": "auth",
+    "CLI rate limited": "rate_limit",
+    "HTTP 429": "rate_limit",
+    "CLI quota exhausted": "quota",
+    "Quota exhausted": "quota",
+    "HTTP 402": "quota",
+    "CLI timeout": "timeout",
+    "Request timeout": "timeout",
+    "HTTP 408": "timeout",
+    "HTTP 504": "timeout",
+    "Context length exceeded": "context_length",
+    "Model not found": "model_not_found",
+    "Vision disabled": "vision_unsupported",
+    "Vision unsupported": "vision_unsupported",
+    "CLI vision unavailable": "vision_unsupported",
+    "CLI executable unavailable": "not_installed",
+    "Node executable unavailable": "not_installed",
+    "Invalid CLI response": "cli_protocol",
+    "CLI streaming unavailable": "cli_protocol",
+    "CLI response too large": "cli_protocol",
+    "Invalid response": "schema_parse",
+    "Invalid JSON": "schema_parse",
+    "Invalid draft settings": "invalid",
+    "Invalid CLI filename": "invalid",
+    "Invalid CLI path": "invalid",
+    "CLI status unavailable": "cli_protocol",
+    "CLI network error": "transport",
+    "Network error": "transport",
+    "Response truncated": "transport",
+    "Response too large": "transport",
+    "Streaming error": "transport",
+    "Empty response": "transport",
+    "HTTP 413": "context_length",
+}
+
+
+def error_code(message):
+    """Classify only fixed, safe transport messages. Never parse student text."""
+    return _ERROR_CODES.get(str(message), "transport")
+
 
 class Failed(Exception):
     """Only fixed, non-sensitive messages reach the UI."""
+
+    def __init__(self, message, *, code=None):
+        super().__init__(message)
+        self.code = code or error_code(message)
+
+    def diagnostic(self):
+        message = str(self)
+        if message in _ERROR_CODES or re.fullmatch(r"HTTP \d{3}|CLI failed \(exit -?\d+\)", message):
+            return message
+        return "Provider unavailable"
 
 
 class StreamOptionRejected(Failed):
@@ -56,6 +128,26 @@ _CONTEXT = re.compile(
     r"|maximum context length|prompt (?:is )?too long|上下文.{0,8}(?:超长|过长|超限)",
     re.I,
 )
+_VISION_UNSUPPORTED = re.compile(
+    r"(?:does not support|doesn't support|unsupported|cannot (?:accept|process))"
+    r"[_ -](?:input[_ -])?(?:images?|vision|multimodal|image_url)"
+    r"|(?:image[_ -]?(?:input|url)|vision|multimodal).{0,40}(?:unsupported|not supported|unavailable)"
+    r"|不支持.{0,10}(?:图片|图像|视觉|多模态)",
+    re.I,
+)
+_SCHEMA_ERROR = re.compile(
+    r"(?:invalid|malformed|failed to (?:parse|decode))[_ -](?:model[_ -])?(?:json|schema|response)"
+    r"|json[_ -]?(?:decode|parse|syntax)[_ -]?error|JSON.{0,10}解析失败"
+    r"|(?:parse|decode|deserialize|解析).{0,24}(?:json|model output|模型回复)",
+    re.I,
+)
+_UNKNOWN_MODEL = re.compile(
+    r"model[_ -](?:not[_ -]found|does[_ -]not[_ -]exist|not[_ -]available)"
+    r"|(?:unknown|invalid|unrecognized|unsupported)[_ -]model"
+    r"|model\s+(?:\S{1,160}\s+)?(?:not found|does not exist|is not available|is unavailable)"
+    r"|模型\s*(?:[a-z0-9_.:/-]{1,160}\s*)?(?:不存在|不可用|无效|未找到)|未找到模型",
+    re.I,
+)
 
 
 def failure(diagnostic, default="Invalid CLI response", *, cli=True):
@@ -76,6 +168,12 @@ def failure(diagnostic, default="Invalid CLI response", *, cli=True):
         return Failed("CLI authentication required" if cli else "HTTP 401")
     if _RATE.search(text):
         return Failed("CLI rate limited" if cli else "HTTP 429")
+    if _VISION_UNSUPPORTED.search(text):
+        return Failed("Vision unsupported")
+    if _SCHEMA_ERROR.search(text):
+        return Failed("Invalid JSON")
+    if _UNKNOWN_MODEL.search(text):
+        return Failed("Model not found")
     if re.search(r"timed?\s*out|超时", text, re.I):
         return Failed("CLI timeout" if cli else "Request timeout")
     if re.search(
@@ -98,9 +196,10 @@ def check_text_error(text):
         except (ValueError, RecursionError):
             return
         if isinstance(packet, dict) and (
-            packet.get("is_error") is True
+            (packet.get("error") and not set(packet).difference({"error", "code", "status", "message"}))
+            or packet.get("is_error") is True
             or packet.get("type") == "error"
-            or packet.get("status") == "ERROR"
+            or str(packet.get("status", "")).casefold() in ("error", "failed")
         ):
             raise failure(packet)
     elif re.match(
@@ -170,19 +269,33 @@ def _text(value):
     return _text(value.get("text") or value.get("content") or value.get("response"))
 
 
+def _check_status(record):
+    """Reject diagnostics even when a launcher also supplies an answer field."""
+    if isinstance(record, dict) and (
+        record.get("error")
+        or record.get("is_error")
+        or str(record.get("status", "")).strip().casefold()
+        in ("error", "failed", "cancelled", "canceled", "aborted", "incomplete")
+        or str(record.get("subtype", "")).lower().startswith(("error", "failed"))
+    ):
+        raise failure(record)
+
+
 class AnswerStream:
     """Decode CLI JSONL. Ignore all frames outside the assistant-text allowlist."""
 
-    def __init__(self, name, emit):
+    def __init__(self, name, emit, *, connection_probe=False):
         self.name = name
         self.emit = emit
+        self.connection_probe = connection_probe
+        self.confirmed = False
         self.terminal = TextFilter()
         self.content = TextFilter()
         self.partial = []
         self.pieces = []
         self.final = False
         self.seen = False
-        self.complete_item = False
+        self.model = ""
 
     def feed(self, data):
         lines = self.terminal.feed(data).split("\n")
@@ -190,6 +303,8 @@ class AnswerStream:
             self.partial.append(line)
             self._frame("".join(self.partial))
             self.partial.clear()
+            if self.confirmed:
+                return
         self.partial.append(lines[-1])
 
     def _append(self, text, snapshot=False):
@@ -205,6 +320,19 @@ class AnswerStream:
                 return
             text = text[len(current) :]
         visible = self.content.feed(text)
+        if visible and not self.pieces:
+            check_text_error(visible)
+        if self.connection_probe:
+            if not visible.strip():
+                return
+            problem = failure(visible, "")
+            if str(problem):
+                raise problem
+            if re.match(
+                r"(?i)^\s*(?:(?:api )?error\b|请求失败|模型调用失败|服务错误)", visible
+            ):
+                raise Failed("Invalid CLI response")
+            self.confirmed = True
         if visible:
             self.pieces.append(visible)
             self.emit(visible)
@@ -220,10 +348,14 @@ class AnswerStream:
         if not isinstance(packet, dict):
             return
         self.seen = True
+        _check_status(packet)
+        if packet.get("role") not in (None, "assistant", "model"):
+            return
         if packet.get("type") == "stream_event":
             packet = packet.get("event")
             if not isinstance(packet, dict):
                 return
+            _check_status(packet)
         kind = packet.get("type") or packet.get("event")
         if packet.get("is_error") or kind in (
             "error",
@@ -233,24 +365,46 @@ class AnswerStream:
             raise failure(packet)
         if self.final or packet.get("role") not in (None, "assistant", "model"):
             return
+        if kind in ("init", "system", "session", "result", "assistant"):
+            info = packet.get(kind) or packet.get("message")
+            model = (
+                info.get("model") if isinstance(info, dict) else None
+            ) or packet.get("model")
+            if resolved := safe_model_id(model):
+                self.model = resolved
+        if self.name == "agy" and kind not in ("result", "step_update"):
+            return
+        for key in ("message", "result", "delta"):
+            _check_status(packet.get(key))
+        if self.connection_probe:
+            # A generic progress delta has no guaranteed author. Require an
+            # assistant role or a typed text block to treat it as an answer.
+            if kind in ("message_delta", "delta", "text", "content_block_delta"):
+                delta = packet.get("delta")
+                if not (
+                    packet.get("role") in ("assistant", "model")
+                    or isinstance(delta, dict)
+                    and delta.get("type") in ("text", "text_delta", "output_text")
+                ):
+                    return
         if kind == "result":
             result = packet.get("result")
-            if isinstance(result, dict) and (
-                result.get("is_error")
-                or result.get("status", "SUCCESS") not in ("SUCCESS", "success", "ok")
-            ):
+            if isinstance(result, dict) and str(
+                result.get("status", "success")
+            ).strip().casefold() not in ("success", "ok", "completed"):
                 raise failure(result)
-            if self.name == "agy" and (
-                not isinstance(result, dict)
-                or result.get("status") != "SUCCESS"
-                or not isinstance(result.get("response"), str)
-            ):
-                raise Failed("Invalid CLI response")
-            self._append(_text(result), snapshot=True)
+            if self.name == "agy":
+                # Only the response field can contain an AGY assistant answer.
+                response = result.get("response") if isinstance(result, dict) else None
+                text = response if isinstance(response, str) else ""
+            else:
+                text = _text(result)
+            self._append(text, snapshot=True)
             self.final = True
         elif kind == "step_update" and self.name == "agy":
             step = packet.get("step_update")
             if isinstance(step, dict) and step.get("step_type") == "agent_response":
+                _check_status(step)
                 self._append(_text(step.get("text_delta")))
         elif kind in ("item.updated", "item.completed"):
             item = packet.get("item")
@@ -259,8 +413,8 @@ class AnswerStream:
                 and item.get("type") == "agent_message"
                 and item.get("phase") in (None, "final_answer")
             ):
+                _check_status(item)
                 self._append(_text(item), snapshot=True)
-                self.complete_item = kind == "item.completed"
         elif kind in (
             "content_block_delta",
             "response.output_text.delta",
@@ -285,14 +439,20 @@ class AnswerStream:
             ):
                 return
             self._append(_text(message), snapshot=not packet.get("delta"))
-            self.complete_item = not packet.get("delta")
 
     def finish(self):
+        """Called after a clean process exit or an explicitly confirmed probe.
+
+        Several launchers omit the summary envelope. A snapshot can extend
+        assistant deltas, but an empty or stale one must never erase them.
+        """
         if self.partial:
             self._frame("".join(self.partial))
             self.partial.clear()
-        if not self.pieces or self.name == "agy" and not self.final:
+        if self.confirmed:
+            return self.pieces[0]
+        answer = "".join(self.pieces)
+        if not answer.strip():
             raise Failed("Invalid CLI response")
-        if not self.final and not self.complete_item:
-            raise Failed("Response truncated")
-        return "".join(self.pieces)
+        check_text_error(answer)
+        return answer

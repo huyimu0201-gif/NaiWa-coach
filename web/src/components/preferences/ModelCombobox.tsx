@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
 import { Check, ChevronDown, Sparkles } from 'lucide-react';
 import type { DoctorEntry, Lang, ProviderPreset } from '@/lib/types';
-import { modelOptions } from '@/lib/teacherSetup';
+import { detectedEmbeddings, modelOptions, recommendedModel } from '@/lib/teacherSetup';
 import '@/styles/teacher-setup.css';
 
 type Props = {
@@ -16,10 +16,12 @@ type Props = {
   placeholder?: string;
   testId?: string;
   disabled?: boolean;
+  embeddingsOnly?: boolean;
+  required?: boolean;
 };
 
 export function ModelCombobox({
-  lang, value, onChange, label, provider, info, preset, placeholder, testId, disabled,
+  lang, value, onChange, label, provider, info, preset, placeholder, testId, disabled, embeddingsOnly, required: mustChoose,
 }: Props) {
   const zh = lang === 'zh';
   const id = useId();
@@ -41,10 +43,12 @@ export function ModelCombobox({
       }),
     ],
   });
-  const suggestions = modelOptions(provider, info, preset, lang);
-  const fallback = placeholder || preset?.model || (info?.default_model || info?.models?.length
-    ? suggestions[0]?.id : '') || '';
-  const auto = zh ? '自动选择' : 'Automatic';
+  const suggestions = embeddingsOnly
+    ? detectedEmbeddings(info).map(id => ({ id, tag: zh ? '嵌入模型' : 'Embedding' }))
+    : modelOptions(provider, info, preset, lang);
+  const fallback = placeholder || (!embeddingsOnly && recommendedModel(info, preset)) || '';
+  const required = mustChoose || (embeddingsOnly && provider === 'openai');
+  const auto = required ? (zh ? '清空选择' : 'Clear selection') : zh ? '自动选择' : 'Automatic';
   const options = [
     { id: '', tag: fallback || (zh ? '使用服务默认设置' : 'Service default') },
     ...suggestions.filter(item => item.id.toLowerCase().includes(filter.toLowerCase())),
@@ -128,7 +132,8 @@ export function ModelCombobox({
             </div>
           ))}
           <div className="nw-model-hint" role="presentation">
-            {zh ? '留空自动选择，也可以直接输入。' : 'Leave blank for automatic selection or type a name.'}
+            {required ? (zh ? '请选择模型，也可以直接输入。' : 'Choose a model or type a name.')
+              : zh ? '留空自动选择，也可以直接输入。' : 'Leave blank for automatic selection or type a name.'}
           </div>
         </div>
       )}

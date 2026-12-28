@@ -153,7 +153,7 @@ def test_ollama_show_and_fallback(monkeypatch):
                 self.body = {
                     "models": [
                         {"name": name}
-                        for name in ("custom", "qwen3", "embed", "llava", "custom")
+                        for name in ("custom", "qwen3", "gpt-oss", "embed", "llava", "custom")
                     ]
                 }
             else:
@@ -187,13 +187,14 @@ def test_ollama_show_and_fallback(monkeypatch):
     monkeypatch.setattr(p.http.client, "HTTPConnection", Local)
     url = p.DEFAULTS["local_url"]
     result = p._ollama(url)
-    assert sorted(seen) == ["custom", "llava", "qwen3"]
+    assert sorted(seen) == ["custom", "gpt-oss", "llava", "qwen3"]
     models = {m["id"]: m for m in result["model_details"]}
     assert (
         models["custom"]["default_effort"] == "high"
         and models["custom"]["supports_vision"]
     )
-    assert models["llava"]["supports_vision"] and models["qwen3"]["supports_effort"]
+    assert models["llava"]["supports_vision"] and models["gpt-oss"]["supports_effort"]
+    assert not models["qwen3"]["supports_effort"]
     assert p.LocalProvider(url, "custom", 3, effort="medium").effort == "low"
 
 

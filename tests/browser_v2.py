@@ -25,7 +25,7 @@ class Tutor(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["stream"]
-        prompt = request["messages"][0]["content"]
+        prompt = request["messages"][-1]["content"]
         self.server.prompts.append(prompt)
         material = json.JSONDecoder().raw_decode(
             prompt.split("<<<MATERIAL ")[1].split("\n", 1)[1]

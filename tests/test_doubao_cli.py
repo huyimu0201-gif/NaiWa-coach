@@ -84,10 +84,10 @@ def test_doubao_windows_options_and_pipes(monkeypatch, doubao):
         f"sys.stdout.buffer.write({(LOGS + SESSION).encode()!r} + sys.stdin.buffer.read())"
     )
     monkeypatch.setattr(cli, "executable", lambda name: [sys.executable, "-c", program])
-    info = cli._doubao_models(
+    help_text = (
         "--model <ID或名称>\n--effort <推理强度> none|minimal|low|medium|high|xhigh|max"
     )
-    cli._cache_levels(("doubao", ""), info)
+    cli._cache_levels(("doubao", ""), cli._doubao_models(help_text), help_text)
     backend = cli.CliSubprocessProvider("doubao", {}, "doubao-test", 5, "high")
     prompt = "复习 🐸\n第二行"
     received = []

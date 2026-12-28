@@ -106,7 +106,7 @@ def test_doctor_loopback_only_and_bindable(tmp_path, monkeypatch):
     assert values["reasoning_model"] == "base:7b"
     assert values["auxiliary_model"] != values["reasoning_model"]
     assert not (tmp_path / "config.toml").exists()
-    assert service.handle(tmp_path, "save", values=values)["vision"] is False
+    assert service.handle(tmp_path, "save", values=values)["vision"] is True
     with pytest.raises(ValueError):
         providers._ollama("https://remote.example/v1")
     Tags.status = 302

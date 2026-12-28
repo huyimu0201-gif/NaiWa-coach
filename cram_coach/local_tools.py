@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import shutil
 import sys
 import threading
 
@@ -29,6 +28,10 @@ def available(data):
             flags=[],
             security="仅检查本机程序，未验证登录",
         )
+        if found and name == "agy":
+            results[name].update(cli._agy_models(""))
+        elif found and name in cli.TEXT_CLI:
+            results[name].update(cli._tool_models(name))
 
     # /api/tags only lists models. Do not run Ollama or issue /api/show, chat,
     # embeddings, redirects, or a request to the configured cloud provider.
@@ -50,7 +53,7 @@ def available(data):
                     providers.infer_model_capabilities(name, provider="ollama")
                 )
     results["ollama"] = dict(
-        installed=isinstance(tags, list) or bool(shutil.which("ollama")),
+        installed=isinstance(tags, list) or bool(cli.find_launcher("ollama")),
         running=isinstance(tags, list),
         embedding_models=embedding_models,
         available=bool(models),

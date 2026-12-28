@@ -56,11 +56,15 @@ def test_cli_to_http_without_buffering(tmp_path, monkeypatch):
         f"command={json.dumps(sys.executable)}\nargs={json.dumps(args)}",
         encoding="utf8",
     )
+    service.handle(tmp_path, "demo")
     with web.server(tmp_path, 0) as app:
         thread = Thread(target=app.serve_forever, daemon=True)
         thread.start()
         try:
-            job = app.jobs.start(dict(task="test"))["job"]
+            # Only real study requests stream prose. Probes expose a status, never stdout.
+            job = app.jobs.start(
+                dict(task="tutor_live", course="Orbit", id=1, defer_check=True)
+            )["job"]
             with closing(HTTPConnection(*app.server_address, timeout=6)) as conn:
                 conn.request("GET", f"/events/{job}?format=sse")
                 response = conn.getresponse()

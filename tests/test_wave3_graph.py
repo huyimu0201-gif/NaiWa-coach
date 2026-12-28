@@ -227,6 +227,7 @@ def test_just_graded_item_stays_visible_in_a_large_topic(library):
     assert all(row["question_id"] != qid for row in ordinary)
     focused = read(db, concept_id=first, question_id=qid)["questions"][0]
     assert focused["question_id"] == qid and focused["score"] == 45
+    assert focused["quote"] == ""  # Keep the past grade, never the partial title.
     with pytest.raises(ValueError):
         read(db, concept_id=first, question_id=True)
 

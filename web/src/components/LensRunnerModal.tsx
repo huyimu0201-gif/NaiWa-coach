@@ -32,6 +32,7 @@ import { playSound } from '@/lib/prismSound';
 import { OpticalBadge } from '@/components/ui/OpticalBadge';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
+import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 import { ThinkingOrbCanvas } from '@/components/ui/ThinkingOrbCanvas';
 import { EvidenceHopsBar, EvidenceThinkingBar } from '@/components/ui/EvidenceThinkingBar';
 import { toast } from '@/components/ui/sonner';
@@ -43,6 +44,7 @@ export interface LensRunnerTarget {
   topic?: string;
   compareTarget?: string;
   autoRun?: boolean;
+  onUse?: () => void;
 }
 
 export interface LensRunnerModalProps {
@@ -304,6 +306,11 @@ export function LensRunnerModal({
   }, [open, target, course]);
 
   const latest = history.length > 0 ? history[history.length - 1].res : null;
+  // Opening settings or cancelling an unanswered request is not assistance.
+  useEffect(() => {
+    if (open && latest && target?.questionId === latest.question_id &&
+        (latest.content || latest.sections?.length || latest.raw_output)) target?.onUse?.();
+  }, [open, latest, target]);
 
   return (
     <AnimatePresence>
@@ -517,6 +524,7 @@ export function LensRunnerModal({
                         </div>
                       ) : null}
 
+                      <UnverifiedReply text={entry.res.raw_output} lang={lang} />
                       {entry.res.sections && entry.res.sections.length > 0 ? (
                         <SectionCards
                           sections={entry.res.sections}

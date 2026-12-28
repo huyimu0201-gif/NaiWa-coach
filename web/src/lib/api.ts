@@ -141,7 +141,7 @@ async function request<T>(
 // Only read-only navigation data is eligible for stale replay.
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
-  'active_jobs',
+  'active_jobs', 'legal_status', 'question_bank', 'pages',
   'remediation_queue', 'error_profile', 'material_health', 'provider_presets', 'local_tools', 'mcp_info', 'mcp_test', 'error_context',
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
   'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
@@ -180,9 +180,14 @@ export async function apiPost<T = unknown>(
   action: string,
   params: Record<string, unknown> = {},
   onRefresh?: (data: T) => void,
+  signal?: AbortSignal,
 ): Promise<T> {
   const course = typeof params.course === 'string' ? params.course : undefined;
-  if (action === 'graph' && params.plan) return request<T>(action, params);
+  // A consumer that owns cancellation must not abort a shared prefetch or
+  // another component's navigation request. HTTP validators still apply.
+  if ((signal && navigation.has(action)) || (action === 'graph' && params.plan)) {
+    return request<T>(action, params, true, signal);
+  }
   if (navigation.has(action) && course) {
     const key = navKey(action, course, params);
     const epoch = generation;
@@ -210,7 +215,7 @@ export async function apiPost<T = unknown>(
   const writes = (action === 'source_context' && params.reveal === true) ||
     (action !== 'coach_mode' && !reads.has(action) && !navigation.has(action));
   if (writes) clearStudyCache(course);
-  const data = await request<T>(action, params);
+  const data = await request<T>(action, params, true, signal);
   if (writes || (action === 'poll' && (data as {state?: string})?.state === 'done')) clearStudyCache(course);
   return data;
 }
@@ -267,9 +272,10 @@ export const studyApi = {
     apiPost<HomeSummary>('home_summary', { ...options }),
   overview: (options: StudyMode & { minutes?: number } = {}) =>
     apiPost<OverviewResponse>('overview', { ...options }),
-  dashboard: (course: string, options: StudyMode = {}) =>
-    apiPost<DashboardResponse>('dashboard', { course, ...options }),
-  tiers: (course: string) => apiPost<{ files: FileTier[] }>('file_tiers', { course }),
+  dashboard: (course: string, options: StudyMode = {}, signal?: AbortSignal) =>
+    apiPost<DashboardResponse>('dashboard', { course, ...options }, undefined, signal),
+  tiers: (course: string, offset?: number, query?: string, signal?: AbortSignal) =>
+    apiPost<{ files: FileTier[]; total: number }>('file_tiers', { course, offset, query }, undefined, signal),
   setFileTier: (course: string, file_id: number, tier: MaterialTier) =>
     apiPost<Omit<FileTier, 'path'>>('file_tier', { course, file_id, tier }),
   mastery: (course: string, options: StudyMode & { limit?: number } = {}) =>
@@ -452,9 +458,12 @@ export async function startDoctorJob<T = DoctorResult>(
   // The existing CLI-only shortcut must never use a saved API key.
   params: {
     scope?: 'all' | 'openai';
+    provider?: string;
+    draft?: Partial<SettingsConfig> & { api_key?: string };
+    local_url?: string;
     base_url?: string;
     api_key?: string;
-    cli_paths?: Partial<Record<'codex' | 'claude' | 'agy' | 'doubao', string>>;
+    cli_paths?: Partial<Record<'codex' | 'claude' | 'agy' | 'doubao' | 'gemini' | 'qwen' | 'opencode' | 'aider' | 'kimi', string>>;
   } = { api_key: '' },
 ): Promise<JobHandle> {
   opts?.signal?.throwIfAborted();
@@ -636,10 +645,15 @@ export class MockSaveQueue {
 
     const next = this.chain.then(async () => {
       try {
+        // A later partial save (for example, toggling a flag) must not erase
+        // an earlier failed answer. Replay that item's draft through this edit.
+        const contents = this.failedItems.has(payload.item_id) ? merged : payload;
         const res = await apiPost<{ exam_id: number; item_id: number; revision: number }>(
           'mock_save',
-          { ...payload, revision: this.revision },
+          { ...contents, revision: this.revision },
         );
+        if (res?.exam_id !== payload.exam_id || res.item_id !== payload.item_id ||
+            res.revision !== this.revision + 1) throw new Error('Unexpected exam revision');
         this.revision = res.revision;
         this.failedItems.delete(payload.item_id);
         onSynced?.(res.revision);
@@ -673,7 +687,11 @@ export class MockSaveQueue {
   }
 
   async flush(): Promise<{ ok: boolean; failedItemIds: number[] }> {
-    await this.chain;
+    let tail;
+    do {
+      tail = this.chain;
+      await tail;
+    } while (tail !== this.chain);
     return {
       ok: this.failedItems.size === 0,
       failedItemIds: Array.from(this.failedItems.keys()),

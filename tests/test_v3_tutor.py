@@ -13,6 +13,7 @@ from cram_coach.db import connect
 @pytest.fixture
 def lesson(tmp_path):
     service.handle(tmp_path, "demo")
+    service.handle(tmp_path, "coach_mode", "Orbit", coach_mode="strict")
 
     def call(action, **args):
         if action != "start":

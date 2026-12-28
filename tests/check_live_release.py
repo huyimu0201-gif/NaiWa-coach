@@ -37,6 +37,9 @@ def check_live(url):
     assert not api("active_jobs")["jobs"]
     assert not api("review_queue")["cards"]
     assert not api("panorama")["postponed_count"]
+    assert api("study_settings")["study_mode"] == "cram"
+    assert len(api("tutor_live", id=1)["live"]["sections"]) == 1
+    api("study_settings", study_mode="deep")
     lesson = api("tutor_live", id=1)
     assert lesson["live"]["check"]["stem"] == "3 × 4 = ?"
     assert lesson["live"]["sources"][0]["cite"] == "(questions.md p.3)"
@@ -45,10 +48,13 @@ def check_live(url):
 
     def run(intent, message=""):
         nonlocal lesson
+        recall = lesson["live"].get("recall")
         lesson = api(
             "tutor_live",
             intent=intent,
             message=message,
+            check_id=lesson["live"]["check"]["check_id"],
+            **({"recall_id": recall["id"]} if recall else {}),
             session_id=sid,
             last_turn_id=lesson["turns"][-1]["id"],
         )
@@ -62,6 +68,11 @@ def check_live(url):
         run("answer", answer)
         if lesson["live"]["phase"] == "passed":
             run("next")
+            if answer == "12":
+                assert lesson["live"]["recall"]["stem"] == "3 × 4 = ?"
+                run("recall_answer", "12")
+                assert not lesson["live"]["recall"]
+                assert not lesson["live"]["verified_mastery"]
     assert lesson["live"]["phase"] == "complete"
     assert api("review_queue")["cards"]
     static = ROOT / "cram_coach/static"

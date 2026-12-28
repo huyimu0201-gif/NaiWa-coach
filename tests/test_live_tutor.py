@@ -14,6 +14,8 @@ from cram_coach.db import connect
 @pytest.fixture
 def course(tmp_path):
     service.handle(tmp_path, "demo")
+    # This suite exercises the original three-section lecture and live stream.
+    service.handle(tmp_path, "study_settings", "Orbit", study_mode="deep")
     return tmp_path
 
 
@@ -37,6 +39,7 @@ def send(path, state, intent, message="", *, online=False, **options):
 
 
 def test_open_checks_before_writing_and_legacy_isolation(course):
+    service.handle(course, "coach_mode", "Orbit", coach_mode="strict")
     initial = start(course)
     assert initial == start(course)
     assert "乘法" in initial["turns"][0]["content"]
@@ -206,7 +209,10 @@ def test_reconnect_job_scoped_and_pause(course, monkeypatch):
     state = start(course)
     entered, release = Event(), Event()
 
-    def fake(data, task, material, cancel, *, instruction, on_delta):
+    def fake(data, task, material, cancel, *, instruction, on_delta=None):
+        if material["request"] == "generate_check":
+            assert on_delta is None
+            return dict(provider="claude", text="{}")
         on_delta("第一段")
         entered.set()
         assert release.wait(10)

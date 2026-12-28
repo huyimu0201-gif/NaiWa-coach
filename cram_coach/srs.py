@@ -15,7 +15,7 @@ import sqlite3
 from zipfile import ZIP_DEFLATED, ZipFile
 from fsrs import Card, Rating, Scheduler, State
 
-from . import drill_filters, engine, mastery, media, memory, outline, study_cards
+from . import course_cache, drill_filters, engine, mastery, media, memory, outline, study_cards
 
 logger = logging.getLogger(__name__)
 
@@ -427,8 +427,32 @@ def _due(card, exam, zone, flagged=False, tier=None, *, level=None):
     return due.isoformat()
 
 
+def _deep_due(db, cid, card, level, flagged, fallback):
+    """Apply the study interval separately, retaining raw FSRS state for cram."""
+    if not card.last_review or level is None or level < 3 or flagged:
+        return fallback
+    history = db.execute(
+        """SELECT mastery_level, flagged FROM review_logs WHERE card_id=?
+           ORDER BY review_time_ms DESC,id DESC LIMIT 5""", (cid,)
+    )
+    streak = 0
+    for rating, assisted in history:
+        if rating < 4 or assisted:
+            break
+        streak += 1
+    days = (1, 3, 7, 14, 30)[max(0, streak - 1)]
+    return (card.last_review + timedelta(days=days)).isoformat()
+
+
+def _deep(db, course):
+    return db.execute(
+        "SELECT study_mode FROM courses WHERE name=?", (course,)
+    ).fetchone()[0] == "deep"
+
+
 def reschedule(db, course, *, now=None):
     exam = _exam(db, course)
+    deep = _deep(db, course)
     cards = db.execute(
         f"""
         SELECT c.id,c.fsrs_state_json,l.timezone,l.flagged OR {drill_filters.DISPUTED}, {_TIER},
@@ -451,6 +475,8 @@ def reschedule(db, course, *, now=None):
             tier,
             level=level,
         )
+        if deep:
+            due = _deep_due(db, cid, card, level, flagged, due)
         db.execute(
             "UPDATE srs_cards SET due_at=? WHERE id=? AND due_at<>?", (due, cid, due)
         )
@@ -710,6 +736,8 @@ def _rescore(db, course, row, entry, correcting, *, now=None):
         row["tier"],
         level=latest["mastery_level"] if latest else None,
     )
+    if latest and _deep(db, course):
+        due = _deep_due(db, cid, card, latest["mastery_level"], latest["flagged"] or priority, due)
     db.execute(
         """UPDATE srs_cards SET fsrs_state_json=?,due_at=?,stability=?,difficulty=?,
         reps=?,lapses=? WHERE id=?""",
@@ -887,7 +915,7 @@ def _flashcards(db, course, *, timezone=None, learned_only=False):
                 )
         context = r["stem"] or r["anchor"] or title
         evidence = r["analysis"] or (r["body"] or "").partition(OCR_LABEL)[0] or r["anchor"] or title
-        if r["page_id"] in pool.pages:
+        if r["page_id"] in pool.pages or r["page_id"] in pool.invalid_pages:
             context = evidence = title
         if kind == "transfer":
             transfer[chapter] += 1
@@ -919,6 +947,12 @@ def _flashcards(db, course, *, timezone=None, learned_only=False):
 
 
 def _radar(db, course):
+    return course_cache.snapshot(
+        db, course, "srs.radar", (), lambda: _radar_snapshot(db, course)
+    )
+
+
+def _radar_snapshot(db, course):
     # Legacy errors have no FSRS logs. Include them in the overview without
     # inventing review timestamps or mutating the original attempt history.
     # Look up the page first. Otherwise SQLite may scan all topics per miss.
@@ -1011,6 +1045,7 @@ def due_cards(
     order=None,
     timezone=None,
     post_exam=None,
+    metadata_only=False,
 ):
     """Keep disputed and flagged reviews ahead of ordinary exam priorities."""
     if isinstance(now, str):
@@ -1021,13 +1056,23 @@ def due_cards(
     if order is None:
         order = _review_order(db, course, now, cram, zone.key)
     ranking = "NULL" if post_exam else mastery.priority(cram)
+    fields = (
+        "c.id,c.concept_id,c.question_id,c.card_type,c.due_at"
+        if metadata_only else f"c.*, {_EVERGREEN} effective_evergreen"
+    )
+    interleave = ""
+    if not cram and _deep(db, course):
+        ranking = "NULL"
+        interleave = """row_number() OVER (
+            PARTITION BY coalesce(c.concept_id,-c.id)
+            ORDER BY c.due_at,c.id),"""
     return db.execute(
         f"""WITH work AS MATERIALIZED (
            SELECT key,value AS position FROM json_each(?)
         ), due AS MATERIALIZED (
            SELECT c.id, {_TIER} tier FROM scheduled_cards c WHERE c.course=? AND c.due_at<=?
         )
-        SELECT c.*, ft.tier, {_EVERGREEN} effective_evergreen, {drill_filters.DISPUTED} AS dispute_priority FROM due ft
+        SELECT {fields}, ft.tier, {drill_filters.DISPUTED} AS dispute_priority FROM due ft
         JOIN srs_cards c ON c.id=ft.id
         LEFT JOIN questions q ON q.id=c.question_id AND q.course=c.course
         LEFT JOIN work w ON w.key=CASE WHEN c.question_id IS NULL
@@ -1042,7 +1087,7 @@ def due_cards(
                  CASE WHEN l.flagged THEN l.mastery_level END,
                  CASE WHEN l.flagged THEN c.due_at END,
                  CASE WHEN l.flagged THEN c.id END,
-                 w.position IS NULL,w.position,c.due_at,c.id LIMIT ?""",
+                 {interleave} w.position IS NULL,w.position,c.due_at,c.id LIMIT ?""",
         (
             json.dumps(order or {}),
             course,

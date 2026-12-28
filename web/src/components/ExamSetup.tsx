@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, ClipboardCheck, Clock, FileText, Loader2, Lock, Play, Plus, Trash2 } from 'lucide-react';
 import { QUESTION_KIND_META } from '@/lib/i18n';
-import { validateBlueprintDraft, type BlueprintDraftRow } from '@/lib/v5Helpers';
+import { examTitle, validateBlueprintDraft, type BlueprintDraftRow } from '@/lib/v5Helpers';
 import type { Lang, QuestionKind, SubmittedExamSummary } from '@/lib/types';
 import '@/styles/exam.css';
 
@@ -60,7 +60,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
   const closed = mode === 'closed';
   return <div className="nw-page nw-exam" data-testid="mock-setup">
     <header className="nw-heading">
-      <h1>{zh ? '模拟考试' : 'Mock exam'}</h1>
+      <h1>{examTitle(null, lang)}</h1>
       <button type="button" className="nw-btn" onClick={onDisputes} data-testid="mock-tab-disputes">
         {zh ? '复核争议题' : 'Grading disputes'}<ArrowRight /></button>
     </header>
@@ -130,7 +130,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
           <h2>{zh ? '最近的报告' : 'Recent reports'}</h2>
           {recent.map(item => <button type="button" key={item.exam_id} className="nw-report-link"
             data-testid="mock-reopen-report-btn" disabled={creating} onClick={() => onOpen(item.exam_id)}>
-            <FileText /><span>{item.title}
+            <FileText /><span>{examTitle(item.title, lang)}
               <small>{item.mode === 'closed' ? (zh ? '闭卷' : 'Closed') : (zh ? '开卷' : 'Open')}
               {item.submitted_at && ' · ' + new Date(item.submitted_at).toLocaleDateString(zh ? 'zh-CN' : 'en')}
               {!!item.dispute_count && (zh ? ' · 待复核 ' : ' · Disputed ') + item.dispute_count}</small>

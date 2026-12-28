@@ -21,7 +21,7 @@ DIRECT = (
     "tutor_sessions srs_cards mock_exams little_threads memories memory_history "
     "vision_solutions media ai_batches study_resume lens_topics lens_probes "
     "file_tiers t0_mastery t0_events mobile_events srs_parameters "
-    "package_sources package_links package_errata learning_state error_causes question_views verification_trials"
+    "package_sources package_links package_errata learning_state error_causes question_views verification_trials study_feedback"
 ).split()
 SCOPE = {"courses": "name=?", **{t: "course=?" for t in DIRECT}}
 # Global templates travel only with full snapshots. A course restore must
@@ -167,7 +167,7 @@ def _backup(data, course, portable, *, connection=None):
 ENTITIES = (
     "files pages questions attempts concepts concept_messages source_roots media "
     "tutor_sessions tutor_turns srs_cards review_logs mock_exams mock_items "
-    "little_threads little_turns memories vision_solutions lens_probes t0_events error_causes"
+    "little_threads little_turns memories vision_solutions lens_probes t0_events error_causes study_feedback"
 ).split()
 LINKS = dict(
     file_id="files",
@@ -352,7 +352,7 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
     expected = set(SCOPE) - additions if legacy else set(SCOPE)
     expected -= {
         "package_sources", "package_links", "package_errata", "scan_drafts", "learning_state",
-        "error_causes", "question_views", "verification_trials",
+        "error_causes", "question_views", "verification_trials", "study_feedback",
     } - tables
     if "card_anchors" not in tables:
         expected.remove("card_anchors")
@@ -413,6 +413,7 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
             # Keep defaults for known extensions missing from old archives,
             # while rejecting every unexpected column.
             optional = {
+                "courses": ("study_mode", "old_syllabus", "remaining_hours", "baseline", "goal", "focus"),
                 "questions": ("pending_hint",),
                 "attempts": ("assisted",),
                 "concepts": ("assessed", "lesson_passed"),

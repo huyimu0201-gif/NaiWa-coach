@@ -29,7 +29,7 @@ function LayerSummary({ counts, zh }: { counts: MaterialPreview['layers']; zh: b
 }
 
 type Setup = Pick<CourseInfo, 'template' | 'mode' | 'coach_mode' | 'daily_hours' | 'exam'>;
-const defaults: Setup = { template: 'stem_formula', mode: 'closed', coach_mode: 'strict', daily_hours: 2, exam: null };
+const defaults: Setup = { template: 'stem_formula', mode: 'closed', coach_mode: 'free', daily_hours: 2, exam: null };
 
 function CourseSettings({ setup, change, lang, showPlan }: {
   setup: Setup; change: (s: Setup) => void; lang: Lang; showPlan: boolean;

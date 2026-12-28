@@ -237,6 +237,42 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-bar .nw-small-nav, .nw-bar .nw-mobile-search { display: none; }
 [data-zen=true] .nw-bar :is(.nw-small-nav,.nw-mobile-search) { display: flex; }
 .nw-course { min-width: 0; }
+.nw-window-nav { display: flex; align-items: center; gap: 6px; justify-content: center; font-size: 12px; color: var(--mute); }
+.nw-catalog { min-width: 0; margin-block: 10px; }
+.nw-catalog summary { cursor: pointer; font-size: .9rem; font-weight: 600; }
+.nw-catalog .nw-actions { margin-block: 10px; }
+.nw-catalog .nw-actions button[aria-pressed=true] { color: var(--accent); background: var(--tint); }
+.nw-catalog-rows { max-height: min(44vh,420px); overflow-y: auto; }
+.nw-catalog-row {
+  display: flex; width: 100%; gap: 10px; padding: 10px; align-items: center; font-size: .84rem;
+  border-bottom: 1px solid var(--line); text-align: start; color: var(--ink);
+}
+.nw-catalog-row:hover { background: var(--tint); }
+.nw-catalog-row :is(strong,span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nw-catalog-row span { color: var(--mute); flex: 1; }
+.nw-catalog-row svg { margin-inline-start: auto; flex-shrink: 0; }
+.nw-study-mode {
+  flex: none; display: inline-flex; align-items: stretch; padding: 2px;
+  gap: 2px; background: var(--side); border: 1px solid var(--line); border-radius: 10px;
+}
+.nw-study-mode button {
+  font: 550 12px/1.35 var(--font-sans); background: transparent; border: 0;
+  padding: 6px 9px; color: var(--mute); border-radius: 7px; white-space: nowrap;
+}
+.nw-study-mode button:is(:hover,[aria-pressed=true],.nw-study-mode-compact) {
+  color: var(--accent); background: var(--card);
+}
+.nw-study-mode button:disabled { opacity: .65; }
+.nw-study-mode .nw-study-mode-compact { display: none; }
+@media (max-width: 1080px) {
+  .nw-study-mode button[aria-pressed] { display: none; }
+  .nw-study-mode .nw-study-mode-compact { display: block; padding-inline: 6px; }
+}
+@media (max-width: 580px) {
+  .nw-bar:has(.nw-study-mode) .nw-back-btn span { display: none; }
+  .nw-bar:has(.nw-study-mode) .nw-back-btn { display: none; }
+  .nw-study-mode .nw-study-mode-compact { padding-inline: 3px; font-size: 11px; }
+}
 .nw-course-trigger { padding: 6px 8px; max-width: min(100%, 350px); font-weight: 610; }
 .nw-course-trigger span, .nw-pill > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nw-course-trigger svg:first-child { color: var(--accent); width: 20px; height: 20px; }

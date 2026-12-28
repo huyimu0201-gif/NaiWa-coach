@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { PAGE_SIZE, WindowNav } from './CatalogWindow';
 import {
   DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors,
   type DragEndEvent,
@@ -44,7 +45,7 @@ function masteryColor(summary?: ConceptSummary) {
   return 'new';
 }
 
-function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProps & {
+const ConceptRow = memo(function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProps & {
   item: Row;
   summary?: ConceptSummary;
 }) {
@@ -105,7 +106,7 @@ function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProp
       )}
     </div>
   );
-}
+});
 
 // A stable component boundary keeps the focused row and DnD subscriptions
 // intact as a reply, hint, or background refresh updates the lesson.
@@ -123,6 +124,8 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
   const [search, setSearch] = useState('');
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const [order, setOrder] = useState<Record<string, number[]>>({});
+  const [offset, setOffset] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -150,6 +153,41 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
       })).filter(section => section.concepts.length),
     })).filter(chapter => chapter.sections.length);
   }, [chapters, query]);
+
+  // One window across all chapters. Per-chapter limits would still mount
+  // thousands of sortable contexts on courses with many short sections.
+  const groups = useMemo(() => {
+    let count = 0;
+    const all = matches.map(chapter => {
+      const single = chapter.sections.length === 1 && chapter.sections[0].title === chapter.title;
+      const sections = chapter.sections.map(section => {
+        const key = chapter.title + '::' + (single ? 'default' : section.title);
+        const sequence = Array.isArray(order[key]) ? order[key] : [];
+        const rank = new Map(sequence.map((id, i) => [id, i]));
+        const concepts = sequence.length
+          ? [...section.concepts].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
+          : section.concepts;
+        const start = count;
+        count += concepts.length;
+        return { ...section, key, start, concepts };
+      });
+      return { ...chapter, sections, single };
+    });
+    return { all, count };
+  }, [matches, order]);
+  useEffect(() => {
+    setOffset(current => Math.min(current, PAGE_SIZE * Math.max(0, Math.ceil(groups.count / PAGE_SIZE) - 1)));
+  }, [groups.count]);
+  useEffect(() => {
+    if (query || !rows.selected) return;
+    for (const group of groups.all) for (const section of group.sections) {
+      const i = section.concepts.findIndex(c => c.id === rows.selected);
+      if (i >= 0) { setOffset(Math.floor((section.start + i) / PAGE_SIZE) * PAGE_SIZE); return; }
+    }
+  }, [rows.selected, query, groups]);
+  const visible = useMemo(() => groups.all.map(chapter => ({
+    ...chapter, sections: chapter.sections.filter(s => s.start < offset + PAGE_SIZE && s.start + s.concepts.length > offset),
+  })).filter(c => c.sections.length), [groups, offset]);
 
   function reorder(key: string, ordered: Row[], { active, over }: DragEndEvent) {
     if (!over || active.id === over.id || query) return;
@@ -198,30 +236,29 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
             aria-label={zh ? '搜索考点' : 'Find a topic'}
             placeholder={zh ? '搜索考点' : 'Find a topic'}
             value={search}
-            onChange={event => setSearch(event.target.value)}
+            onChange={event => { setOffset(0); setSearch(event.target.value); }}
           />
         </label>
       )}
-      <div className="study-tree-list">
+      <WindowNav lang={lang} total={groups.count} offset={offset} move={n => {
+        setOffset(n); list.current?.scrollTo(0, 0);
+      }} />
+      <div className="study-tree-list" ref={list}>
         {!matches.length && <p className="study-caption">{zh ? '没有匹配的考点' : 'No matching topics'}</p>}
-        {matches.map(chapter => {
-          const single = chapter.sections.length === 1 && chapter.sections[0].title === chapter.title;
+        {visible.map(chapter => {
+          const { single } = chapter;
           const chapterKey = `chapter:${chapter.title}`;
           return (
             <div key={chapter.title}>
               {toggle(chapterKey, chapter.title)}
               {!closed[chapterKey] && chapter.sections.map(section => {
-                const key = `${chapter.title}::${single ? 'default' : section.title}`;
-                const sequence = Array.isArray(order[key]) ? order[key] : [];
-                const rank = new Map(sequence.map((id, i) => [id, i]));
-                const items = sequence.length
-                  ? [...section.concepts].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
-                  : section.concepts;
+                const { key, concepts, start } = section;
+                const items = concepts.slice(Math.max(0, offset - start), offset + PAGE_SIZE - start);
                 return (
                   <div key={key} className="study-tree-section">
                     {!single && toggle(key, section.title)}
                     {(single || !closed[key]) && (
-                      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => reorder(key, items, event)}>
+                      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => reorder(key, concepts, event)}>
                         <SortableContext items={items} strategy={verticalListSortingStrategy}>
                           {items.map(item =>
                             <ConceptRow {...rows} key={item.id} item={item} summary={conceptMap.get(item.id)} />,

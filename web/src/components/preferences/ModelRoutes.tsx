@@ -1,12 +1,14 @@
 import { ArrowUpRight, Copy, Database, Layers3, RefreshCw, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
 import { ModelCombobox } from './ModelCombobox';
+import { ConnectionActions } from './ConnectionActions';
 import { copyCommand } from './ConnectionOptions';
-import { teacherStatus } from '@/lib/teacherSetup';
-import type { DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
+import { detectedEmbeddings, providerInfo, recommendedModel, teacherStatus } from '@/lib/teacherSetup';
+import { resolveDefaults } from '@/lib/modelConnection';
+import type { DoctorEntry, DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
 import { MODEL_ROLE_META } from '@/lib/i18n';
 import { SectionTitle, Toggle } from './Panel';
 import {
-  clearRoleOverrides, roleIsCustom, changeEmbedding, validEndpoint, destination, isEmbedding, modelProvider, providerName, PROVIDERS,
+  clearRoleOverrides, roleIsCustom, changeEmbedding, validEndpoint, destination, modelProvider, providerName, PROVIDERS,
   type EmbeddingRoute, type ModelRole,
 } from './modelPrivacy';
 
@@ -17,9 +19,11 @@ type RoutesProps = {
   report: DoctorResult | null;
   lang: Lang;
   update: (changes: Partial<SettingsConfig>) => void;
+  apiKey?: string;
+  onRefresh?: (provider: string, info: DoctorEntry) => void;
 };
 
-function ModelFields({ draft, saved, report, lang, update, role, label, preset }: RoutesProps & {
+function ModelFields({ draft, saved, report, lang, update, role, label, preset, apiKey, onRefresh }: RoutesProps & {
   role: ModelRole; label: string;
 }) {
   const zh = lang === 'zh';
@@ -27,18 +31,18 @@ function ModelFields({ draft, saved, report, lang, update, role, label, preset }
   const providerKey = role === 'core' || role === 'light' ? role : `${role}_provider` as const;
   const modelKey = `${role}_model` as const;
   const effortKey = `${role}_effort` as const;
-  const info = report?.[provider === 'local' ? 'ollama' : provider];
+  const info = providerInfo(report, provider);
   const inherit = providerKey !== role && provider === draft.core;
-  const fallback = (inherit && draft.core_model) || info?.default_model;
+  const fallback = (inherit && draft.core_model) || recommendedModel(info, provider === 'openai' ? preset : undefined);
   const model = draft[modelKey] || fallback;
-  const detail = info?.model_details?.find(item => item.id === model ||
-    (model && item.effort_models && Object.values(item.effort_models).includes(model)));
+  const detail = info?.model_details?.find(item => item?.id === model ||
+    (model && item?.effort_models && Object.values(item.effort_models).includes(model)));
   const variants = detail?.effort_models;
   const savedAgy = provider === 'agy' && !detail && model && model === saved[modelKey]
     ? /^(.*)-(low|medium|high|xhigh)$/.exec(model) : null;
   const displayModel = variants ? detail.id : savedAgy?.[1];
   const savedLevel = variants ? Object.keys(variants).find(level => variants[level] === model) : savedAgy?.[2];
-  const inherited = inherit && !draft[modelKey] ? draft.core_effort : '';
+  const inherited = inherit ? draft.core_effort : '';
   const effort = draft[effortKey] || savedLevel || inherited || '';
   const levels = savedAgy ? [savedAgy[2]] : detail?.effort_levels ?? (provider === 'agy' && info?.models?.length
     ? [] : info?.effort_levels ?? (effort ? [effort] : []));
@@ -47,7 +51,7 @@ function ModelFields({ draft, saved, report, lang, update, role, label, preset }
     <div className="nw-form-stack">
       <label className="nw-form-field">
         <span>{label}</span>
-        <select className="nw-form-input" data-testid={`settings-${providerKey}`} value={draft[providerKey]}
+        <select className="nw-form-input" data-testid={`settings-${providerKey}`} value={draft[providerKey] ?? ''}
           onChange={e => update({ [providerKey]: e.target.value, [modelKey]: '', [effortKey]: '' })}>
           {providerKey !== role && (
             <option value="">
@@ -77,6 +81,11 @@ function ModelFields({ draft, saved, report, lang, update, role, label, preset }
           )}
         </div>
       )}
+      {provider !== 'offline' && (
+        <ConnectionActions lang={lang} testId={'settings-test-' + role} role={role}
+          draft={{ ...resolveDefaults(draft, saved, report, preset), api_key: apiKey }}
+          onRefresh={onRefresh && (info => onRefresh(provider, info))} />
+      )}
     </div>
   );
 }
@@ -91,12 +100,12 @@ export function PrivacyOptions(props: RoutesProps & {
   const manual = route === 'local' || route === 'openai';
   const remote = route === 'openai';
   const vision = teacherStatus(draft, report, lang, 'vision');
-  const localEmbeddings = report?.ollama?.embedding_models ?? report?.ollama?.models?.filter(isEmbedding) ?? [];
-  const embeddingModels = remote ? report?.openai?.models?.filter(isEmbedding) ?? [] : localEmbeddings;
+  const localEmbeddings = detectedEmbeddings(report?.ollama);
   const routes = new Set(['core', 'light', ...MODEL_ROLE_META.map(r => r.id)]
     .filter(role => role !== 'vision' || draft.vision).map(role => modelProvider(draft, role as ModelRole)));
-  const usesApi = routes.has('openai');
-  const usesCli = Array.from(routes).some(p => !['local', 'offline', 'openai'].includes(p));
+  const apis = [routes.has('openai') && draft.base_url, routes.has('anthropic') && draft.anthropic_url]
+    .filter(Boolean).join(' · ');
+  const usesCli = Array.from(routes).some(p => !['local', 'offline', 'openai', 'anthropic'].includes(p));
   return (
     <>
       {props.section === 'models' && <section className="nw-form-card">
@@ -109,12 +118,14 @@ export function PrivacyOptions(props: RoutesProps & {
           <ModelFields {...props} role="core" label={zh ? '主模型' : 'Core model'} />
           <ModelFields {...props} role="light" label={zh ? '轻量模型' : 'Light model'} />
         </div>
-        <div className={usesApi || usesCli ? 'nw-form-note warn' : 'nw-form-help'}>
-          {usesApi && <p>{zh ? '启用 API 的任务会将必要的提问、作答或资料片段发送到 ' :
-            'API tasks send relevant prompts, answers or course excerpts to '}{draft.base_url}</p>}
+        <p className="nw-form-help">{zh ? '按上方选择测试，只发送一条短消息，不带课件，也不会保存设置。'
+          : 'Tests use the selections above without saving. Only a short message is sent, without course files.'}</p>
+        <div className={apis || usesCli ? 'nw-form-note warn' : 'nw-form-help'}>
+          {apis && <p>{zh ? '启用 API 的任务会将必要的提问、作答或资料片段发送到 ' :
+            'API tasks send relevant prompts, answers or course excerpts to '}{apis}</p>}
           {usesCli && <p>{zh ? 'CLI 在电脑上运行，也可能将上述内容发送至其登录的服务。' :
             'CLIs run here and may forward prompts, answers or course excerpts to a connected provider.'}</p>}
-          {!usesApi && !usesCli && (zh
+          {!apis && !usesCli && (zh
             ? '本机服务通过回环地址访问。关闭模型后仍可练习本地题库。可在「任务与角色覆盖」单独设置不同任务使用的模型。'
             : 'Local services use loopback. You can still study offline with models off. Choose task-specific models in Roles & limits.')}
         </div>
@@ -135,17 +146,16 @@ export function PrivacyOptions(props: RoutesProps & {
             <option value="offline">{zh ? '仅本地全文检索' : 'Local full-text search only'}</option>
           </select>
         </label>
-        {manual && (
-          <label className="nw-form-field">
-            <span>{zh ? '嵌入模型名称' : 'Embedding model ID'}</span>
-            <input type="text" className="nw-form-input nw-form-code" autoComplete="off" spellCheck={false}
-              value={draft.embedding_model ?? ''} data-testid="settings-embedding-model" list="embedding-models"
-              onChange={e => update({ embedding_model: e.target.value })}
-              placeholder={remote ? (zh ? '必填，使用服务商的准确名称' : 'Required, use the exact model ID')
-                : (zh ? '留空自动发现' : 'Leave blank for auto-detection')} />
-            <datalist id="embedding-models">{embeddingModels.map(id => <option key={id} value={id} />)}</datalist>
-          </label>
-        )}
+        {manual && <>
+          <ModelCombobox lang={lang} provider={route} info={providerInfo(report, route)} embeddingsOnly
+            label={zh ? '嵌入模型' : 'Embedding model'} testId="settings-embedding-model"
+            value={draft.embedding_model ?? ''} onChange={value => update({ embedding_model: value })}
+            placeholder={remote ? (zh ? '请选择模型' : 'Choose a model')
+              : (zh ? '留空自动发现' : 'Leave blank for auto-detection')} />
+          {props.onRefresh && <ConnectionActions lang={lang} testId="settings-embedding" role="core" embeddingsOnly
+            draft={{ ...draft, core: route, api_key: props.apiKey }} disabled={remote && !hasKey}
+            onRefresh={info => props.onRefresh?.(route, info)} />}
+        </>}
         {remote ? (
           <div className="nw-form-note warn" data-testid="settings-embedding-disclosure">
             <p>{zh ? '搜索时会将查询和相关课程片段发往 ' : 'Search sends queries and relevant course excerpts to '}
@@ -201,8 +211,8 @@ export function PrivacyOptions(props: RoutesProps & {
       {props.section === 'privacy' && <section className="nw-form-card nw-form-list">
         <Toggle testId="settings-vision-toggle" title={zh ? '允许 AI 看图' : 'Image recognition'}
           checked={!!draft.vision} onChange={vision => update({ vision })}>
-          {zh ? '将你选择的截图、手写作答和扫描页交给 AI 识别。封存试卷须单独授权。'
-            : 'Screenshots, handwritten work and approved scans go to the vision model. Sealed papers need separate consent.'}
+          {zh ? '支持图片的连接默认开启，可手动关闭。仅在识图时发送所选图片，封存试卷须单独授权。'
+            : 'On by default for compatible models. Only selected images are sent for recognition. Sealed papers need separate consent.'}
           {draft.vision && <span className="block mt-1">
             {!vision.configured
               ? (zh ? '请在高级设置中为看图选择 AI 老师。' : 'Choose a vision model under Roles.')
@@ -264,7 +274,7 @@ export function RoleOptions(props: RoutesProps) {
             <span>{zh ? '字符上限' : 'Character limit'}</span>
             <input className="nw-form-input" type="number" min={1} max={200000} value={draft.context_limit || ''}
               onChange={e => update({ context_limit: Number(e.target.value) })} />
-            <small>1 – 200,000</small>
+            <small>{zh ? '默认按模型调整。手动指定范围为 1 到 200,000。' : 'Automatic per model unless you specify 1–200,000.'}</small>
           </label>
           <label className="nw-form-field">
             <span>{zh ? '超时（秒）' : 'Timeout (s)'}</span>

@@ -1,6 +1,7 @@
 import { FileScan, ListTree, Loader2 } from 'lucide-react';
 import type { IngestStats, Lang, PaperSplitResult, SettingsConfig } from '@/lib/types';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
+import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { useTeacher } from '@/lib/teacher';
 import { teacherStatus } from '@/lib/teacherSetup';
@@ -231,6 +232,7 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
       )}
       {stats.new_t0_detected && <p className="nw-form-note">{zh ? '发现新的重点资料。' : 'New priority materials found.'}</p>}
       {(stats.warning || stats.index?.warning) && <p className="nw-form-note warn">{stats.warning || stats.index?.warning}</p>}
+      <UnverifiedReply text={stats.index?.raw_output} lang={lang} />
       {stats.index?.paused && <p className="nw-form-note">{zh ? '已保存进度。在「来源与分级」选择「重新分章」，再用 AI 编排课程即可继续。' : 'Progress saved. Choose Re-index in Sources, then organize with AI to resume.'}</p>}
       {candidates > 0 && onPapers && (
         <button type="button" className="nw-form-button" onClick={onPapers}>

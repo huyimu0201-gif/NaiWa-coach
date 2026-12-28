@@ -1,14 +1,20 @@
 import type { DoctorRole, Lang, SettingsConfig } from '@/lib/types';
 
-export const CLI_NAMES = ['codex', 'claude', 'agy', 'doubao'] as const;
+export const CLI_NAMES = ['codex', 'claude', 'agy', 'doubao', 'gemini', 'qwen', 'opencode', 'aider', 'kimi'] as const;
 export const PROVIDERS = [
   { id: 'offline', zh: '关闭模型', en: 'Off' },
   { id: 'local', zh: '本机 Ollama', en: 'Local Ollama' },
   { id: 'openai', zh: 'OpenAI 兼容 API', en: 'OpenAI-compatible API' },
+  { id: 'anthropic', zh: 'Anthropic 兼容 API', en: 'Anthropic-compatible API' },
   { id: 'codex', zh: 'Codex CLI', en: 'Codex CLI' },
   { id: 'claude', zh: 'Claude Code CLI', en: 'Claude Code CLI' },
   { id: 'agy', zh: 'Antigravity CLI', en: 'Antigravity CLI' },
   { id: 'doubao', zh: '豆包 CLI', en: 'Doubao CLI' },
+  { id: 'gemini', zh: 'Gemini CLI', en: 'Gemini CLI' },
+  { id: 'qwen', zh: 'Qwen Code', en: 'Qwen Code' },
+  { id: 'opencode', zh: 'OpenCode', en: 'OpenCode' },
+  { id: 'aider', zh: 'Aider', en: 'Aider' },
+  { id: 'kimi', zh: 'Kimi CLI', en: 'Kimi CLI' },
   { id: 'cli', zh: '自定义 CLI', en: 'Custom CLI' },
 ] as const;
 
@@ -61,6 +67,17 @@ export function validEndpoint(value: string, local = false) {
   }
 }
 
+/** Accept a host, proxy prefix, version root or pasted full API method. */
+export function customEndpoint(input: string, provider: 'openai' | 'anthropic') {
+  const value = input.trim();
+  if (!validEndpoint(value)) return '';
+  const target = new URL(value);
+  const suffix = provider === 'anthropic' ? /\/(?:messages|models)$/ : /\/(?:chat\/completions|models)$/;
+  const path = target.pathname.replace(/\/+$/, '').replace(suffix, '').replace(/\/+$/, '')
+    .replace(/(?:\/v1){2,}$/, '/v1');
+  return target.origin + path + (/\/v\d+(?:beta\d*)?$/.test(path) ? '' : '/v1');
+}
+
 /** Only writables that actually changed. Avoid copying effective environment overrides into config.toml. */
 export function changedSettings(current: SettingsConfig, draft: SettingsConfig) {
   const fields = [
@@ -69,7 +86,8 @@ export function changedSettings(current: SettingsConfig, draft: SettingsConfig) 
     'reasoning_provider', 'reasoning_model', 'reasoning_effort',
     'vision_provider', 'vision_model', 'vision_effort',
     'auxiliary_provider', 'auxiliary_model', 'auxiliary_effort',
-    'codex_path', 'claude_path', 'agy_path', 'doubao_path',
+    ...CLI_NAMES.map(name => `${name}_path` as const),
+    'openai_name', 'custom_openai', 'anthropic_url', 'anthropic_name',
     'local_url', 'base_url', 'timeout', 'context_limit', 'vision',
     'embedding_provider', 'embedding_model', 'cache_enabled',
   ] as const satisfies readonly (keyof SettingsConfig)[];
@@ -119,6 +137,7 @@ export function examSubmission(
 export function destination(settings: SettingsConfig, role: ModelRole, lang: Lang) {
   const provider = modelProvider(settings, role);
   if (provider === 'openai') return settings.base_url;
+  if (provider === 'anthropic') return settings.anthropic_url || providerName(provider, lang);
   if (provider === 'local') return settings.local_url;
   return providerName(provider, lang);
 }

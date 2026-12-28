@@ -335,11 +335,23 @@ def trace(db, course, args, scope_id, rows, topology, counts):
 
     pool = Pool(db, course)
     questions = _questions(db, course, path, args.get("question_id"))
+    visible = []
+    for item in questions:
+        qid = item["question_id"]
+        if qid in pool.held:
+            continue
+        if qid in pool.rejected:
+            # A legacy grade may link here. Preserve its identity and score
+            # without ever presenting the broken extraction as an exercise.
+            if qid != args.get("question_id") or item["score"] is None:
+                continue
+            item["quote"] = ""
+        visible.append(item)
     return dict(
         scope_id=scope_id,
         concept_id=target,
         related=related is not None,
         omitted=len(chain) - len(path),
-        steps=[dict(id=cid, **_clues(db, course, cid, pool.pages)) for cid in path],
-        questions=[q for q in questions if q["question_id"] not in pool.held],
+        steps=[dict(id=cid, **_clues(db, course, cid, pool.pages | pool.invalid_pages)) for cid in path],
+        questions=visible,
     )

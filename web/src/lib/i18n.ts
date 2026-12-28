@@ -225,8 +225,8 @@ export const VISION_ERROR_META: Record<string, { zh: string; en: string }> = {
     en: 'No usable image found on this page. Check the source file or upload a screenshot.',
   },
   invalid_vision_result: {
-    zh: '未能核验模型返回的文字、步骤或课件出处，请确认图片清晰后重试。',
-    en: 'Could not verify the returned text, steps, or citations. Ensure the image is clear and retry.',
+    zh: '模型回复的格式或引用未通过校验，请核对原始回复。',
+    en: 'The response format or citations could not be verified. Review the original reply.',
   },
 };
 

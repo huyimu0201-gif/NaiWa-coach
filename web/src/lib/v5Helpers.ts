@@ -1,6 +1,7 @@
 import type {
   BlueprintGroup,
   InlineMediaItem,
+  Lang,
   MemoryItem,
   MockExam,
   OutlineResponse,
@@ -249,6 +250,12 @@ export function isConceptValidForCourse(
 
 function submittedExamsKey(course: string) {
   return `cc_submitted_exams_${course}`;
+}
+
+export function examTitle(title: string | null | undefined, lang: Lang) {
+  const value = typeof title === 'string' ? title.trim() : '';
+  if (value && value !== '模拟考试' && value !== 'Mock exam') return value;
+  return lang === 'zh' ? '模拟考试' : 'Mock exam';
 }
 
 export function readSubmittedExams(course: string): SubmittedExamSummary[] {

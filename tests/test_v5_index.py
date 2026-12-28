@@ -152,7 +152,7 @@ def test_cancel_during_retry_does_not_fall_back(tmp_path, monkeypatch):
     assert not worker.is_alive() and calls == [1, "Cancelled"]
 
 
-def test_split_both_stages_and_reuse_partial_tree(tmp_path, monkeypatch):
+def test_split_map_and_repair_only_missing_reduce_pages(tmp_path, monkeypatch):
     data = tmp_path / "study"
     service.handle(data, "ingest", "C", path=source(tmp_path, 16))
     calls = []
@@ -182,14 +182,17 @@ def test_split_both_stages_and_reuse_partial_tree(tmp_path, monkeypatch):
     assert "认证" in first["warning"] and first["new_batches"] == 1
     resumed = build()
     assert resumed["mode"] == "ai" and resumed["reused_batches"] == 1
-    assert resumed["new_batches"] == 7
+    assert resumed["new_batches"] == 4
     assert calls.count(("map", 16, 1)) == calls.count(("map", 8, 1)) == 3
     assert calls.count(("map", 4, 1)) == 1
-    assert calls.count(("reduce", 16, 1)) == 3
+    assert [call for call in calls if call[0] == "reduce"] == [
+        ("reduce", 16, 1),
+        ("reduce", 1, 16),
+    ]
     before = calls.copy()
-    assert build()["reused_batches"] == 8 and calls == before
+    assert build()["reused_batches"] == 5 and calls == before
     with closing(connect(data)) as db:
-        assert db.execute("SELECT count(*) FROM ai_batches").fetchone()[0] == 8
+        assert db.execute("SELECT count(*) FROM ai_batches").fetchone()[0] == 5
         assert (
             db.execute("""SELECT count(DISTINCT cp.page_id) FROM concept_pages cp
             JOIN concepts c ON c.id=cp.concept_id WHERE c.active AND c.title='Dynamics'""").fetchone()[
@@ -205,14 +208,7 @@ def test_split_both_stages_and_reuse_partial_tree(tmp_path, monkeypatch):
         (dict(provider="offline", warning="CLI authentication required"), "认证", 1),
         (dict(provider="offline", warning="HTTP 429"), "限流", 3),
         (dict(provider="offline", warning="Network error"), "网络", 3),
-        (
-            dict(
-                provider="offline",
-                warning="⚠️ Suspicious instructions detected. Automatic transmission blocked.",
-            ),
-            "阻止",
-            1,
-        ),
+        (dict(provider="offline", error_code="model_not_found"), "未找到", 1),
         (dict(provider="cli", text="SECRET /path"), "JSON", 3),
         (
             dict(
@@ -220,15 +216,7 @@ def test_split_both_stages_and_reuse_partial_tree(tmp_path, monkeypatch):
                 text='{"concepts":[{"title":"a","chapter":"b","stars":1,"pages":[1],"prereqs":[]}]}',
             ),
             "覆盖不全",
-            3,
-        ),
-        (
-            dict(
-                provider="cli",
-                text='{"concepts":[{"title":"a","chapter":"b","stars":1,"pages":[1,2],"prereqs":["a"]}]}',
-            ),
-            "循环",
-            3,
+            2,
         ),
     ],
 )

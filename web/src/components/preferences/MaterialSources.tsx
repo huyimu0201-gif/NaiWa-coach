@@ -5,6 +5,7 @@ import type { CourseIssueItem, FileTier, FolderInfo, Lang, MaterialTier } from '
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { playSound } from '@/lib/prismSound';
 import { toast } from '@/components/ui/sonner';
+import { WindowNav } from '../CatalogWindow';
 import { IndexOptions, type MaterialProps } from './MaterialOptions';
 import { SectionTitle } from './Panel';
 import { canReadScans, indexOptions, type IndexMode } from './modelPrivacy';
@@ -21,11 +22,19 @@ function MaterialTiers({ course, lang, onChange }: { course: string; lang: Lang;
   const files = useMemo(() => allFiles.filter(f => f.course === course), [allFiles, course]);
   const [pending, setPending] = useState<number | null>(null);
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(30);
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? files.filter(f => f.path.toLowerCase().includes(q) || f.tier.toLowerCase().includes(q)) : files;
-  }, [files, query]);
+  const [total, setTotal] = useState(files.length);
+  const [offset, setOffset] = useState(0);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    const timer = setTimeout(() => {
+      void study.refreshTiers(course, offset, query, controller.signal, setTotal)
+        .catch(err => { if (!controller.signal.aborted) toast.error(String(err)); })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, query ? 180 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [course, study, query, offset]);
 
   const changeTier = async (file: FileTier, tier: MaterialTier) => {
     if (file.tier === tier || pending !== null) return;
@@ -42,21 +51,22 @@ function MaterialTiers({ course, lang, onChange }: { course: string; lang: Lang;
     }
   };
 
-  if (!files.length) return null;
+  if (!files.length && !query && !loading) return null;
   return (
     <section className="nw-form-card" data-testid="file-tiers-panel">
-      <SectionTitle icon={FileStack} action={<small>{zh ? `${files.length} 份资料` : `${files.length} files`}</small>}>
+      <SectionTitle icon={FileStack} action={<small>{zh ? `${total} 份资料` : `${total} files`}</small>}>
         {zh ? '资料优先级' : 'Material priorities'}
       </SectionTitle>
       <p className="nw-form-help">{levels.map(tier => `${tier} ${labels[tier][zh ? 0 : 1]}`).join(' · ')}</p>
-      {files.length > 6 && (
+      {(total > 6 || query) && (
         <input type="search" value={query} className="nw-form-input" autoComplete="off"
           aria-label={zh ? '筛选资料' : 'Filter materials'} placeholder={zh ? '文件名或优先级' : 'File name or priority'}
-          onChange={e => { setQuery(e.target.value); setLimit(30); }} />
+          onChange={e => { setQuery(e.target.value); setOffset(0); }} />
       )}
-      <div className="nw-form-list">
-        {!filtered.length && <p className="nw-form-help">{zh ? '没有匹配的资料。' : 'No matching files.'}</p>}
-        {filtered.slice(0, limit).map(f => (
+      <WindowNav offset={offset} total={total} lang={lang} move={setOffset} />
+      <div className="nw-form-list" key={offset} aria-busy={loading}>
+        {!loading && !files.length && <p className="nw-form-help">{zh ? '没有匹配的资料。' : 'No matching files.'}</p>}
+        {!loading && files.map(f => (
           <div key={f.file_id} className="nw-form-tier-row">
             <div>
               <strong title={f.path}>{f.path.split(/[\\/]/).pop()}</strong>
@@ -76,11 +86,6 @@ function MaterialTiers({ course, lang, onChange }: { course: string; lang: Lang;
             </div>
           </div>
         ))}
-        {filtered.length > limit && (
-          <button type="button" className="nw-form-button" onClick={() => setLimit(n => n + 30)}>
-            {zh ? '显示更多' : 'Show more'}
-          </button>
-        )}
       </div>
     </section>
   );
@@ -90,7 +95,6 @@ export function MaterialSources({
   course, lang, settings, onRun, onImported, busy, runTask, notify, onTiersChanged,
 }: MaterialProps & { onTiersChanged?: () => void }) {
   const zh = lang === 'zh';
-  const { study } = useWorkspace();
   const [loading, setLoading] = useState(false);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
   const [selected, setSelected] = useState<number[]>([]);
@@ -103,13 +107,13 @@ export function MaterialSources({
   const version = useRef(0);
   useEffect(() => {
     const token = ++version.current;
+    const controller = new AbortController();
     setError('');
     setLoading(true);
     setRecognize(false);
     void Promise.all([
-      apiPost<{ folders: FolderInfo[] }>('folders', { course }),
-      apiPost<{ issues: CourseIssueItem[] }>('issues', { course }),
-      study.refreshTiers(course),
+      apiPost<{ folders: FolderInfo[] }>('folders', { course }, undefined, controller.signal),
+      apiPost<{ issues: CourseIssueItem[] }>('issues', { course }, undefined, controller.signal),
     ]).then(([sources, issues]) => {
       if (token !== version.current) return;
       setFolders(sources.folders);
@@ -121,8 +125,8 @@ export function MaterialSources({
     }).finally(() => {
       if (token === version.current) setLoading(false);
     });
-    return () => { version.current++; };
-  }, [course, study, refresh]);
+    return () => { version.current++; controller.abort(); };
+  }, [course, refresh]);
 
   function start() {
     if (busy || loading || (task === 'sync' && !folders.length)) return;
@@ -210,7 +214,7 @@ export function MaterialSources({
         {task === 'sync' ? <FolderSync size={16} aria-hidden /> : <RefreshCw size={16} aria-hidden />}
         {task === 'sync' ? (zh ? '开始同步' : 'Start sync') : (zh ? '重新分章' : 'Re-index now')}
       </button>
-      <MaterialTiers course={course} lang={lang} onChange={onTiersChanged} />
+      <MaterialTiers key={course + ':' + refresh} course={course} lang={lang} onChange={onTiersChanged} />
       {!!issues.length && (
         <details className="nw-form-card">
           <summary>{zh ? `导入异常 · ${issues.length}` : `Import issues · ${issues.length}`}</summary>

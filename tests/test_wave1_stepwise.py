@@ -118,6 +118,7 @@ def test_tutor_solve_and_transfer_have_distinct_measurements(tutor, tmp_path):
 
 
 def test_implicit_product_passes_formula_gates_and_hint_stays_assisted(tutor, tmp_path):
+    tutor("setup", coach_mode="strict")
     sid = tutor("lesson_start", id=1)["session"]["id"]
     assert tutor("tutor_reply", session_id=sid, message="S=ab")["phase"] == "setup"
     assert tutor("tutor_reply", session_id=sid, message="3*4")["phase"] == "solve"
@@ -267,7 +268,7 @@ def test_timezone_controls_dashboard_lesson_and_practice(monkeypatch, tutor):
 
     monkeypatch.setattr(priority, "datetime", Clock)
     monkeypatch.setattr(sprint, "datetime", Clock)
-    tutor("setup", exam="2030-04-12")
+    tutor("setup", exam="2030-04-12", coach_mode="strict")
     for zone, expected in [("UTC", True), ("Pacific/Kiritimati", False)]:
         assert tutor("dashboard", timezone=zone)["days"] == (0 if expected else -1)
         assert (

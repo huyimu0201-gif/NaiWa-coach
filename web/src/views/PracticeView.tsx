@@ -89,7 +89,9 @@ export interface PracticeViewProps {
   onDueCountChange: (count: number) => void;
   onJumpToConcept: (conceptId: number) => void;
   onOpenMock?: () => void;
-  onRunLens?: (lensId: string, opts?: { conceptId?: number | null; questionId?: number | null; topic?: string }) => void;
+  onRunLens?: (lensId: string, opts?: {
+    conceptId?: number | null; questionId?: number | null; topic?: string; autoRun?: boolean; onUse?: () => void;
+  }) => void;
   onRunAsyncJob: <T>(
     task: string,
     params: Record<string, unknown>,
@@ -163,12 +165,14 @@ export function PracticeView({
   const checkpoint = planCheckpoint(focusPlan, state);
   const busy = busyPractice || uploadingPhoto || loadingPractice || planBusy;
   const sourceKey = `cc_practice_hint_${course}`;
+  function markAssistance() {
+    if (!solving || subTab !== 'drill') return;
+    setUsedSource(true);
+    try { sessionStorage.setItem(sourceKey, String(state?.id)); } catch { /* In-memory evidence remains. */ }
+  }
   const openCitation = (pageId: number, cite = '', quote?: string) => {
     if (busy) return;
-    if (solving && subTab === 'drill') {
-      setUsedSource(true);
-      try { sessionStorage.setItem(sourceKey, String(state?.id)); } catch { /* In-memory evidence remains. */ }
-    }
+    markAssistance();
     if (subTab !== 'drill' || pageId !== state?.page_id || quote) {
       source.set({ pageId, cite, quote });
       return;
@@ -256,11 +260,15 @@ export function PracticeView({
     setState(res);
   }, [drillClock, course, sourceKey, clearDraft, closeSource]);
 
+  const statusRequest = useRef<AbortController | null>(null);
+  const queueRequest = useRef<AbortController | null>(null);
   const loadPracticeStatus = useCallback(async () => {
+    statusRequest.current?.abort();
+    const { signal } = statusRequest.current = new AbortController();
     const version = ++statusVersion.current;
     setLoadingPractice(true);
     try {
-      const res = await apiPost<PracticeState>('status', { course, lang });
+      const res = await apiPost<PracticeState>('status', { course, lang }, undefined, signal);
       if (version === statusVersion.current) enterQuestion(res, true);
     } catch (err) {
       if (version === statusVersion.current) toast.error(err instanceof Error ? err.message : String(err));
@@ -282,6 +290,8 @@ export function PracticeView({
   }, [cardClock, setReviewNote, setReviewAnswer]);
 
   const loadFsrs = useCallback(async () => {
+    queueRequest.current?.abort();
+    const { signal } = queueRequest.current = new AbortController();
     const version = ++queueVersion.current;
     const current = () => version === queueVersion.current;
     setQueueFailed(false);
@@ -304,7 +314,7 @@ export function PracticeView({
     setLoadingFsrs(true);
     try {
       receiveCards(await apiPost<{ cards: SrsCard[] }>(
-        'review_queue', focus ? { course, focus_card_id: focus } : { course, limit: 100, ...study.drillOptions() }, receiveCards,
+        'review_queue', focus ? { course, focus_card_id: focus } : { course, limit: 100, ...study.drillOptions() }, receiveCards, signal,
       ));
     } catch {
       if (current()) {
@@ -318,12 +328,13 @@ export function PracticeView({
 
   useEffect(() => {
     void loadPracticeStatus();
-    return () => { statusVersion.current++; };
+    return () => { statusVersion.current++; statusRequest.current?.abort(); };
   }, [loadPracticeStatus]);
 
   useEffect(() => {
     if (subTab === 'fsrs' || subTab === 'cloze') void loadFsrs();
     else setShowRadar(false);
+    return () => { queueVersion.current++; queueRequest.current?.abort(); };
   }, [subTab, loadFsrs]);
 
 
@@ -685,7 +696,7 @@ export function PracticeView({
         {solving && (!closedBook || usedSource) && (
           <span className="study-assistance" role="status">
             <Eye size={15} />
-            {usedSource ? zh ? '已看原页，本题记为参阅' : 'Source viewed · assisted'
+            {usedSource ? zh ? '已使用辅助，本题记为参阅' : 'Assistance recorded for this question'
               : zh ? '开卷练习，不计独立通过' : 'Open book · assisted'}
           </span>
         )}
@@ -807,7 +818,25 @@ export function PracticeView({
             {step === 2 && !checkpoint?.ready && (
               <p className="study-caption">{zh ? '这些信息对应哪些知识点？' : 'What do the keywords suggest?'}</p>
             )}
-            {state.speedrun_available && solving && (
+            {onRunLens && state.id && <button type="button" className="study-quiet" disabled={busy}
+              data-testid="practice-question-help"
+              onClick={() => {
+                const version = courseVersion.current;
+                const attempt = currentQuestion.current;
+                onRunLens(selectedTag === 'no_idea' ? 'socratic_probe' : 'first_principles', {
+                  questionId: state.id,
+                  autoRun: false,
+                  onUse: () => {
+                    if (courseVersion.current === version && currentQuestion.current === attempt) markAssistance();
+                  },
+                  ...(isShuffledRetest && { topic: zh ? '请按选项内容解释，不用字母指代。' : 'Use option text instead of letters.' }),
+                });
+              }}>
+              <Sparkles size={15} />
+              {zh ? '拆解本题 · 可用 AI' : 'Work through this question · AI optional'}
+              {solving && closedBook && !usedSource && (zh ? '（查看后记为参阅）' : ' (viewing counts as help)')}
+            </button>}
+            {(state.can_reveal ?? state.speedrun_available) && solving && (
               <button
                 type="button"
                 className="study-quiet"
@@ -815,7 +844,7 @@ export function PracticeView({
                 disabled={busy}
                 onClick={() => void callPractice('practice_reveal', { id: state.id, duration_ms: drillClock.milliseconds() })}
               >
-                <Zap size={15} />{zh ? '考前速通 · 看答案，记为参阅' : 'Speedrun · reveal (assisted)'}
+                <Zap size={15} />{zh ? '查看解答，记为参阅' : 'Reveal solution (assisted)'}
               </button>
             )}
             {step >= 5 && !state.label.includes('AI-adapted') && (

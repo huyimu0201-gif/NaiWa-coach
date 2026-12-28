@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowUpRight, Asterisk, Check, Cloud, Diamond, Flower2, KeyRound, Loader2, LockKeyhole,
-  Route, Sparkles, Waves, Zap, type LucideIcon,
-} from 'lucide-react';
+import { ArrowUpRight, Check, KeyRound, Loader2, LockKeyhole } from 'lucide-react';
 import { apiPost, studyApi } from '@/lib/api';
-import type { DoctorResult, Lang, ProviderPresetsResponse, SettingsConfig } from '@/lib/types';
-import { serviceName } from '@/lib/teacherSetup';
+import type { DoctorEntry, DoctorResult, Lang, ProviderPresetsResponse, SettingsConfig } from '@/lib/types';
+import { recommendedModel, serviceName } from '@/lib/teacherSetup';
+import { ConnectionActions } from './ConnectionActions';
+import { BrandIcon } from './BrandIcons';
+import { CustomEndpoint } from './CustomEndpoint';
 import { SectionTitle } from './Panel';
 import { ConnectionRecovery } from './ConnectionRecovery';
-import { ModelCombobox } from './ModelCombobox';
+import { ModelWithEffort, useModelEffort } from './ModelWithEffort';
 import { sameEndpoint } from './modelPrivacy';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/teacher-setup.css';
@@ -25,10 +25,7 @@ const keyPages: Record<string, string> = {
 };
 const order = Object.keys(keyPages);
 
-const marks: Record<string, LucideIcon> = {
-  openai: Flower2, deepseek: Waves, anthropic: Asterisk, doubao: Cloud,
-  qwen: Diamond, gemini: Sparkles, openrouter: Route, groq: Zap,
-};
+const custom = ['openai', 'anthropic'] as const;
 
 export function ProviderQuickSetup({
   lang,
@@ -49,13 +46,16 @@ export function ProviderQuickSetup({
   const keyField = useRef<HTMLInputElement>(null);
   const [apiKey, setApiKey] = useState('');
   const [presetInfo, setPresetInfo] = useState<ProviderPresetsResponse | null>(null);
-  const [selection, setSelection] = useState('');
+  const [selection, setSelection] = useState(() => settings?.core === 'anthropic' ? 'custom-anthropic'
+    : settings?.core === 'openai' && settings.custom_openai ? 'custom-openai' : '');
+  const protocol = custom.find(name => selection === 'custom-' + name);
   const [identifying, setIdentifying] = useState(false);
   const [modelOverride, setModelOverride] = useState<{ preset: string; value: string } | null>(null);
   const [identifyError, setIdentifyError] = useState('');
   const [retry, setRetry] = useState(0);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshed, setRefreshed] = useState<{ preset: string; info: DoctorEntry }>();
   const key = apiKey.trim();
 
   useEffect(() => {
@@ -77,9 +77,9 @@ export function ProviderQuickSetup({
     return () => { current = false; window.clearTimeout(timer); };
   }, [key, zh, retry]);
 
-  const presets = [...(presetInfo?.presets ?? [])].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  const presets = presetInfo?.presets ?? [];
   const detected = key && !identifying && !identifyError ? presetInfo?.detected : null;
-  const saved = settings?.has_api_key && presets.find(p => sameEndpoint(p.base_url, settings.base_url));
+  const saved = settings?.has_api_key && !settings.custom_openai && presets.find(p => sameEndpoint(p.base_url, settings.base_url));
   const current = saved && settings?.core === 'openai' ? saved.id : '';
   // Pasting an ambiguous key must never select the previous service implicitly.
   const activePreset = presets.find(p => p.id === (detected || selection || (!key && current)));
@@ -88,31 +88,37 @@ export function ProviderQuickSetup({
   const model = modelOverride && modelOverride.preset === activePreset?.id ? modelOverride.value
     : reuse && current ? settings?.core_model ?? '' : '';
   const name = activePreset ? serviceName(activePreset.id, lang) : '';
+  const info = refreshed && refreshed.preset === activePreset?.id ? refreshed.info : reuse ? report?.openai : undefined;
+  const chosenModel = model.trim() || recommendedModel(info, activePreset);
+  const effort = useModelEffort('openai', chosenModel, info, reuse ? settings : undefined, activePreset?.base_url);
+  const canConnect = !!(key || reuse) && !disabled && !saving && !identifying && !identifyError;
 
   async function handleConfigure() {
-    if ((!key && !reuse) || disabled || saving || identifying || identifyError || !activePreset) return;
+    if (!canConnect || !activePreset) return;
     setSaving(true);
     onSavingChange?.(true);
     setSaveError(null);
     try {
-      const chosenModel = model.trim() || activePreset.model;
       const updated = reuse ? await apiPost<SettingsConfig>('save', {
-        values: { core: 'openai', light: 'openai', core_model: chosenModel, light_model: chosenModel,
-          core_effort: '', light_effort: '' },
+        values: { ...effort.draft, light: 'openai', light_model: chosenModel, light_effort: '' },
       }) : await studyApi.configureProvider({
         api_key: key,
         preset: activePreset.id,
         model: chosenModel,
+        core_effort: effort.draft.core_effort,
       });
       setApiKey('');
       setSelection('');
       setModelOverride(null);
+      setRefreshed(info && sameEndpoint(updated.base_url, activePreset.base_url)
+        ? { preset: activePreset.id, info } : undefined);
       onConfigured(updated);
       if (updated.core !== 'openai' || !updated.has_api_key || updated.core_model !== chosenModel
+        || (updated.core_effort || '') !== effort.draft.core_effort
         || !sameEndpoint(updated.base_url, activePreset.base_url)) {
         toast.warning(zh ? '部分设置未生效，请核对当前服务。' : 'Some changes did not apply. Check the current service.');
       } else {
-        toast.success(zh ? '已保存，尚未测试连接' : 'Saved. Connection not tested yet.');
+        toast.success(zh ? '已保存' : 'Saved');
       }
     } catch (err) {
       setSaveError(err);
@@ -132,28 +138,44 @@ export function ProviderQuickSetup({
           ? '选一家服务，到官网创建并复制密钥（API Key），再粘贴到这里。服务商可能按用量收费。'
           : 'Pick a service, create a key on its site and paste it here. Usage fees may apply.'}
       </p>
-      {presets.length > 0 && (
-        <div className="nw-provider-choices" role="group" aria-label={zh ? '选择服务商' : 'Choose provider'}>
-          {presets.map(p => {
-            const selected = activePreset?.id === p.id;
-            const Mark = selected ? Check : marks[p.id] ?? Sparkles;
-            const label = serviceName(p.id, lang);
+      <div className="nw-provider-choices" role="group" aria-label={zh ? '选择服务商' : 'Choose provider'}>
+          {order.map(id => {
+            const p = presets.find(item => item.id === id);
+            const selected = activePreset?.id === id;
+            const label = serviceName(id, lang);
             return (
-              <button key={p.id} type="button" className="nw-form-button" data-testid={`provider-preset-${p.id}`}
-                aria-pressed={selected} aria-label={label} title={zh ? p.name : label}
-                disabled={disabled || saving || identifying || Boolean(detected && detected !== p.id)}
+              <button key={id} type="button" className="nw-form-button" data-testid={`provider-preset-${id}`}
+                aria-pressed={selected} aria-label={label} title={zh && p ? p.name : label}
+                disabled={!p || disabled || saving || identifying || Boolean(detected && detected !== id)}
                 onClick={() => {
                   if (!selected && selection && key) setApiKey('');
-                  setSelection(p.id);
-                  if (!selected) setModelOverride(null);
+                  setSelection(id);
+                  if (!selected) { setModelOverride(null); setRefreshed(undefined); }
                   setSaveError(null);
                 }}>
-                <Mark aria-hidden size={16} />{label}
+                <BrandIcon id={id} />{label}
               </button>
             );
           })}
-        </div>
-      )}
+          {custom.map(name => {
+            const id = 'custom-' + name;
+            const protocolName = name === 'openai' ? 'OpenAI' : 'Anthropic';
+            return <button key={id} type="button" className="nw-form-button nw-custom-choice"
+              data-testid={'provider-' + id} disabled={disabled || saving} aria-pressed={protocol === name}
+              onClick={() => {
+                setApiKey('');
+                setSelection(id);
+                setSaveError(null);
+                setModelOverride(null);
+                setRefreshed(undefined);
+              }}>
+              <BrandIcon id={id} />
+              {zh ? `自定义 ${protocolName} 兼容接口` : `Custom ${protocolName}-compatible`}
+            </button>;
+          })}
+      </div>
+      {protocol ? <CustomEndpoint key={protocol} provider={protocol} settings={settings} info={report?.[protocol]} lang={lang}
+        disabled={disabled} onConfigured={onConfigured} onSavingChange={onSavingChange} /> : <>
       {activePreset && keyPages[activePreset.id] && (
         <a className="nw-official" href={keyPages[activePreset.id]} target="_blank" rel="noopener noreferrer">
           {zh ? `去 ${activePreset.name} 获取密钥` : `Get a key from ${name}${['qwen', 'doubao'].includes(activePreset.id) ? ' (Beijing)' : ''}`}
@@ -186,6 +208,7 @@ export function ProviderQuickSetup({
             const next = e.target.value;
             setApiKey(next);
             if (next.trim() !== key) {
+              setRefreshed(undefined);
               setIdentifying(true);
               setSaveError(null);
               // Preserve an explicit choice made before the first paste. A replacement
@@ -216,29 +239,34 @@ export function ProviderQuickSetup({
 
       {activePreset && (
         <div className="nw-provider-target">
-          <ModelCombobox lang={lang} value={model} provider="openai"
+          <ModelWithEffort lang={lang} value={model} provider="openai" effort={effort} effortTestId="quick-provider-effort"
             onChange={next => setModelOverride({ preset: activePreset.id, value: next })}
-            info={reuse ? report?.openai : undefined} preset={activePreset} testId="quick-provider-model"
+            info={info} preset={activePreset} testId="quick-provider-model"
             label={zh ? '选择模型（可选）' : 'Model (optional)'} disabled={disabled || saving || identifying} />
           <button
             type="button"
             className="nw-form-button primary"
             data-testid="quick-provider-save"
-            disabled={disabled || saving || (!key && !reuse) || identifying || Boolean(identifyError)}
+            disabled={!canConnect}
             onClick={() => void handleConfigure()}
           >
             {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
             {zh ? `使用 ${name}` : `Use ${name}`}
           </button>
+          <ConnectionActions lang={lang} testId="quick-provider-test" role="core" disabled={!canConnect}
+            draft={{ ...effort.draft, base_url: activePreset.base_url, custom_openai: false,
+              timeout: settings?.timeout, ...(reuse ? {} : { api_key: key }) }}
+            onRefresh={entry => setRefreshed({ preset: activePreset.id, info: entry })} />
           <p className="nw-form-help">
-            {zh ? `密钥保存在这台电脑。使用 AI 时，相关提问和资料片段会发给 ${name}。`
-              : `The key stays on this device until used. AI requests send your question and relevant excerpts to ${name}.`}
+            {zh ? `刷新和测试只向 ${name} 查询模型或发送一句测试消息，不带课件，不保存密钥。上课时，相关提问和资料片段会发给 ${name}。`
+              : `Refresh and Test contact ${name} without course files or saving your key. AI lessons share relevant questions and excerpts with ${name}.`}
           </p>
         </div>
       )}
       {!!saveError && <ConnectionRecovery lang={lang} error={saveError}
         onRecover={() => { setSaveError(null); keyField.current?.focus(); }}
         actionLabel={zh ? '检查设置' : 'Check settings'} />}
+      </>}
     </section>
   );
 }

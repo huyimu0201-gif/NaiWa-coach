@@ -717,7 +717,7 @@ def study(db, course, action, **kw):
     direct = action == "practice_reveal"
     if direct:
         if (
-            not sprint
+            (not sprint and c["coach_mode"] == "strict")
             or not 1 <= step <= 4
             or type(kw.get("id")) is not int
             or current != kw["id"]
@@ -938,6 +938,7 @@ def study(db, course, action, **kw):
         days=days,
         sprint=sprint,
         speedrun_available=sprint and 1 <= step <= 4,
+        can_reveal=(sprint or c["coach_mode"] == "free") and 1 <= step <= 4,
         tutor_mode="speedrun" if direct else "gated",
         score=int(score or 0),
         mistakes=sum(heat.values()),

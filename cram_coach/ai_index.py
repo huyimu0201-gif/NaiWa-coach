@@ -2,9 +2,11 @@
 
 from hashlib import sha256
 import json
+import re
 from threading import Event
 
-from . import cards, indexing, material_tier, outline, providers
+from . import cards, indexing, material_tier, outline, providers, structured
+from .providers.wire import error_code
 
 V5_SCHEMA = """
 CREATE TABLE ai_batches(
@@ -36,43 +38,61 @@ MIN_BATCH = 4
 class Unavailable(Exception):
     """Only fixed, safe messages may reach the UI."""
 
-    def __init__(self, reason, *, retry=False, split=False, limited=False):
+    def __init__(
+        self,
+        reason,
+        *,
+        retry=False,
+        split=False,
+        limited=False,
+        code="schema_parse",
+        raw="",
+    ):
         super().__init__(reason)
         self.retry = retry or split or limited
         self.split = split
         self.limited = limited
+        self.details = {"error_code": code}
+        # The model reply is separate from fixed diagnostics and is never
+        # written to a checkpoint. Do not publish reflected host paths.
+        if isinstance(raw, str) and not re.search(
+            r"(?<![\w.:/])/[a-zA-Z][\w.-]*(?=\s|$)", raw
+        ):
+            if safe := structured.raw_reply(raw):
+                self.details["raw_output"] = safe
 
     def delay(self, attempt):
         return RETRY_DELAYS[attempt] * (8 if self.limited else 1)
 
 
-def _provider_error(warning):
+def _provider_error(warning, code=None):
+    code = code or (error_code(warning) if warning else "offline")
+    issue = _provider_failure(warning or "", code)
+    issue.details["error_code"] = code
+    return issue
+
+
+def _provider_failure(warning, code):
     # Never include provider output, paths, endpoint URLs or exception details.
-    if not warning:
-        return Unavailable("索引模型处于 offline 模式")
-    if warning in ("HTTP 402", "CLI quota exhausted", "Quota exhausted"):
+    if code == "model_not_found":
+        return Unavailable("未找到选定的索引模型，请检查模型名称")
+    if code == "quota":
         return Unavailable("索引模型额度耗尽，请切换模型或补充额度")
-    if warning in (
-        "API key missing",
-        "CLI authentication required",
-        "HTTP 401",
-        "HTTP 403",
-    ):
+    if code == "auth":
         return Unavailable("索引模型认证失败或无访问权限，请检查登录状态或密钥")
-    if "blocked" in warning:
-        return Unavailable("资料含疑似指令，已阻止自动发送")
-    if warning in (
-        "CLI executable unavailable",
+    if code == "rate_limit":
+        return Unavailable("索引模型请求被限流，请稍后再试", limited=True)
+    if code == "timeout":
+        return Unavailable("索引模型请求超时", retry=True)
+    if code == "offline":
+        return Unavailable("索引模型处于 offline 模式")
+    if code == "not_installed" or warning in (
         "Invalid CLI path",
         "Invalid CLI filename",
     ):
         return Unavailable("找不到索引模型命令行程序，请检查安装和路径设置")
     if warning == "Invalid CLI model":
         return Unavailable("索引模型名称无效，请检查模型设置")
-    if warning in ("CLI timeout", "Request timeout", "HTTP 408", "HTTP 504"):
-        return Unavailable("索引模型请求超时", retry=True)
-    if warning in ("HTTP 429", "CLI rate limited"):
-        return Unavailable("索引模型请求被限流，请稍后再试", limited=True)
     if warning in ("Network error", "CLI network error"):
         return Unavailable("索引模型网络连接失败", retry=True)
     if warning in (
@@ -81,9 +101,9 @@ def _provider_error(warning):
         "Response truncated",
     ):
         return Unavailable("索引模型输出过长或被截断", split=True)
-    if warning in ("HTTP 413", "Context length exceeded"):
+    if code == "context_length" or warning == "HTTP 413":
         return Unavailable("索引模型输入过长", split=True)
-    if warning in ("Empty response", "Invalid response", "Invalid CLI response"):
+    if code in ("cli_protocol", "schema_parse") or warning == "Empty response":
         return Unavailable("索引模型返回空内容或格式无效", split=True)
     if warning.startswith("HTTP 5"):
         return Unavailable("索引模型服务暂时不可用", retry=True)
@@ -91,10 +111,12 @@ def _provider_error(warning):
         return Unavailable("索引模型拒绝请求，请检查模型和参数")
     if warning.startswith("CLI failed"):
         return Unavailable("索引模型命令行程序异常退出", retry=True)
+    if code == "transport" and not warning:
+        return Unavailable("索引模型连接中断", retry=True)
     return Unavailable("索引模型不可用，请检查服务和配置")
 
 
-def generate_json(data, payload, cancel, instruction):
+def generate_json(data, payload, cancel, instruction, *, details=None):
     try:
         response = providers.run(
             data, "index", payload, cancel, instruction=instruction
@@ -104,20 +126,71 @@ def generate_json(data, payload, cancel, instruction):
     except ConnectionError as exc:
         raise _provider_error("Network error") from exc
     except providers.Failed as exc:
-        raise _provider_error(str(exc)) from exc
+        raise _provider_error(str(exc), exc.code) from exc
     except Exception as exc:
-        raise Unavailable("索引模型不可用，请检查服务和配置") from exc
+        raise Unavailable("索引模型不可用，请检查服务和配置", code="transport") from exc
+    if response.get("partial"):
+        # An explicit interruption must never turn into a graph checkpoint,
+        # even if the visible prefix happens to be a complete JSON object.
+        exc = Unavailable(
+            "索引模型回复中断",
+            raw=response.get("text"),
+            code=response.get("error_code", "transport"),
+        )
+        exc.details["partial"] = True
+        raise exc
     if response["provider"] == "offline":
-        raise _provider_error(response.get("warning"))
+        raise _provider_error(response.get("warning"), response.get("error_code"))
     try:
-        return cards.parse_json(response.get("text"))
+        key = (
+            "assign"
+            if payload.get("protocol") == "course-v1"
+            and payload.get("stage") == "reduce"
+            else "concepts"
+        )
+        obj = structured.parse(response.get("text"), list_key=key)
     except ValueError as exc:
-        raise Unavailable("索引模型返回的 JSON 格式无效或被截断", split=True) from exc
+        raise Unavailable(
+            "索引模型返回的 JSON 格式无效或被截断", split=True, raw=response.get("text")
+        ) from exc
+    if details is not None:
+        details["raw_output"] = structured.raw_reply(response.get("text"))
+    return obj
 
 
-def _generate(data, payload, cancel, instruction):
-    obj = generate_json(data, payload, cancel, instruction)
-    return _validated(obj.get("concepts"), payload["pages"])
+def _generate(data, payload, cancel, instruction, *, repair=True):
+    details = {}
+    obj = generate_json(data, payload, cancel, instruction, details=details)
+    pages = payload["pages"]
+    try:
+        return _validated(obj.get("concepts"), pages)
+    except Unavailable as exc:
+        # A model may omit a few sources in an otherwise useful batch. Keep
+        # the reliable units, and ask for only the missing evidence once.
+        if (
+            repair
+            and isinstance(obj.get("concepts"), list)
+            and 0 < len(obj["concepts"]) <= len(pages) * 8
+        ):
+            accepted = _nodes(obj["concepts"], {p["id"] for p in pages})
+            seen = {pid for n in accepted for pid in n["pages"]}
+            missing = [p for p in pages if p["id"] not in seen]
+            if seen and missing:
+                try:
+                    additional = _generate(
+                        data,
+                        dict(payload, pages=missing),
+                        cancel,
+                        instruction,
+                        repair=False,
+                    )
+                except Unavailable as retry:
+                    if retry.details["error_code"] == "schema_parse":
+                        retry.retry = False  # Do not repay for the complete batch.
+                    raise
+                return _validated([*accepted, *additional], pages)
+        exc.details.update(details)
+        raise
 
 
 def _validated(nodes, pages):
@@ -232,25 +305,95 @@ def _batch(db, data, course, stage, pages, catalog, cancel, counts, pending):
     return process(pages)
 
 
+def prune_edges(nodes):
+    """Keep every valid dependency except back edges, preferring earlier topics.
+
+    Iterative DFS also handles long spirals without growing the Python stack.
+    Leave hand-authored graphs and outline.schedule's strict validator untouched.
+    """
+    by_name = {n["title"]: n for n in nodes}
+    done, active = set(), set()
+    stack = []
+
+    def visit(name):
+        active.add(name)
+        stack.append((name, iter(dict.fromkeys(by_name[name]["prereqs"]))))
+        by_name[name]["prereqs"] = []
+
+    for start in reversed(by_name):
+        if start in done:
+            continue
+        visit(start)
+        while stack:
+            name, parents = stack[-1]
+            parent = next(parents, None)
+            if parent is None:
+                stack.pop()
+                done.add(name)
+                active.remove(name)
+            elif parent in by_name and parent not in active:
+                by_name[name]["prereqs"].append(parent)
+                if parent not in done:
+                    visit(parent)
+
+
+def _nodes(nodes, allowed):
+    if not isinstance(nodes, list) or not nodes or len(nodes) > len(allowed) * 8:
+        raise ValueError("Invalid graph")
+    merged = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        try:
+            title = structured.clean_field(node.get("title"))
+            chapter = structured.clean_field(node.get("chapter"))
+            section = structured.clean_field(node.get("section") or chapter)
+            stars = structured.integer(node.get("stars", 2))
+        except ValueError:
+            continue
+        if (
+            indexing.generic(chapter)
+            or max(map(len, (title, chapter, section))) > 240
+            or not 1 <= stars <= 3
+        ):
+            continue
+        values = node.get("pages", node.get("page_ids", []))
+        pages = []
+        for value in values if isinstance(values, list) else [values]:
+            try:
+                pid = structured.integer(value)
+            except ValueError:
+                continue
+            if pid in allowed and pid not in pages:
+                pages.append(pid)
+        if not pages:
+            continue
+        parents = node.get("prereqs", node.get("prerequisites", []))
+        if not isinstance(parents, list):
+            parents = [parents]
+        parents = [p.strip() for p in parents if isinstance(p, str)]
+        item = dict(
+            title=title,
+            chapter=chapter,
+            section=section,
+            stars=stars,
+            pages=pages,
+            prereqs=parents,
+        )
+        indexing._combine(merged, [item], allowed)
+    for node in merged.values():
+        node["pages"] = list(dict.fromkeys(node["pages"]))
+    return list(merged.values())
+
+
 def validate_batch(nodes, pages):
-    """Apply the same citation and graph checks to transient and durable cache entries."""
+    """Apply the same citation and graph checks to transient and durable entries."""
     allowed = {p["id"] for p in pages}
-    indexing._combine({}, nodes, allowed)
-    if len(nodes) > len(pages) * 8 or any(
-        len(n["prereqs"]) > 64 or len(n["pages"]) > len(pages) for n in nodes
-    ):
-        raise ValueError("Excessive graph")
+    nodes = _nodes(nodes, allowed)
     if {p for n in nodes for p in n["pages"]} != allowed:
         raise ValueError("Incomplete page coverage")
-    # JSON escape sequences can produce lone surrogates that SQLite cannot store.
-    for node in nodes:
-        for key in ("title", "chapter", "section"):
-            node.get(key, "").encode("utf8")
-        if indexing.generic(node["chapter"]) or providers.suspicious(node):
-            raise ValueError("Invalid subject label")
-    names = {n["title"] for n in nodes}
-    if any(set(n["prereqs"]) - names for n in nodes):
-        raise ValueError("Unknown prerequisite")
+    indexing._combine({}, nodes, allowed)
+    prune_edges(nodes)
     outline.schedule(
         [
             dict(
@@ -264,8 +407,7 @@ def validate_batch(nodes, pages):
         ],
         False,
     )
-    fields = ("title", "chapter", "section", "stars", "pages", "prereqs")
-    return [{k: n[k] for k in fields if k in n} for n in nodes]
+    return nodes
 
 
 def _summaries(db, course):
@@ -303,7 +445,7 @@ def build(db, data, course, args, progress=None, cancel=None):
         if cancel.is_set():
             raise ValueError("Cancelled")
 
-    def fallback(warning, *, paused=False):
+    def fallback(warning, *, paused=False, **details):
         if cancel.is_set():
             raise ValueError("Cancelled")
         result = indexing.build(db, course, "auto", progress)
@@ -313,6 +455,7 @@ def build(db, data, course, args, progress=None, cancel=None):
             warning=warning,
             trace=trace,
             paused=paused,
+            **details,
             **counts,
         )
 
@@ -355,6 +498,7 @@ def build(db, data, course, args, progress=None, cancel=None):
             f"{exc}，已回退到本地自动分章。"
             "已保存成功批次，恢复或切换模型后再次选择 AI 分章即可继续。",
             paused=True,
+            **exc.details,
         )
 
     check("publish", 0, 1)
@@ -363,7 +507,10 @@ def build(db, data, course, args, progress=None, cancel=None):
         if _summaries(db, course) != pages:
             raise ValueError("Sources changed while indexing")
         result = outline.replace(
-            db, course, list(merged.values()), {p["id"] for p in pages}
+            db,
+            course,
+            validate_batch(list(merged.values()), pages),
+            {p["id"] for p in pages},
         )
         db.executemany(
             """UPDATE OR REPLACE ai_batches SET stage=?,digest=?

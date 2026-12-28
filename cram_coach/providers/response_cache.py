@@ -39,10 +39,11 @@ def digest(value):
 def key(task, route, model, source, policy, target, effort, image):
     # The random fence nonce is a transport detail, never a semantic input.
     # Hash binary image content; identifiers and filename alone are insufficient.
-    attachment = (image[0], sha256(image[1]).hexdigest()) if image is not None else None
+    images = image if isinstance(image, list) else [image] if image is not None else []
+    attachment = [(mime, sha256(raw).hexdigest()) for mime, raw in images]
     return (
         task,
-        route + ":" + model,
+        digest((route, model)),
         digest((source, attachment)),
         digest(("v1", policy, target, effort)),
     )
@@ -129,7 +130,7 @@ def _write(data, identity, text):
 def _valid(text, task, source, instruction):
     if not isinstance(text, str) or not text.strip() or "\0" in text:
         return False
-    if "<<<MATERIAL" in text or len(text.encode()) > 2_000_000:
+    if "<<<MATERIAL" in text or "[redacted]" in text or len(text.encode()) > 2_000_000:
         return False
     if "json" not in instruction.lower():
         return True
@@ -137,6 +138,11 @@ def _valid(text, task, source, instruction):
 
     try:
         result = cards.parse_json(text)
+        if not isinstance(result, dict) or any(
+            result.get(key)
+            for key in ("error", "error_code", "partial", "degraded", "fallback")
+        ):
+            return False
         if task == "generate" and "pages" in source:
             cards.validate_questions(result["questions"], source["pages"])
         elif task in ("teach", "rethink") and "pages" in source:

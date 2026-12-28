@@ -12,6 +12,7 @@ from . import (
     engine,
     evidence,
     learn,
+    legal_freshness,
     lenses,
     lens_context,
     mastery,
@@ -19,6 +20,7 @@ from . import (
     priority,
     problem_first,
     providers,
+    question_quality,
     retrieval,
     rubric,
     sprint,
@@ -111,7 +113,7 @@ def sources(db, data, node, selected, query, *, allow_empty=False, hops=None):
         query,
         cid=node["id"],
         selected=selected,
-        budget=providers.settings(data)["context_limit"],
+        budget=providers.context_budget(data, "tutor_start"),
         hops=hops,
     )
     if not pages and not allow_empty:
@@ -132,7 +134,7 @@ def example(db, node, pages, rule):
         ORDER BY (label='') DESC, frequency DESC,id LIMIT 1""",
             (node["course"], p["id"], node["id"]),
         ).fetchone()
-        if q and q["label"] != OCR_LABEL and q["stem"] in p["body"]:
+        if q and q["label"] != OCR_LABEL and question_quality.valid(q) and q["stem"] in p["body"]:
             keys = re.findall(r"[A-Za-z0-9]+|[一-鿿]{2,6}", q["stem"])[:4]
             problem = f"{q['label']} {q['stem']}\n{q['options']}\n关键词：{'、'.join(keys)} {engine.citation(p)}"
             why = q["analysis"] or "将已知条件逐项代入，再看结论是否符合题意。"
@@ -253,7 +255,13 @@ def make_lesson(db, data, course, args, ask):
     pages, truncated, saved = sources(
         db, data, node, args.get("pages"), query, allow_empty=by_problem, hops=hops
     )
-    if by_problem and (
+    law_version = legal_freshness.fingerprint(db, course, node["id"])
+    if law_version:
+        # Saved cards and original bank answers can refer to a superseded version.
+        saved = None
+        pages = legal_freshness.teaching_sources(db, course, node["id"], pages)
+        pages = [p for p in pages if not p.get("metadata_only")]
+    if by_problem and not law_version and (
         q := problem_first.representative(
             db, node, args.get("pages"), timezone=args.get("timezone")
         )
@@ -265,12 +273,14 @@ def make_lesson(db, data, course, args, ask):
         raise LookupError("No source text")
     p = pages[0]
     rule, excerpt = _focus(p, query)
+    if p.get("legal_update"):
+        rule = p["body"][:240]
     ops = None
     if template == "cybersec_ops":
         ops = teaching_blocks.operations(p, rule, node["chapter"])
     citation = engine.citation(p)
     problem, solution, qid, qpid = example(
-        db, node, [p for p in pages if p.get("hop") != 2], rule
+        db, node, [] if law_version else [p for p in pages if p.get("hop") != 2], rule
     )
     material = dict(
         topic=node["title"],
@@ -282,6 +292,7 @@ def make_lesson(db, data, course, args, ask):
     )
     result = ask(
         cards.INSTRUCTIONS["teach"]
+        + (legal_freshness.INSTRUCTION if law_version else "")
         + "微测须考查迁移，答案需简短且只出现在答案字段，hint 只给出解题关键步骤。"
         + "另增加字符串字段 example_prompt，只写例题题干和关键词，绝不包含解法。"
         + "原 example 字段写该题分步解法与每步采分依据。",
@@ -319,6 +330,7 @@ def make_lesson(db, data, course, args, ask):
                 raise ValueError("Check answer already visible in lesson")
     reference = cards._CITE.search(card["definition"])
     lesson = dict(
+        legal_version=law_version,
         question_id=qid,
         question_page=qpid,
         card=card,
@@ -703,8 +715,9 @@ def _latest_interactive(db, course, cid, *, legacy=False):
     return db.execute(
         """SELECT id, status FROM tutor_sessions WHERE course=? AND concept_id=?
            AND mode='interactive' AND (NOT ? OR json_extract(lesson_json,'$.flow') IS NOT 'live')
+           AND coalesce(json_extract(lesson_json,'$.legal_version'),'')=?
            ORDER BY id DESC LIMIT 1""",
-        (course, cid, legacy),
+        (course, cid, legacy, legal_freshness.fingerprint(db, course, cid)),
     ).fetchone()
 
 
@@ -773,7 +786,7 @@ def _lens_followup(
     if response.get("error"):
         return [], response
     step = session["current_step"]
-    meta = {k: v for k, v in response.items() if k not in ("content", "trace")}
+    meta = {k: v for k, v in response.items() if k not in ("content", "trace", "raw_output", "error_code", "partial")}
     meta["_trace"] = response["trace"]
     return [
         dict(
@@ -850,6 +863,11 @@ def dispatch(
             offline=local_only or bool(args.get("offline")),
         )
         route.update(provider=result["provider"], warning=result.get("warning", ""))
+        if result.get("error_code"):
+            route["error_code"] = result["error_code"]
+        if result.get("partial"):
+            route.update(provider="offline", partial=True, raw_output=result.get("raw_output", ""))
+            return None
         if result["provider"] != "offline" and not cancel.is_set():
             memory_trace.extend(evidence.trace(dict(memory=context)))
             try:
@@ -895,7 +913,7 @@ def dispatch(
             raise ValueError(
                 "Speedrun requires a problem and an exam today or tomorrow"
             )
-        mode = args.get("mode", "interactive" if strict or by_problem else "quick_card")
+        mode = args.get("mode", "interactive")
         if mode not in ("interactive", "quick_card") or type(args["id"]) is not int:
             raise ValueError("Invalid tutorial options")
         quick = mode == "quick_card"
@@ -939,6 +957,8 @@ def dispatch(
         session, lesson, previous = load(db, course, sid)
         if lesson.get("flow") == "live":
             raise ValueError("Use tutor_live")
+        if lesson.get("legal_version", "") != legal_freshness.fingerprint(db, course, session["concept_id"]):
+            raise ValueError("Syllabus changed. Reopen the lesson.")
         db.commit()
         providers.status("evidence", evidence_hops=lesson.get("evidence_hops", []))
         if args.get("last_turn_id", previous[-1]["id"]) != previous[-1]["id"]:
@@ -981,6 +1001,8 @@ def dispatch(
         raise ValueError("Refresh stale mode")
     cid = session["concept_id"]
     learn.topic(db, course, cid)
+    if lesson.get("legal_version", "") != legal_freshness.fingerprint(db, course, cid):
+        raise ValueError("Syllabus changed. Reopen the lesson.")
     from . import learning_evidence, verification
 
     if lesson.get("flow") == "problem_first":

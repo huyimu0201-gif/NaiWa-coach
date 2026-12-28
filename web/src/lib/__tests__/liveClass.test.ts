@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { classroomTurns, livePacer } from '../liveClass';
-import type { TutorTurn } from '../types';
+import { classroomTurns, livePacer, unsavedStream } from '../liveClass';
+import type { TutorTurn, TutorResponse } from '../types';
 
 describe('Live classroom', () => {
   it('moves the local handout into history and keeps only the current visit on make-up', () => {
@@ -22,20 +22,32 @@ describe('Live classroom', () => {
     expect(pending.size).toBe(0);
     pacer.push('一💡二');
     pacer.push('三四五六七八九');
-    pacer.finish(() => finishes++);
     expect(pending.size).toBe(1);
-    for (let i = 0; i < 40 && pending.size; i++) {
-      const [n, frame] = [...pending][0];
-      pending.delete(n);
-      frame(40 * i);
-    }
-    expect(text[0]).toBe('一💡');
-    expect(text.at(-1)).toBe('一💡二三四五六七八九');
+    const [n, frame] = [...pending][0];
+    pending.delete(n);
+    frame(10);
+    expect(text).toEqual(['一💡二三四五六七八九']);
+    const burst = '讲解💡'.repeat(120000);
+    pacer.push(burst);
+    pacer.finish(() => finishes++);
+    expect(text.at(-1)).toBe('一💡二三四五六七八九' + burst);
     expect(finishes).toBe(1);
     expect(pending.size).toBe(0);
-    pacer.push('断开');
     pacer.clear();
+    pacer.push('断开');
+    expect(pacer.text()).toBe('断开');
+    pacer.clear();
+    expect(pacer.text()).toBe('');
     expect(pending.size).toBe(0);
+  });
+
+  it('keeps partial text across errors, offline fallback and absent final envelopes without duplicating saved answers', () => {
+    const partial = 'Consider the source (Lab p.3)';
+    const saved = { turns: [{ role: 'assistant', content: partial + '…' }] } as TutorResponse;
+    expect(unsavedStream(partial)).toBe(partial);
+    expect(unsavedStream(partial, { provider: 'offline', turns: [] } as unknown as TutorResponse)).toBe(partial);
+    expect(unsavedStream(partial, saved)).toBe('');
+    expect(unsavedStream(partial, { raw_output: partial } as TutorResponse)).toBe('');
   });
 
   it('respects reduced motion without scheduling a single frame', () => {

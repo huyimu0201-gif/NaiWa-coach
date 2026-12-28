@@ -21,7 +21,7 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.path == "/api/chat"
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        content = req["messages"][0]["content"]
+        content = req["messages"][-1]["content"]
         material = json.loads(
             content.split("<<<MATERIAL ")[1]
             .split("\n", 1)[1]

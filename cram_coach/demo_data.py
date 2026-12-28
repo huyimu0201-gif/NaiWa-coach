@@ -185,7 +185,7 @@ def demo(db, course=""):
         if course and name != course:
             continue
         added = db.execute(
-            "INSERT OR IGNORE INTO courses(name,template,exam,mode,weights) VALUES (?,?,?,?,?)",
+            "INSERT OR IGNORE INTO courses(name,template,exam,mode,weights,coach_mode) VALUES (?,?,?,?,?,'free')",
             (
                 name,
                 template,

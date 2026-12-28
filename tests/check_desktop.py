@@ -6,6 +6,7 @@ The test owns just its temporary library, Win32 window and descendant PIDs.
 """
 
 import argparse
+from contextlib import closing
 import ctypes as ct
 from ctypes import wintypes as wt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -107,6 +109,27 @@ def check_window(hwnd):
     assert user.AreDpiAwarenessContextsEqual(dpi, wt.HANDLE(-4)), dpi
 
 
+def quit_window(hwnd):
+    # The accessible Alt+Space menu and the notification-area menu share the
+    # same Quit handler. Clicking X intentionally leaves the app in the tray.
+    user = ct.windll.user32
+    user.GetSystemMenu.restype = wt.HMENU
+    menu = wt.HMENU(user.GetSystemMenu(hwnd, False))
+    assert menu and user.GetMenuState(menu, 0x7110, 0) != -1
+    assert user.PostMessageW(hwnd, 0x112, 0x7110, 0)
+
+
+def hide_window(hwnd):
+    user = ct.windll.user32
+    # Use exactly the X button's SC_CLOSE. A raw external WM_CLOSE maps to
+    # TaskManagerClosing in WinForms, a separate request to terminate the app.
+    assert user.PostMessageW(hwnd, 0x112, 0xF060, 0)
+    deadline = time.monotonic() + 5
+    while user.IsWindowVisible(hwnd) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert user.IsWindow(hwnd) and not user.IsWindowVisible(hwnd)
+
+
 def check_picker(folder):
     """Exercise the native bridge with a disposable local page and Cancel."""
     cancelled = Event()
@@ -156,8 +179,9 @@ def check_picker(folder):
             print("Native pickFolder() opened and returned null on cancellation")
         finally:
             owned = descendants(proc.pid, processes())
-            for hwnd, _, _, _ in windows({proc.pid}):
-                ct.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
+            for hwnd, _, _, title in windows({proc.pid}):
+                if title.startswith("NaiWa Coach"):
+                    quit_window(hwnd)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -229,11 +253,14 @@ def start_model(exe, port, pid, owned):
         if all(path.is_file() and path.stat().st_size for path in markers):
             break
         time.sleep(0.04)
+    model_tree = set()
     for marker in markers:
         model, console = map(int, marker.read_text().split())
         assert model in owned and model in processes()
         assert console == 0, console
+        model_tree.add(model)
     print("Model CLI and child running without a console at window close")
+    return model_tree
 
 
 def smoke(exe, folder, *, check_cli=False):
@@ -294,16 +321,35 @@ def smoke(exe, folder, *, check_cli=False):
         )
         with build_opener(ProxyHandler({})).open(req, timeout=5) as response:
             assert json.load(response) == {"courses": []}
-        if check_cli:
-            start_model(model, port, proc.pid, owned)
-        assert ct.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)  # WM_CLOSE
+        background = start_model(model, port, proc.pid, owned) if check_cli else set()
+        hide_window(hwnd)
+        assert proc.poll() is None and listener(owned) == port
+        with build_opener(ProxyHandler({})).open(req, timeout=5) as response:
+            assert json.load(response) == {"courses": []}
+        assert background.issubset(processes()), "Hiding interrupted the active model"
+        subprocess.run([exe], cwd=folder, env=env, timeout=25, check=True)
+        assert ct.windll.user32.IsWindowVisible(hwnd)
+        assert not ct.windll.user32.IsIconic(hwnd)
+        assert listener(owned) == port
+        print("Close hid the window. Relaunch restored the same HWND and listener")
+        hide_window(hwnd)
+        owned.update(descendants(proc.pid, processes()))
+        quit_window(hwnd)
         assert proc.wait(timeout=15) == 0
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and owned.intersection(processes()):
             time.sleep(0.1)
         assert not owned.intersection(processes())
         assert listener(owned) is None
+        with closing(socket.socket()) as check:
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            check.bind(("127.0.0.1", port))
+            check.listen()
         db = folder / ".naiwa-coach" / "study.sqlite"
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.rollback()
         db.rename(db.with_suffix(".unlocked"))
         print(
             "GUI subsystem, native frame/icon, PerMonitorV2, WebView2, redirected CLI OK"

@@ -9,7 +9,7 @@ import { apiPost, ApiError, getMediaUrl } from '@/lib/api';
 import { useTeacher } from '@/lib/teacher';
 import { canReadScans } from '@/components/preferences/modelPrivacy';
 import { EMPTY_ASSETS } from '@/lib/assets';
-import { isVerifiedMastery, MASTERY_LEVELS, MISTAKE_TAGS, TUTOR_STEPS } from '@/lib/i18n';
+import { isVerifiedMastery, MISTAKE_TAGS, TUTOR_STEPS } from '@/lib/i18n';
 import { computeWorkspaceState } from '@/lib/streamStability';
 import { registerLittleSourceText } from '@/lib/littleSource';
 import { ConceptEditModal, warmOverlay } from '@/lib/overlayModules';
@@ -22,7 +22,7 @@ import { isConceptValidForCourse, resolveTutorCompletionOutcome, shouldPreserveT
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import type {
   CoachMode, ConceptCard, ConceptDetail, ConceptSummary, IngestStats, Lang, LensMeta, MasteryLevel,
-  MediaItem, MistakeTag, OutlineResponse, PageRecord, SettingsConfig, TreeResponse, TutorResponse, TutorTurn,
+  MediaItem, MistakeTag, OutlineResponse, PageRecord, SettingsConfig, StudyIntake, TreeResponse, TutorResponse, TutorTurn,
 } from '@/lib/types';
 import { LensSelector } from '@/components/LensSelector';
 import { useRecallClock } from '@/components/RecallControls';
@@ -32,7 +32,10 @@ import { useSourceLayout } from '@/lib/useSourceLayout';
 import { HandwritingInput, StudySteps } from '@/components/StudyPrimitives';
 import { TeachingBlockView, TutorVisualBar } from '@/components/TutorBlocks';
 import { TutorOutline } from '@/components/TutorOutline';
+import { CatalogWindow } from '@/components/CatalogWindow';
+import LegalFreshness from '@/components/LegalFreshness';
 import { LiveClassroom } from '@/components/LiveClassroom';
+import { selfRatings } from '@/components/StudyControls';
 import { TutorTranscript } from '@/components/TutorTranscript';
 import { useAttemptDraft } from '@/lib/useAttemptDraft';
 import { DraftSlot, useDraft } from '@/components/ui/DraftSlot';
@@ -58,6 +61,7 @@ export interface TutorViewProps {
   onSelectConcept: (id: number) => void;
   onRefreshOutline: () => Promise<void>;
   onDataChanged?: () => void;
+  onIntakeSaved?: (intake: StudyIntake) => void;
   onLiveActivityChange?: (active: boolean) => void;
   onStartPracticeForConcept: (conceptId: number) => void;
   onJumpToFsrs: () => void;
@@ -110,6 +114,7 @@ export function TutorView({
   onSelectConcept,
   onRefreshOutline,
   onDataChanged,
+  onIntakeSaved,
   onLiveActivityChange,
   onStartPracticeForConcept,
   onJumpToFsrs,
@@ -211,14 +216,17 @@ export function TutorView({
   }, [outline]);
 
   const treeVersion = useRef(0);
+  const treeRequest = useRef<AbortController | null>(null);
   const loadTree = useCallback(async () => {
     const version = ++treeVersion.current;
+    treeRequest.current?.abort();
+    const { signal } = treeRequest.current = new AbortController();
     if (!course) return;
     try {
       const receive = (tree: TreeResponse) => {
         if (version === treeVersion.current) setTree(tree);
       };
-      receive(await apiPost<TreeResponse>('tree', { course }, receive));
+      receive(await apiPost<TreeResponse>('tree', { course }, receive, signal));
     } catch {
       if (version === treeVersion.current) setTree(null);
     }
@@ -226,6 +234,7 @@ export function TutorView({
 
   useEffect(() => {
     loadTree();
+    return () => { treeVersion.current++; treeRequest.current?.abort(); };
   }, [loadTree, outline, dataVersion]);
 
   const [reload, setReload] = useState(0);
@@ -291,7 +300,7 @@ export function TutorView({
       }
       // The first three gates form a single timed attempt. A transfer
       // problem starts its own clock and must not inherit the previous draft.
-      const key = `${course}:${session.id}:${session.current_step}`;
+      const key = `${course}:${session.id}:${session.current_step}:${res.live?.check.check_id ?? ''}`;
       if (stepTimerKey.current !== key) {
         stepTimerKey.current = key;
         solveClock.reset();
@@ -356,23 +365,25 @@ export function TutorView({
     setSelectedPrereqId('');
     setHighlightCite(null);
     setQuickChecksState({});
+    const controller = new AbortController();
+    const { signal } = controller;
 
     async function resume(id: number): Promise<TutorResponse | { read_only: true }> {
       if (!problemLab) return apiPost<TutorResponse | { read_only: true }>('tutor_live', {
         course, id, allow_read_only: true,
-      });
-      return apiPost<TutorResponse>('lesson_start', { course, id, tutor_mode: 'gated', resume_lab: true });
+      }, undefined, signal);
+      return apiPost<TutorResponse>('lesson_start', { course, id, tutor_mode: 'gated', resume_lab: true }, undefined, signal);
     }
 
     (async () => {
       try {
         const pending = pendingSessionId
-          ? await apiPost<TutorResponse>('tutor_state', { course, session_id: pendingSessionId })
+          ? await apiPost<TutorResponse>('tutor_state', { course, session_id: pendingSessionId }, undefined, signal)
           : null;
         if (stale()) return;
         const id = pending?.session.concept_id ?? selectedConceptId;
         if (id === null) return;
-        const detail = await apiPost<ConceptDetail>('concept', { course, id });
+        const detail = await apiPost<ConceptDetail>('concept', { course, id, metadata_only: true }, undefined, signal);
         if (stale()) return;
         const response = pending ?? await resume(id);
         if (stale() || !response) return;
@@ -393,7 +404,7 @@ export function TutorView({
         }
       }
     })();
-    return () => { epoch.current++; };
+    return () => { epoch.current++; controller.abort(); };
   }, [course, selectedConceptId, pendingSessionId, valid, reload, closeSource, problemLab]);
 
   const lastTurnId = tutor?.turns.length ? tutor.turns[tutor.turns.length - 1].id : undefined;
@@ -408,7 +419,7 @@ export function TutorView({
   useAttemptDraft({
     type: 'tutor', course, clock: solveClock, store: replyTextDraft,
     attempt: !tutor ? undefined : tutor.session.status === 'active'
-      ? tutor.live ? [tutor.session.id, tutor.session.current_step, tutor.live.phase,
+      ? tutor.live ? [tutor.session.id, tutor.session.current_step, tutor.live.check.check_id, tutor.live.phase,
           tutor.turns.reduce((id, turn) => turn.meta.phase === 'answer' ? turn.id : id, 0)].join('/')
       : [tutor.session.id, tutor.session.current_step, problemPhase, tutor.turns.reduce((id, turn) => turn.role === 'user' ? turn.id : id, 0)].join('/')
       : null,
@@ -512,7 +523,6 @@ export function TutorView({
       }
       applyTutorResponse(res);
       if (action === 'tutor_reply') refocus.current = true;
-      if (action === 'tutor_followup') setFollowupOpen(false);
       const crossedGate = action === 'tutor_reply' && !inDetour && (
         tutor.session.current_step === 5 || tutor.session.current_step === 2 || problemPhase === 'solve'
       );
@@ -792,7 +802,8 @@ export function TutorView({
     return detail?.card ?? null;
   }, [tutor, detail]);
 
-  const pagesForMd: PageRecord[] = detail?.pages ?? [];
+  const pagesForMd: PageRecord[] = useMemo(() => (detail?.pages ?? []).map(page =>
+    ({ ...page, body: page.body ?? page.snippet ?? '' })), [detail?.pages]);
   const currentConceptPrereqs = useMemo(() => {
     const ids = detail?.concept.prereqs ?? [];
     return ids.map((id) => conceptMap.get(id)).filter((x): x is ConceptSummary => Boolean(x));
@@ -830,6 +841,15 @@ export function TutorView({
     }
   };
 
+  const chooseOutlineTopic = useCallback((id: number) => {
+    onSelectConcept(id);
+    setOutlineMobileOpen(false);
+  }, [onSelectConcept]);
+  const editOutlineTopic = useCallback((summary: ConceptSummary) => {
+    setOutlineMobileOpen(false);
+    setEditMounted(true);
+    setEditingConcept(summary);
+  }, []);
   const renderOutlineContent = (onClose?: () => void) => (
     <TutorOutline
       course={course}
@@ -838,15 +858,8 @@ export function TutorView({
       outline={outline}
       conceptMap={conceptMap}
       selected={selectedConceptId}
-      onChoose={id => {
-        onSelectConcept(id);
-        setOutlineMobileOpen(false);
-      }}
-      onEdit={summary => {
-        setOutlineMobileOpen(false);
-        setEditMounted(true);
-        setEditingConcept(summary);
-      }}
+      onChoose={chooseOutlineTopic}
+      onEdit={editOutlineTopic}
       onClose={onClose}
       onIndex={handleReindexLocal}
       onMerge={handleMergeOutline}
@@ -1103,6 +1116,12 @@ export function TutorView({
           </button>
         )}
         <div className="study-sheet" ref={bodyRef}>
+          {!loadingTutor && !checkingState && selectedConceptId && detail &&
+            <LegalFreshness key={`law:${selectedConceptId}`} course={course} lang={lang} conceptId={selectedConceptId}
+              onChange={() => { loadedConceptKeyRef.current = null; setReload(n => n + 1); }} />}
+          {!loadingTutor && !checkingState && selectedConceptId && detail?.has_more &&
+            <CatalogWindow key={`catalog:${selectedConceptId}`} course={course} conceptId={selectedConceptId} lang={lang}
+              onOpen={handleOpenCitation} />}
           {loadingTutor ? (
             <div className="study-loading" role="status">
               <Loader2 size={18} className="animate-spin" />{zh ? '正在读取学习进度…' : 'Loading lesson…'}
@@ -1155,6 +1174,7 @@ export function TutorView({
               onNextTopic={nextMainTopic ? () => onSelectConcept(nextMainTopic.id) : undefined}
               onCheckingChange={setCheckingState}
               onLiveActivityChange={onLiveActivityChange}
+              onIntakeSaved={onIntakeSaved}
               studyStatus={conceptMap.get(selectedConceptId ?? -1) ?? detail?.concept}
               onOpenLanPairing={onOpenLanPairing}
               onOpenAudioBrief={onOpenAudioBrief}
@@ -1546,7 +1566,7 @@ export function TutorView({
                                 )}
                               >
                                 <option value="">{zh ? '掌握度（自动）' : 'Mastery (auto)'}</option>
-                                {MASTERY_LEVELS.map(m => <option key={m.level} value={m.level}>{m[lang]}</option>)}
+                                {selfRatings.map(m => <option key={m.level} value={m.level}>{m[lang]}</option>)}
                               </select>
                             )}
                             <select
@@ -1829,6 +1849,7 @@ export function TutorView({
                   const updated = await apiPost<ConceptDetail>('concept', {
                     course,
                     id: selectedConceptId,
+                    metadata_only: true,
                   });
                   setDetail(updated);
                 } catch {

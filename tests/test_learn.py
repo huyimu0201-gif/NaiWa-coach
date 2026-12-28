@@ -133,8 +133,12 @@ def test_graph(orbit, monkeypatch):
         "extra",
     ]
     graph[0]["prereqs"] = ["core"]
-    assert "error" in model(orbit.data, "merge", "Orbit")
-    assert orbit("panorama") == view
+    repaired = model(orbit.data, "merge", "Orbit")
+    assert repaired["repaired"] and "core" in repaired["raw_output"]
+    view = orbit("panorama")
+    nodes = {n["title"]: n for n in view["concepts"]}
+    assert not nodes["base"]["prereqs"]
+    assert nodes["core"]["prereqs"] == [nodes["base"]["id"]]
     graph[0].update(prereqs=[], pages=[999])
     assert "error" in model(orbit.data, "merge", "Orbit")
     assert orbit("panorama") == view

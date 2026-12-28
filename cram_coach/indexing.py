@@ -8,7 +8,7 @@ import re
 from threading import Event
 import unicodedata
 
-from . import cards, learn, material_tier, outline, providers
+from . import cards, course_cache, learn, material_tier, outline, priority, providers
 from .db import connect
 from .ingest import OCR_LABEL
 
@@ -413,15 +413,30 @@ def build(db, course, mode="auto", progress=None):
 
 
 def tree(db, course):
+    exam, mode = db.execute(
+        "SELECT exam,study_mode FROM courses WHERE name=?", (course,)
+    ).fetchone()
+    days = priority.exam_days(exam)
+    emergency = days is not None and 0 <= days <= 3
+    return course_cache.snapshot(
+        db, course, "tree", (emergency,), lambda: _tree(db, course, emergency, mode)
+    )
+
+
+def _tree(db, course, emergency, mode):
+    # Navigation needs ordered IDs and headings, not placement, quiz
+    # reservations, verification state or chapter coverage.
     chapters = {}
     mapped = defaultdict(list)
     for cid, pid in db.execute(
-        """SELECT m.concept_id,m.page_id FROM concept_pages m
-            JOIN active_pages p ON p.id=m.page_id WHERE p.course=? ORDER BY m.position,m.page_id""",
+        """SELECT m.concept_id,m.page_id FROM concepts c
+           JOIN concept_pages m ON m.concept_id=c.id
+           JOIN active_pages p ON p.id=m.page_id AND p.course=c.course
+           WHERE c.course=? AND c.active ORDER BY c.id,m.position,m.page_id""",
         (course,),
     ):
         mapped[cid].append(pid)
-    for node in outline.overview(db, course)["concepts"]:
+    for node in outline.schedule(outline._nodes(db, course), emergency, mode):
         sections = chapters.setdefault(node["chapter"], {})
         concepts = sections.setdefault(node["section"] or node["chapter"], [])
         concepts.append(
@@ -512,7 +527,7 @@ def merge(data, course, cancel, args):
         mapped = {}
         ids = set()
         with closing(connect(data)) as db:
-            from . import ai_index, course_compiler
+            from . import ai_index, course_compiler, structured
 
             size = db.execute(
                 "SELECT count(*) FROM active_pages WHERE course=?", (course,)
@@ -548,10 +563,10 @@ def merge(data, course, cancel, args):
                     + "根据全课 vocabulary 及已编 catalog 统一命名。禁用资料类型、文件名和目录名作章节。",
                     offline=bool(args.get("offline")),
                 )
-                if result["provider"] == "offline" or cancel.is_set():
+                if result["provider"] == "offline" or result.get("partial") or cancel.is_set():
                     return result
                 allowed = {p["id"] for p in pages}
-                nodes = cards.parse_json(result["text"]).get("concepts")
+                nodes = structured.parse(result["text"], list_key="concepts").get("concepts")
                 _combine(mapped, nodes, allowed)
                 if any(generic(n["chapter"]) or providers.suspicious(n) for n in nodes):
                     raise ValueError("Invalid subject label")
@@ -564,10 +579,20 @@ def merge(data, course, cancel, args):
                 raise ValueError("Course changed during merge")
             if cancel.is_set():
                 return dict(error="Cancelled")
-            result["data"] = outline.replace(db, course, list(mapped.values()), ids)
+            nodes = list(mapped.values())
+            edges = [n["prereqs"][:] for n in nodes]
+            ai_index.prune_edges(nodes)
+            if edges != [n["prereqs"] for n in nodes]:
+                result.update(
+                    warning="已略过循环或缺少对应考点的先修关系，请核对原文。",
+                    raw_output=providers.safe_output(result.get("text")),
+                    repaired=True,
+                )
+            result["data"] = outline.replace(db, course, nodes, ids)
             if cancel.is_set():
                 db.rollback()
                 return dict(error="Cancelled")
     except (ValueError, TypeError, KeyError, AttributeError):
+        result.update(error_code="schema_parse", raw_output=providers.safe_output(result.get("text")))
         result["error"] = "章节结构无效、引用不匹配或资料已变化，原目录已保留。"
     return result

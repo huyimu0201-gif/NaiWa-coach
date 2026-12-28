@@ -12,6 +12,7 @@ import { toast } from '@/components/ui/sonner';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { StudentStart } from '@/components/StudentStart';
 import { TeacherContext, useTeacherAccess } from '@/lib/teacher';
+import LegalFreshness from '@/components/LegalFreshness';
 import { WorkspacePanels } from '@/components/WorkspacePanels';
 import { WorkspaceFrame } from '@/components/WorkspaceFrame';
 import { DashboardView as DashboardViewComponent } from '@/views/DashboardView';
@@ -84,6 +85,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [dataVersion, setDataVersion] = useState(0);
   // Monotonic course request guard prevents stale cross-course responses (P1-03)
   const courseReqRef = useRef(0);
+  const courseRequest = useRef<AbortController | null>(null);
 
   // Live hub counters & closed-exam locks
   const [dueCount, setDueCount] = useState(0);
@@ -209,10 +211,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const loadCourseContext = useCallback(async (target: string, minutes?: number, haveOverview = false) => {
     if (!target) return;
     const ticket = ++courseReqRef.current;
+    courseRequest.current?.abort();
+    const { signal } = courseRequest.current = new AbortController();
     setLoadingDash(true);
     try {
       const [dash] = await Promise.all([
-        studyApi.dashboard(target, { cram_24h_mode: ui.study.cram24h.get() }),
+        studyApi.dashboard(target, { cram_24h_mode: ui.study.cram24h.get() }, signal),
         haveOverview ? undefined : loadOverview(minutes),
       ]);
       if (ticket !== courseReqRef.current || target !== activeCourse.current) return;
@@ -234,12 +238,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         setOutline(outline);
         setSelectedConceptId(prev => prev && outline.concepts.some(c => c.id === prev) ? prev : outline.concepts[0]?.id ?? null);
       };
-      receive(await apiPost<OutlineResponse>('outline', { course: target }, receive));
+      receive(await apiPost<OutlineResponse>('outline', { course: target }, receive, signal));
       void studyApi.remediationQueue(target, true)
         .then(r => { if (ticket === courseReqRef.current && target === activeCourse.current) setRemediationCount(r.due_count ?? 0); })
         .catch(() => { if (ticket === courseReqRef.current) setRemediationCount(0); });
     } catch (err) {
-      if (ticket === courseReqRef.current) toast.error(zh ? friendlyError(err).message : 'Could not load this course.');
+      if (!signal.aborted && ticket === courseReqRef.current) toast.error(zh ? friendlyError(err).message : 'Could not load this course.');
     } finally {
       if (ticket === courseReqRef.current) setLoadingDash(false);
     }
@@ -300,6 +304,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     return () => {
       controller.abort();
       bootstrapEpoch.current++;
+      courseRequest.current?.abort();
       courseReqRef.current++;
       ui.panel.set(null);
       ui.source.set(null);
@@ -310,6 +315,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
 
   const resetCourseScopedState = useCallback((keepImporter = false) => {
     courseReqRef.current++;
+    courseRequest.current?.abort();
     ui.study.clearCourse(true);
     sourceTextRegistry.clear();
     setSelectedConceptId(null);
@@ -592,8 +598,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   }, []);
   const openLens = useCallback((lensId: string, opts?: {
     conceptId?: number | null; questionId?: number | null; topic?: string;
+    autoRun?: boolean; onUse?: () => void;
   }) => ui.panel.set({ kind: 'lens', target: {
     lensId, conceptId: opts?.conceptId ?? null, questionId: opts?.questionId ?? null, topic: opts?.topic,
+    autoRun: opts?.autoRun, onUse: opts?.onUse,
   } }), [ui]);
   const openReview = useCallback((tab: PracticeTab = 'fsrs') => {
     if (courseLocked || archived) return;
@@ -698,6 +706,14 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
       onHome={handleGoHome} view={view} onChangeCoachMode={handleChangeCoachMode}
+      onChangeStudyMode={async study_mode => {
+        await apiPost('study_settings', { course, study_mode });
+        setCourses(list => list.map(c => c.name === course ? { ...c, study_mode } : c));
+        if (activeCourse.current !== course) return;
+        setPendingSessionId(null);
+        setPlan([]);
+        await loadCourseContext(course);
+      }}
       dueCount={dueCount} remediationCount={remediationCount} sectionTitle={currentConceptTitle}
       liveActivity={view === 'tutor' && liveActivity} onOpenReview={openReview}
       modelStatus={teacher.ready ? teacher.destination : teacher.status}
@@ -734,6 +750,9 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onOpenLanPairing={openLanPairing} onRunAsyncJob={runAsyncJob}
                     onChange={changeLibrary} initialTab={libraryTab} onTabChange={setLibraryTab} lang={lang} />
                 ) : view === 'dashboard' ? (
+                  <>
+                  {course && !courseLocked && !archived && <LegalFreshness key={course + ':' + dataVersion}
+                    course={course} lang={lang} onChange={() => void refreshOutline()} />}
                   <DashboardView course={course} courses={courses} overview={overview} dashboard={dashboard}
                     loading={loadingDash} loadingDemo={loadingDemo} outline={outline} dataVersion={dataVersion} onRefresh={refreshDashboard}
                     onSelectCourse={handleSelectCourse} onSelectConcept={handleJumpToConcept}
@@ -742,8 +761,11 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onStartDemo={handleStartAtlasDemo}
                     onCoursesChanged={loadCoursesOnly} onPlan={openPlan} openingPlan={openingPlan}
                     onManage={() => navigate('library')} lang={lang} />
+                  </>
                 ) : view === 'tutor' ? (
                   <TutorView
+                    onIntakeSaved={intake => setCourses(list => list.map(c => c.name === course ? { ...c, exam: intake.exam, intake } : c))}
+                    key={selected?.study_mode ?? 'cram'}
                     onLiveActivityChange={setLiveActivity}
                     course={course}
                     scopeId={selected?.scope_id ?? ''}

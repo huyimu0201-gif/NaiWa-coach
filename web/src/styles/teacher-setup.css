@@ -20,6 +20,25 @@
 }
 .nw-teacher-test { flex-wrap: wrap; border-top: 1px solid var(--form-edge); padding-top: 12px }
 .nw-teacher-test small { flex: 1 1 190px }
+.nw-connection-actions { display: grid; gap: 7px; min-width: 0; overflow-wrap: anywhere }
+.nw-provider-target > .nw-connection-actions { grid-column: 1 / -1 }
+.nw-model-effort { display: flex; align-items: end; flex-wrap: wrap; gap: 8px var(--field-gap); min-width: 0 }
+.nw-model-effort > .nw-model { flex: 1 1 12rem; min-width: 0 }
+.nw-model-effort > .nw-effort { flex: 0 1 auto; min-width: 6rem; max-width: 100% }
+.nw-form .nw-connection-actions .nw-form-actions { gap: 6px 10px }
+.nw-form .nw-form-button.nw-test-connection {
+  color: var(--accent); background: var(--tint); border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+.nw-form .nw-connection-actions .nw-form-button { gap: 6px; padding-inline: 9px; font-size: 13px }
+.nw-form .nw-connection-actions .nw-form-button.plain { padding-inline: 3px }
+.nw-form .nw-connection-success {
+  display: flex; align-items: center; gap: 6px; color: var(--good); background: var(--good-tint);
+  border-radius: 11px; font-size: 14px; font-weight: 580; padding: 9px 12px;
+}
+.nw-connection-success svg { flex-shrink: 0 }
+.nw-connection-error details { margin-top: 4px; font-size: 13px }
+.nw-connection-error code { user-select: text }
+.nw-form .nw-form-grid .nw-form-stack { min-width: 0 }
 .nw-teacher-paths {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
 }
@@ -44,6 +63,12 @@
 .nw-local-guide details { padding-block: 6px; border-top: 1px solid var(--form-edge) }
 .nw-local-guide details[open] { padding-bottom: 16px }
 .nw-local-guide details small { font-weight: 500 }
+.nw-form .nw-tool-status {
+  display: inline-flex; align-items: center; padding: 2px 7px; margin-inline-start: 6px;
+  font-size: 12px; line-height: 1.5; font-weight: 560; border-radius: 12px;
+  color: var(--mute); background: var(--section-bg);
+}
+.nw-form .nw-tool-status[data-found="true"] { color: var(--good); background: var(--good-tint) }
 .nw-setup-command {
   padding: 4px 10px 4px 12px; background: var(--paper); border-radius: 10px;
   gap: 4px 12px; margin-top: 4px; border: 1px solid var(--form-edge);

@@ -16,7 +16,7 @@ def test_demo(tmp_path):
     h = handle(tmp_path, "next", "Harbor")
     assert h["sprint"] and h["label"] == "⚠️ AI-generated"
     assert handle(tmp_path, "demo")["Orbit"]["existing"]
-    assert fence(
+    assert not fence(
         {
             "note": (
                 Path(__file__).parents[1] / "cram_coach/demo/Harbor/margin.md"

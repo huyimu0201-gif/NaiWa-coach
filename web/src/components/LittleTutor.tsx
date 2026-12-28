@@ -27,6 +27,7 @@ import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
 import { LensSelector } from '@/components/LensSelector';
 import { toast } from '@/components/ui/sonner';
+import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 
 import { sourceTextRegistry } from '@/lib/littleSource';
 interface PendingSelection {
@@ -514,6 +515,7 @@ export function LittleTutorOverlay({
                               />
                             )}
 
+                            {turn === activeThread.turns.at(-1) && <UnverifiedReply text={activeThread.raw_output} lang={lang} />}
                             {turn.warning ? (
                               <div className="rounded-lg bg-[var(--warn-tint)] px-2 py-1 text-[10px] text-[var(--warn)]">
                                 {turn.warning}

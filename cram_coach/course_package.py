@@ -128,7 +128,9 @@ _SENSITIVE = re.compile(
 def _redactor(data):
     conf = storage.config(data)
     keys = [conf.get(k, {}).get("api_key") for k in ("web", "providers")]
-    keys.extend(os.getenv(k + "_API_KEY") for k in ("NAIWA_COACH", "CRAM_COACH"))
+    keys.append(conf.get("web", {}).get("anthropic_api_key"))
+    for prefix in ("NAIWA_COACH_", "CRAM_COACH_"):
+        keys.extend(os.getenv(prefix + key) for key in ("API_KEY", "ANTHROPIC_API_KEY"))
     keys = [k for k in keys if isinstance(k, str) and k]
 
     def clean(value):
@@ -1047,7 +1049,7 @@ def import_course(data, raw, course, *, include_private=False):
                 raise ValueError("Different package identity. Use a new course name")
             created = bool(
                 db.execute(
-                    "INSERT OR IGNORE INTO courses(name,template) VALUES(?,?)",
+                    "INSERT OR IGNORE INTO courses(name,template,coach_mode) VALUES(?,?,'free')",
                     (course, values["structure.json"]["template"]),
                 ).rowcount
             )

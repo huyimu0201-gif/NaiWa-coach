@@ -4,6 +4,7 @@ import json
 from datetime import date
 from contextlib import closing
 from . import (
+    legal_freshness,
     mastery,
     drill_filters,
     media,
@@ -105,6 +106,7 @@ def detail(db, data, node, selected=None):
     ]
     return dict(
         concept=node,
+        legal_update=legal_freshness.legal_update(db, node["course"], cid),
         pages=pages,
         truncated=truncated,
         card=json.loads(saved["card"]) if saved and saved["card"] else None,
@@ -228,24 +230,30 @@ def prepare(db, data, course, task, args):
         cid=node["id"],
         linked_only=task == "generate",
         selected=args.get("pages"),
-        budget=providers.settings(data)["context_limit"],
+        budget=providers.context_budget(data, task),
     )
     days = (
         (date.fromisoformat(settings["exam"]) - date.today()).days
         if settings["exam"]
         else None
     )
+    from . import study_settings
+
     material = dict(
+        intake=study_settings.pacing(db, course, args.get("timezone")),
+        self_assessment=study_settings.latest(db, course, node["id"]),
         concept_id=node["id"],
         topic=node["title"],
         chapter=node["chapter"],
         assessment=node["assessment"],
         days=days,
         template=settings["template"],
-        pages=pages,
+        pages=legal_freshness.teaching_sources(db, course, node["id"], pages),
         memory=memory.context(db, course),
         **verification.teaching_context(db, node),
     )
+    if task == "generate":
+        material["pages"] = [p for p in material["pages"] if not p.get("metadata_only")]
     if not material["pages"]:
         raise LookupError("No text")
     if task in ("rethink", "followup"):
@@ -256,7 +264,8 @@ def prepare(db, data, course, task, args):
 
 
 def apply(db, data, course, task, args, material, text):
-    from .cards import parse_json, validate_card, validate_questions
+    from .cards import validate_card, validate_questions
+    from .structured import parse
 
     pages = material["pages"]
     node = topic(db, course, args["id"])
@@ -268,7 +277,7 @@ def apply(db, data, course, task, args, material, text):
             [(cid, "user", material["message"]), (cid, "assistant", text)],
         )
     elif task == "generate":
-        items = validate_questions(parse_json(text)["questions"], pages)
+        items = validate_questions(parse(text, list_key="questions")["questions"], pages)
         # A cache hit, retry or concurrent request may replay the same result.
         # Recheck ownership under the writer lock and leave originals intact.
         for q in items:
@@ -289,7 +298,7 @@ def apply(db, data, course, task, args, material, text):
                 values,
             )
     else:
-        card = validate_card(parse_json(text), pages)
+        card = validate_card(parse(text), pages)
         db.execute(
             """INSERT INTO concept_notes(concept_id,card) VALUES(?,?)
             ON CONFLICT(concept_id) DO UPDATE SET card=excluded.card""",
@@ -307,22 +316,27 @@ def request(data, course, task, cancel, on_delta=None, **args):
         return merge(data, course, cancel, args)
 
     with closing(connect(data)) as db:
+        db.execute("BEGIN")
         material = prepare(db, data, course, task, args)
+        law_version = legal_freshness.fingerprint(db, course, material["concept_id"])
     method = material["strategy"]
     options = dict(
         instruction=INSTRUCTIONS[task] + "\n" + method["teaching"] + method["probe"]
-        + "针对 error_profile 中的错因安排讲解。",
+        + "针对 error_profile 中的错因安排讲解。"
+        + (legal_freshness.INSTRUCTION if law_version else ""),
         offline=bool(args.get("offline")),
     )
     if on_delta:
         options["on_delta"] = on_delta
     result = providers.run(data, task, material, cancel, **options)
-    if result["provider"] == "offline" or cancel.is_set():
+    if result["provider"] == "offline" or result.get("partial") or cancel.is_set():
         return result
     try:
         with closing(connect(data)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, task, args)
+            if law_version != legal_freshness.fingerprint(db, course, material["concept_id"]):
+                raise ValueError("Syllabus or legal authority changed")
             if cancel.is_set():
                 return dict(error="Cancelled")
             result["data"] = apply(
@@ -332,5 +346,6 @@ def request(data, course, task, cancel, on_delta=None, **args):
                 db.rollback()
                 return dict(error="Cancelled")
     except (ValueError, TypeError, LookupError, AttributeError):
+        result.update(error_code="schema_parse", raw_output=providers.safe_output(result["text"]))
         result["error"] = "生成内容不完整、引用无效或知识点已变更，请补全后重试。"
     return result

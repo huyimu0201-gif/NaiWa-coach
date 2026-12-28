@@ -7,7 +7,7 @@ import json
 import re
 import string
 
-from . import drill_filters, mastery
+from . import course_cache, drill_filters, mastery
 
 
 def markdown(text):
@@ -62,8 +62,8 @@ def _weaknesses(db, course):
         f"""WITH owners AS (
             SELECT q.id,min(c.id) cid FROM active_questions q
             JOIN pages p ON p.id=q.page_id {mastery.JOIN}
-            JOIN concept_pages cp ON cp.page_id=q.page_id
-            JOIN concepts c ON c.id=cp.concept_id AND c.course=q.course AND c.active
+            CROSS JOIN concept_pages cp ON cp.page_id=q.page_id
+            CROSS JOIN concepts c ON c.id=cp.concept_id AND c.course=q.course AND c.active
             WHERE q.course=? AND {mastery.ORIGINAL} AND tm.red_card
             AND (q.concept_id IS NULL OR q.concept_id=c.id)
             GROUP BY q.id HAVING count(*)=1
@@ -81,7 +81,7 @@ def _weaknesses(db, course):
             )) cid, s.lapses, {drill_filters.RED} red
             FROM scheduled_cards s
             LEFT JOIN review_logs l ON l.id={drill_filters.latest_review("s")}
-            LEFT JOIN active_questions q ON q.id=s.question_id AND q.course=s.course
+            LEFT JOIN questions q ON q.id=s.question_id AND q.course=s.course
             WHERE s.course=? AND (s.lapses>0 OR {drill_filters.RED})
             AND (s.question_id IS NULL OR q.id IS NOT NULL)
         )
@@ -94,6 +94,14 @@ def _weaknesses(db, course):
 
 
 def weak_chains(db, course, rows=None, topology=None, *, counts=None):
+    if rows is not None or topology is not None or counts is not None:
+        return _chains(db, course, rows, topology, counts=counts)
+    return course_cache.snapshot(
+        db, course, "weak_chains", (), lambda: _chains(db, course)
+    )
+
+
+def _chains(db, course, rows=None, topology=None, *, counts=None):
     """Project memory, red-card and lapse evidence onto the active DAG.
 
     Keep one longest witness per root and target. A diamond must not multiply

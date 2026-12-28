@@ -14,6 +14,7 @@ import {
 import { apiPost, getMediaUrl, uploadMedia } from '@/lib/api';
 import { teacherStatus } from '@/lib/teacherSetup';
 import { canReadScans } from '@/components/preferences/modelPrivacy';
+import { connectionIssue } from '@/components/preferences/ConnectionRecovery';
 import { MISTAKE_TAGS, VISION_ERROR_META, mistakeTagLabel } from '@/lib/i18n';
 import type {
   Lang,
@@ -28,6 +29,7 @@ import { playSound } from '@/lib/prismSound';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { DropzoneField } from '@/components/ui/DropzoneField';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
+import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 import { PrismImageLightbox } from '@/components/ui/PrismPrimitives';
 import '@/styles/vision.css';
 import { AICitationsBar, ChainOfThought } from '@/components/ui/AIWorkbench';
@@ -35,8 +37,6 @@ import { toast } from '@/components/ui/sonner';
 
 interface RecentVisionEntry {
   solution_id: number;
-  media_id: number;
-  snippet: string;
 }
 
 function loadRecent(course: string): RecentVisionEntry[] {
@@ -44,7 +44,9 @@ function loadRecent(course: string): RecentVisionEntry[] {
     const raw = localStorage.getItem(`cc_vision_recent_${course}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed)
+      ? parsed.filter(item => Number.isSafeInteger(item?.solution_id)).map(({ solution_id }) => ({ solution_id }))
+      : [];
   } catch {
     return [];
   }
@@ -56,6 +58,16 @@ function saveRecent(course: string, list: RecentVisionEntry[]) {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+function recoveryMessage(solution: VisionSolution, lang: Lang) {
+  if (solution.error_code && !['image_unavailable', 'source_changed'].includes(solution.error_code)) {
+    return connectionIssue(solution, lang).title;
+  }
+  if (solution.error_code === 'source_changed' && lang === 'en') {
+    return 'The course now uses a different legal version. Retry with the current material.';
+  }
+  return VISION_ERROR_META[solution.code ?? '']?.[lang] || solution.warning;
 }
 
 export function VisionSolverView({
@@ -87,6 +99,7 @@ export function VisionSolverView({
   const [media, setMedia] = useState<MediaItem | null>(null);
   const [uploading, setUploading] = useState(false);
   const [questionNote, setQuestionNote] = useState('');
+  const [diagnose, setDiagnose] = useState(false);
   const [conceptId, setConceptId] = useState<number | ''>('');
   const [solving, setSolving] = useState(false);
   const [solution, setSolution] = useState<VisionSolution | null>(null);
@@ -102,6 +115,7 @@ export function VisionSolverView({
     setMedia(initialMedia ?? null);
     setSolution(null);
     setQuestionNote('');
+    setDiagnose(false);
     setConceptId('');
     setRecent(loadRecent(course));
     setUploading(false);
@@ -145,6 +159,7 @@ export function VisionSolverView({
     const params: Record<string, unknown> = {
       course,
       media_id: media.id,
+      diagnose,
       ...(questionNote.trim() ? { question: questionNote.trim() } : {}),
       ...(conceptId !== '' ? { concept_id: conceptId } : {}),
     };
@@ -162,15 +177,13 @@ export function VisionSolverView({
       }
       setSolution(res);
       if (res.code) {
-        toast.warning(res.warning || VISION_ERROR_META[res.code]?.[lang] || res.code);
+        toast.warning(recoveryMessage(res, lang));
         return;
       }
       playSound('crystal');
       if (res.solution_id && res.media) {
         const nextEntry: RecentVisionEntry = {
           solution_id: res.solution_id,
-          media_id: res.media.id,
-          snippet: (res.question || res.formula || `Solution #${res.solution_id}`).slice(0, 32),
         };
         setRecent((prev) => {
           const next = [nextEntry, ...prev.filter((x) => x.solution_id !== res.solution_id)].slice(0, 12);
@@ -189,6 +202,7 @@ export function VisionSolverView({
       const res = await apiPost<VisionSolution>('vision_get', { course, solution_id: sid });
       if (version !== revision.current) return;
       setSolution(res);
+      setDiagnose(Boolean(res.diagnosis));
       setQuestionNote('');
       setConceptId('');
       if (res.media) setMedia(res.media);
@@ -312,6 +326,22 @@ export function VisionSolverView({
             </DropzoneField>
 
             <div className="space-y-3 text-sm">
+              <label className="flex items-start gap-2 rounded-xl bg-[var(--side)] p-3">
+                <input
+                  type="checkbox"
+                  data-testid="vision-diagnose"
+                  className="mt-1 accent-[var(--accent)]"
+                  checked={diagnose}
+                  disabled={busy}
+                  onChange={event => setDiagnose(event.target.checked)}
+                />
+                <span>
+                  <strong className="block">{zh ? '检查我的手写步骤' : 'Check my handwritten work'}</strong>
+                  <span className="text-[var(--mute)]">
+                    {zh ? '直接看原图，定位第一处错误并说明如何修正。' : 'Read the original image, find the first error and explain the correction.'}
+                  </span>
+                </span>
+              </label>
               <label className="block space-y-1">
                 <span className="font-semibold text-[var(--ink)]">
                   {lang === 'zh' ? '补充要求（可选，最多 2000 字）' : 'Additional prompt (optional)'}
@@ -364,7 +394,7 @@ export function VisionSolverView({
                       {lang === 'zh' ? '识图推理中...' : 'Solving...'}
                     </span>
                   ) : (
-                    <span>{lang === 'zh' ? '识图并结合课件解题' : 'Solve Screenshot'}</span>
+                    <span>{diagnose ? (zh ? '诊断手写步骤' : 'Check my steps') : (zh ? '识图并结合课件解题' : 'Solve Screenshot')}</span>
                   )}
                 </button>
 
@@ -392,7 +422,7 @@ export function VisionSolverView({
                         : 'border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] hover:border-[var(--accent)]',
                     )}
                   >
-                    #{r.solution_id} {r.snippet}
+                    {zh ? '解题记录' : 'Solution'} #{r.solution_id}
                   </button>
                 ))}
               </div>
@@ -423,18 +453,24 @@ export function VisionSolverView({
                 <AlertTriangle className="size-5 shrink-0 text-[var(--warn)] mt-0.5" />
                 <div className="space-y-1">
                   <h3 className="text-sm font-bold text-[var(--warn)]">
-                    {solution.code === 'vision_unavailable'
-                      ? lang === 'zh' ? '暂时无法识图' : 'Vision Unavailable'
+                    {solution.partial
+                      ? zh ? '仅收到部分回复' : 'Partial reply'
+                      : solution.code === 'vision_unavailable' && solution.error_code !== 'schema_parse'
+                      ? lang === 'zh' ? '识图请求未完成' : 'Vision request incomplete'
                       : solution.code === 'image_unavailable'
                         ? lang === 'zh' ? '无法读取这张图片' : 'Image Unavailable'
                         : lang === 'zh' ? '暂时无法核实解题结果' : 'Invalid Vision Result'}
                   </h3>
                   <p className="text-sm text-[var(--ink)] leading-relaxed">
-                    {solution.warning || VISION_ERROR_META[solution.code]?.[lang]}
+                    {recoveryMessage(solution, lang)}
                   </p>
                 </div>
               </div>
+              <UnverifiedReply text={solution.raw_output} lang={lang} expanded />
               <div className="flex flex-wrap gap-2 pt-1">
+                <button type="button" onClick={handleSolve} disabled={!media || busy || visionDisabled} className="nw-btn">
+                  {zh ? '重试' : 'Retry'}
+                </button>
                 <button
                   type="button"
                   onClick={onOpenSettings}
@@ -471,6 +507,12 @@ export function VisionSolverView({
                 </div>
               ) : null}
 
+              {solution.diagnosis && (
+                <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--tint)]/35 p-3.5 space-y-1">
+                  <h3 className="text-sm font-semibold text-[var(--accent)]">{zh ? '手写步骤诊断' : 'Handwriting feedback'}</h3>
+                  <StreamMarkdown content={solution.diagnosis} lang={lang} />
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 {solution.intuition ? (
                   <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--tint)]/35 p-3.5 space-y-1">

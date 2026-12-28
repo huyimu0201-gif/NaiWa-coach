@@ -60,15 +60,19 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         version < VERSION
                         or not _has_lifecycle(db)
                         or not db.execute(
+                            "SELECT 1 FROM pragma_table_info('courses') WHERE name='remaining_hours'"
+                        ).fetchone()
+                        or not db.execute(
                             "SELECT 1 FROM pragma_table_info('attempts') WHERE name='assisted'"
                         ).fetchone()
                         or db.execute(
                             """SELECT count(*) FROM sqlite_master
                                WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes',
-                                   'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes'))
+                                   'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes',
+                                   'study_feedback','legal_cache','course_revisions'))
                                   OR (type='view' AND name='visible_card_anchors')
-                                  OR (type='index' AND name IN ('t0_events_by_question','placement_by_course'))"""
-                        ).fetchone()[0] != 16
+                                  OR (type='index' AND name IN ('t0_events_by_question','placement_by_course','questions_by_source'))"""
+                        ).fetchone()[0] != 20
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")
@@ -168,10 +172,10 @@ def migrate(db):
         db.execute("PRAGMA user_version=5")
     if not _has_lenses(db):
         apply_schema(db, LENS_SCHEMA)
-    apply_schema(db, HOT_INDEXES)
     apply_schema(db, MASTERY_SCHEMA)
     if not _has_lifecycle(db):
         apply_schema(db, LIFECYCLE_SCHEMA)
+    apply_schema(db, HOT_INDEXES)
     db.execute("""CREATE TRIGGER IF NOT EXISTS clear_tier AFTER DELETE ON files BEGIN
         DELETE FROM file_tiers WHERE file_id=old.id;
     END""")
@@ -193,6 +197,11 @@ def migrate(db):
     material_health.ensure_schema(db)
     mobile.ensure_scopes(db)
     lexical.migrate(db)
+    from . import course_cache, legal_freshness, study_settings
+
+    study_settings.ensure_schema(db)
+    legal_freshness.ensure_schema(db)
+    course_cache.ensure_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS course_trash(
          undo_id TEXT PRIMARY KEY, course TEXT NOT NULL, deleted_at TEXT NOT NULL,
          expires_at TEXT NOT NULL, payload BLOB NOT NULL)""")
@@ -245,6 +254,12 @@ CREATE INDEX IF NOT EXISTS open_weaknesses ON memories(course,concept_id,count)
   WHERE layer='L2' AND mastered=0 AND count>0;
 CREATE INDEX IF NOT EXISTS active_exams_v5 ON mock_exams(course,mode,id DESC)
   WHERE status='active';
+CREATE INDEX IF NOT EXISTS active_courses ON courses(status,name);
+CREATE INDEX IF NOT EXISTS files_by_course ON files(course,id);
+CREATE INDEX IF NOT EXISTS pages_by_file ON pages(course,file_id,id);
+CREATE INDEX IF NOT EXISTS course_events ON t0_events(course,qid,id);
+CREATE INDEX IF NOT EXISTS srs_question_history ON srs_cards(course,question_id);
+CREATE INDEX IF NOT EXISTS questions_by_source ON questions(course,page_id,label,parent);
 """
 
 
@@ -328,7 +343,7 @@ def migrate_v3(db):
 
 
 V4_SCHEMA = """
-ALTER TABLE courses ADD COLUMN coach_mode TEXT NOT NULL DEFAULT 'strict'
+ALTER TABLE courses ADD COLUMN coach_mode TEXT NOT NULL DEFAULT 'free'
   CHECK(coach_mode IN ('strict','free'));
 ALTER TABLE concepts ADD COLUMN section TEXT NOT NULL DEFAULT '';
 ALTER TABLE concepts ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;

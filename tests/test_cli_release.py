@@ -170,4 +170,4 @@ def test_doubao_npm_v2_isolated_help(tmp_path, monkeypatch):
         shim.touch()
     result = cli.doctor(cli_paths={"doubao": str(shim)})["doubao"]
     assert result["available"] and not result["verified"]
-    assert result["models"] == [] and result["effort_levels"] == ["low", "high"]
+    assert result["models"] == [] and result["effort_levels"] == ["minimal", "low", "high"]

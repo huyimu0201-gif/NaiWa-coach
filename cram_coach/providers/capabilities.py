@@ -6,6 +6,8 @@ from typing import Literal, NotRequired, TypedDict
 
 
 class ModelInfo(TypedDict):
+    context_window: NotRequired[int]
+    max_output_tokens: NotRequired[int]
     effort_models: NotRequired[dict[str, str]]
     id: str
     source: Literal["detected", "preset"]
@@ -15,7 +17,7 @@ class ModelInfo(TypedDict):
     supports_vision: bool
 
 
-EFFORT_LEVELS = ("", "low", "medium", "high", "xhigh", "max")
+EFFORT_LEVELS = ("", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ID_RE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,199}")
 _STANDARD = ("low", "medium", "high")
 _CODEX = (*_STANDARD, "xhigh")
@@ -33,7 +35,7 @@ _FAMILIES = (
 )
 _VISION = re.compile(
     r"llava|(?:^|[/_.:\d-])vl(?:$|[/_.:-]|\d)|vision|moondream|minicpm-v|gemma3"
-    r"|gpt-(?:4o|[56])|claude|gemini|^(?:sonnet|opus|haiku)$"
+    r"|gpt-(?:4o|4[.]1|[56])|(?:^|/)o(?:3|4-mini)(?:$|-)|claude|gemini|^(?:sonnet|opus|haiku)$"
 )
 
 
@@ -51,10 +53,12 @@ def normalize_effort(effort: str, supported_levels: Iterable[str]) -> str:
 def _levels(model, provider, entry, thinking):
     # A list of concrete levels is more precise than a feature flag. Preserve
     # an empty list, including models that only support a boolean thinking mode.
+    if entry.get("supports_effort") is False:
+        return []
     for values in (
-        thinking.get("values"),
-        entry.get("supported_reasoning_efforts"),
         entry.get("supported_reasoning_levels"),
+        entry.get("supported_reasoning_efforts"),
+        thinking.get("values"),
     ):
         if isinstance(values, list):
             names = [v.get("effort") if isinstance(v, dict) else v for v in values]
@@ -62,6 +66,24 @@ def _levels(model, provider, entry, thinking):
 
     if provider == "codex":
         inferred = _CODEX
+    elif provider == "ollama" and "gpt-oss" not in model:
+        # Ollama's generic "thinking" capability is an on/off switch. Named
+        # levels need explicit /api/show metadata, except for GPT-OSS.
+        return []
+    elif provider == "anthropic":
+        # Older Messages models can have extended thinking without an effort knob.
+        if re.search(r"(?:opus-4[.-][7-9]|(?:opus|sonnet|haiku)-5)", model):
+            inferred = (*_CODEX, "max")
+        elif re.search(r"opus-4[.-]6", model):
+            inferred = _CLAUDE
+        elif re.search(r"sonnet-4[.-]6|opus-4[.-]5", model):
+            inferred = _STANDARD
+        else:
+            inferred = ()
+    elif provider == "openai" and re.search(
+        r"(?:^|/)gpt-5(?:-mini|-nano)?(?:-\d{4}-\d{2}-\d{2})?$", model
+    ):
+        inferred = ("minimal", *_STANDARD)
     else:
         inferred = next((v for regex, v in _FAMILIES if regex.search(model)), ())
     for field in ("supported_parameters", "capabilities"):
@@ -104,7 +126,7 @@ def infer_model_capabilities(model_id, *, provider="", raw_entry=None) -> ModelI
         or entry.get("default_reasoning_effort")
         or entry.get("default_effort")
     )
-    return ModelInfo(
+    info = ModelInfo(
         id=model_id,
         source="detected",
         effort_levels=levels,
@@ -112,6 +134,16 @@ def infer_model_capabilities(model_id, *, provider="", raw_entry=None) -> ModelI
         supports_effort=bool(levels),
         supports_vision=_vision(model, entry),
     )
+
+    for field in ("context_window", "context_length", "max_input_tokens", "max_context_tokens"):
+        size = entry.get(field)
+        if type(size) is int and 512 <= size <= 100_000_000:
+            info["context_window"] = size
+            break
+    output = entry.get("max_output_tokens")
+    if type(output) is int and 1 <= output <= 1_000_000:
+        info["max_output_tokens"] = output
+    return info
 
 
 def model_summary(details: Iterable[ModelInfo], default_model="") -> dict:

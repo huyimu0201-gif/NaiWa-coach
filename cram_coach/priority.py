@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 import heapq
 from math import ceil
 
-from . import drill_filters, mastery
+from . import course_cache, drill_filters, mastery
 
 HELD_FOR_FINALS = 3
 
@@ -110,7 +110,7 @@ def _history(db, course, now, cid):
             s.stability,s.fsrs_state_json,s.due_at,s.reps,s.lapses,
             {drill_filters.RED} red,l.duration_ms,l.review_time_ms
         FROM scheduled_cards s
-        LEFT JOIN active_questions q ON q.id=s.question_id AND q.course=s.course
+        LEFT JOIN questions q ON q.id=s.question_id AND q.course=s.course
         LEFT JOIN review_logs l ON l.id={drill_filters.latest_review("s")}
         WHERE s.course=? AND (s.question_id IS NULL OR q.id IS NOT NULL) {where}
         ORDER BY s.id""",
@@ -312,13 +312,12 @@ def ranked(
     )
     candidates = {}
     linked = set()
-    from . import verification
     from .ingest import OCR_LABEL
 
-    pool = pool or verification.Pool(db, course)
+    excluded = set(course_cache.excluded_questions(db, course, pool))
     for row in rows:
         qid, owner = row["qid"], row["cid"]
-        if qid in pool.held or row["label"] == OCR_LABEL:
+        if qid in excluded or row["label"] == OCR_LABEL:
             continue
         if owner is not None:
             linked.add(owner)
@@ -336,8 +335,8 @@ def ranked(
         for row in db.execute(
             """SELECT c.id cid,c.stars,c.mastery,c.mastery_level,min(p.id) page_id,
                min(t.tier) tier FROM concepts c
-               JOIN concept_pages cp ON cp.concept_id=c.id
-               JOIN active_pages p ON p.id=cp.page_id AND p.course=c.course
+               CROSS JOIN concept_pages cp ON cp.concept_id=c.id
+               CROSS JOIN active_pages p ON p.id=cp.page_id AND p.course=c.course
                LEFT JOIN file_tiers t ON p.file_id=t.file_id AND t.course=c.course
                WHERE c.course=? AND c.active GROUP BY c.id""",
             (course,),
@@ -435,7 +434,8 @@ def build(db, course, args, *, calendar=False, now=None):
         timezone=zone.key,
         energy=energy,
         **pack,
-        total=len(tasks) + (len(pool.held) if settings["status"] == "active" else 0),
+        total=len(tasks) + (len(pool.held) + len(pool.rejected) if settings["status"] == "active" else 0),
+        rejected_count=len(pool.rejected),
         holdout_count=len(pool.held),
         remediation=learning_evidence.queue(db, course, {}),
     )

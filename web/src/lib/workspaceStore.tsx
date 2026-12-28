@@ -184,7 +184,12 @@ export function createStudyStore() {
     },
     refreshWeakChains: (course: string) => load(weakChains, () => studyApi.weakChains(course)),
     ingestPreview: (path: string, safe = false) => load(preview, () => studyApi.preview(path, safe)),
-    refreshTiers: (course: string) => load(fileTiers, async () => (await studyApi.tiers(course)).files),
+    refreshTiers: (course: string, offset?: number, query?: string, signal?: AbortSignal,
+      onTotal?: (total: number) => void) => load(fileTiers, async () => {
+      const result = await studyApi.tiers(course, offset, query, signal);
+      if (!signal?.aborted) onTotal?.(result.total ?? result.files.length);
+      return result.files;
+    }),
     async setFileTier(course: string, fileId: number, tier: MaterialTier) {
       const epoch = courseEpoch;
       active.delete(fileTiers);
@@ -213,7 +218,7 @@ export function createCoachModes() {
   function entry(course: string) {
     let current = entries.get(course);
     if (!current) {
-      current = { mode: createStore<CoachMode>('strict'), revision: 0 };
+      current = { mode: createStore<CoachMode>('free'), revision: 0 };
       entries.set(course, current);
     }
     return current;
@@ -227,7 +232,7 @@ export function createCoachModes() {
       return (courses: CourseInfo[]) => {
         for (const course of courses) {
           const state = entry(course.name);
-          if (!state.pending && state.revision <= started) state.mode.set(course.coach_mode ?? 'strict');
+          if (!state.pending && state.revision <= started) state.mode.set(course.coach_mode ?? 'free');
         }
       };
     },

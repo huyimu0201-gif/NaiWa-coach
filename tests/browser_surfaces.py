@@ -157,6 +157,11 @@ def audit_theme(browser, url, shots, index, theme, problems, rows):
     sample("tutor", "live-transcript")
     t("live-open-check").click()
     sample("quick-check", "tutor-reply-input")
+    # Multiple renders of one question must not leave stale folded notes.
+    expect(t("verify-folded-explanation")).to_have_count(1)
+    t("tutor-reply-input").fill("A")
+    expect(t("verify-folded-explanation")).to_have_count(1)
+    expect(t("live-check")).to_have_count(1)
     t("tutor-overflow-btn").click()
     t("tutor-lab-toggle").click()
     sample("problem-lab", "tutor-stream")

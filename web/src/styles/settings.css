@@ -280,7 +280,7 @@
   border-radius: 50%; margin-right: 8px; background: var(--sun); vertical-align: 2px;
 }
 
-/* Keep all eight choices in the same place while a key is being identified. */
+/* Keep service choices stable while a key is being identified. */
 .nw-form .nw-provider, .nw-form .nw-form-folders {
   background: radial-gradient(ellipse 65% 190px at 0 0, color-mix(in srgb, var(--desk-mint) 22%, transparent), transparent),
     var(--section-bg);
@@ -301,10 +301,16 @@
   min-width: 0;
   font-weight: 560;
 }
-.nw-provider-choices .nw-form-button svg { color: var(--accent) }
-.nw-provider-choices .nw-form-button:nth-child(3n) svg { color: var(--warn) }
-.nw-provider-choices .nw-form-button:nth-child(3n+1) svg { color: var(--good) }
-.nw-provider-choices .nw-form-button[aria-pressed="true"] svg { color: var(--accent); stroke-width: 2.6 }
+.nw-provider-choices [data-brand] { width: 18px; height: 18px }
+.nw-provider-choices [data-brand="deepseek"] { --mark: #4169e1 }
+.nw-provider-choices [data-brand="doubao"] { --mark: #1282ee }
+.nw-provider-choices [data-brand="qwen"] { --mark: #7355f9 }
+.nw-provider-choices [data-brand="gemini"] { --mark: #4285f4 }
+.nw-provider-choices [data-brand="anthropic"] { --mark: #cd6b45 }
+.nw-provider-choices [data-brand="groq"] { --mark: #ea4d28 }
+.nw-provider-choices [data-brand] { color: color-mix(in srgb, var(--mark, currentColor) 83%, var(--ink)) }
+.nw-provider-choices .nw-custom-choice { grid-column: span 2; white-space: normal }
+.nw-custom-endpoint small { overflow-wrap: anywhere }
 .nw-provider-target {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -444,7 +450,7 @@
   .nw-form .nw-form-card { padding: 15px }
   .nw-form-tabs [role="tab"] > svg { display: none }
   .nw-provider-target { grid-template-columns: minmax(0, 1fr) }
-  .nw-provider-target .nw-form-button { grid-row: 3 }
+  .nw-provider-target > .nw-form-button { grid-row: 3 }
 }
 @media (prefers-reduced-motion: reduce) {
   .nw-form .nw-form-button, .nw-form .nw-form-toggle [role="switch"] span,

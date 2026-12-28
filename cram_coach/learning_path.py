@@ -223,16 +223,28 @@ def complete(db, course, cid, *, card=None, timezone=None):
     if not page:
         raise LookupError("Lesson source unavailable")
     if not db.execute(
-        """UPDATE concepts SET lesson_passed=1,mastery=max(mastery,2)
+        """UPDATE concepts SET lesson_passed=1,mastery=CASE WHEN (
+              SELECT f.mastery_level FROM study_feedback f WHERE f.course=concepts.course
+                AND f.concept_id=concepts.id ORDER BY f.id DESC LIMIT 1
+            ) < 4 THEN mastery ELSE max(mastery,2) END
             WHERE course=? AND id=? AND NOT lesson_passed""",
         (course, cid),
     ).rowcount:
         return 0
     source = engine.citation(page)
     excerpt = (page["excerpt"] or "").partition(OCR_LABEL)[0].strip()
-    if page["id"] in pool.pages:
+    if page["id"] in pool.pages or page["id"] in pool.invalid_pages:
         excerpt = title
     excerpt = excerpt or page["anchor"] or title
+    from . import legal_freshness
+
+    legal = bool(legal_freshness.fingerprint(db, course, cid))
+    if legal:
+        # Don't release a superseded local answer key into a new review deck.
+        source_page = dict(page_id=page["id"], quote=excerpt)
+        amended = legal_freshness.teaching_sources(db, course, cid, [source_page])[0]
+        excerpt = amended["quote"]
+        card = {"definition": excerpt} if amended.get("legal_update") else card
     definition = (card.get("definition") or excerpt)[:1000]
     pitfalls = card.get("mistakes")
     existing = {
@@ -259,7 +271,7 @@ def complete(db, course, cid, *, card=None, timezone=None):
             ORDER BY q.frequency DESC,q.id""",
         (cid, course, cid),
     ):
-        if q["id"] in pool.held:
+        if legal or q["id"] in pool.held or q["id"] in pool.rejected:
             continue
         front, back = srs.question_faces(q)
         if not pitfalls and q["analysis"]:

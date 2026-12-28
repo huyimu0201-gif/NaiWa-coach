@@ -114,6 +114,74 @@
   color: var(--mute);
 }
 
+.tb-intake {
+  border-block-end: 1px solid var(--line);
+  padding-block-end: 10px;
+}
+
+.study-details.tb-intake > summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  width: 100%;
+  gap: 6px 10px;
+  font-size: .875rem;
+}
+
+.tb-intake > summary strong { color: var(--ink); font-weight: 560; }
+.tb-intake > summary span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-intake form { display: grid; gap: 12px; padding-block: 12px 4px; }
+.tb-intake fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 12px;
+}
+.tb-intake label {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  font-size: .85rem;
+}
+.tb-intake label:last-of-type { grid-column: 1 / -1; }
+.tb-intake small { color: var(--mute); line-height: 1.6; }
+.tb-intake small[role="alert"] { color: var(--danger); }
+.tb-intake :is(input, textarea), .tb-ask-form textarea {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-h);
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.tb-intake :is(input, textarea):focus-visible, .tb-ask-form textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.tb-intake input::placeholder, .tb-intake textarea::placeholder { color: var(--mute); }
+.tb-raw pre {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  border-radius: 10px;
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+}
+
 /* Pure editorial textbook body — no bubble cards around paragraphs */
 .tb-board {
   display: grid;
@@ -209,6 +277,7 @@
 }
 
 .tb-qa-item {
+  min-width: 0;
   display: grid;
   gap: 4px;
 }
@@ -295,6 +364,25 @@
   gap: 8px;
   align-items: center;
 }
+.tb-ask-form textarea { flex: 1; }
+.tb-ask-form button { flex-shrink: 0; }
+.tb-folded-explanation[open] > .tb-board { padding-top: 14px; }
+
+.tb-recall, .tb-check-feedback {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--tint) 60%, var(--card));
+  overflow-wrap: anywhere;
+}
+
+.tb-recall .study-quiet { justify-self: start; color: var(--accent); }
+.tb-recall .tb-ask-form input { min-width: 0; }
+.tb-recall h3, .tb-recall p { margin: 0; }
+.tb-recall .live-options, .live-check .live-options { grid-template-columns: minmax(0, 1fr); }
 
 /* State C: Quiet Quiz / Independent Verification Stage */
 .tb-quiz-stage,
@@ -361,6 +449,8 @@
 .live-options .study-secondary {
   justify-content: flex-start;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tb-verify-footer {
@@ -418,6 +508,30 @@
   gap: 6px;
   color: var(--good);
   font-size: 0.95rem;
+}
+.tb-self-rate { display: grid; gap: 10px; padding-block: 4px 14px; border-bottom: 1px solid var(--line); }
+.tb-self-rate strong { color: var(--ink); }
+.tb-self-rate small { color: var(--mute); }
+.tb-self-rate select {
+  background: var(--card); border: 1px solid var(--line); color: var(--ink);
+  border-radius: 9px; padding: 6px; font: inherit; font-size: .84rem;
+}
+.tb-ratings { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; }
+@container lesson (max-width: 540px) {
+  .tb-ratings { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.tb-ratings button { justify-content: center; font-size: .85rem; white-space: normal; overflow-wrap: anywhere; }
+.tb-ratings button[aria-pressed=true] { background: var(--tint); border-color: var(--accent); color: var(--accent); }
+.live-check > header { flex-wrap: wrap; gap: 8px; }
+.tb-check-nav { flex-wrap: wrap; }
+.live-check .tb-answer-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+@container lesson (max-width: 540px) {
+  .live-check .tb-answer-actions { grid-template-columns: minmax(0, 1fr); }
 }
 
 .tb-contextual-after {

@@ -295,9 +295,14 @@ def test_ai_index_recognizes_an_image_question_in_one_request(tmp_path, monkeypa
         if task == "index":
             return {"provider": "offline"}
         seen.append(task)
-        with Image.open(BytesIO(options["image"][1])) as image:
-            assert image.getpixel((20, 20))[:3] == (0, 0, 255)
-            assert image.getpixel((120, 20))[:3] == (255, 0, 0)
+        assert len(options["image"]) == 2
+        for (mime, frame), color in zip(
+            options["image"], [(0, 0, 255), (255, 0, 0)], strict=True
+        ):
+            assert mime == "image/png"
+            with Image.open(BytesIO(frame)) as image:
+                assert image.size == (100, 100)
+                assert image.getpixel((20, 20))[:3] == color
         return dict(
             provider="local", text='{"text":"Q: Find the angular acceleration."}'
         )

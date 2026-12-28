@@ -26,7 +26,8 @@ def commands(tmp_path, monkeypatch):
         calls.append(args)
         name = args[0]
         if probe:
-            assert args[1:] == (["exec", "--help"] if name == "codex" else ["--help"])
+            prefix = {"codex": ["exec"], "opencode": ["run"]}.get(name, [])
+            assert args[1:] == [*prefix, "--help"]
             assert 0 < timeout <= 4 and stdin == b""
             assert env["CI"] == "1" and env["CODEX_HOME"] == str(cwd)
             assert Path(env["HOME"]).is_relative_to(cwd.parent)
@@ -36,7 +37,7 @@ def commands(tmp_path, monkeypatch):
                 "agy": "--reasoning-effort",
                 "doubao": "--thinking-level",
             }
-            return " ".join([*cli.PRESETS[name], "--model", extra[name]])
+            return " ".join([*cli.PRESETS[name], "--model", extra.get(name, "")])
         if name == "agy":
             return '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
         return "ok"
@@ -80,7 +81,7 @@ def test_help_only_and_local_metadata(commands, tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", record)
     report = cli.doctor()
     assert sorted(opened) == ["config.toml", "models_cache.json", "settings.json"]
-    assert len(commands) == 4 and all(info["available"] for info in report.values())
+    assert len(commands) == len(cli.PRESETS) == 9 and all(info["available"] for info in report.values())
     codex = report["codex"]
     assert codex["models"] == ["gpt-5", "o3"]
     assert codex["image"] and codex["default_model"] == "gpt-5"
@@ -323,7 +324,7 @@ def test_help_probes_overlap_without_chat_lock(commands, monkeypatch):
         return " ".join(cli.PRESETS[args[0]])
 
     monkeypatch.setattr(cli, "invoke", probe)
-    with cli.SERIAL:
+    with cli._lane_lock("codex", "codex", "interactive"):
         assert all(item["available"] for item in cli.doctor().values())
 
 

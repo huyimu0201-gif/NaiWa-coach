@@ -8,7 +8,7 @@ using Microsoft.Web.WebView2.Core;
 sealed partial class CoachWindow
 {
     const int WmWindowPosChanged = 0x47, WmNcCalcSize = 0x83, WmNcHitTest = 0x84, WmNcMouseMove = 0xA0;
-    const int WmNcLeftDown = 0xA1, WmNcLeftDouble = 0xA3, WmNcMouseLeave = 0x2A2;
+    const int WmNcLeftDown = 0xA1, WmNcLeftDouble = 0xA3, WmNcRightUp = 0xA5, WmNcMouseLeave = 0x2A2;
     const int HtMin = 8, HtMax = 9, HtTop = 12, HtTopLeft = 13, HtTopRight = 14, HtClose = 20;
     const int ScMinimize = 0xF020, ScMaximize = 0xF030, ScRestore = 0xF120, ScClose = 0xF060;
 
@@ -199,6 +199,11 @@ sealed partial class CoachWindow
         case WmNcMouseLeave:
             SetHover(0);
             break;
+        case WmNcRightUp:
+            // Also expose the same menu when the notification area is hidden.
+            if ((int)m.WParam != HtClose || trayMenu == null || IsShuttingDown) break;
+            trayMenu.Show(this, PointToClient(new Point(unchecked((int)m.LParam.ToInt64()))));
+            return true;
         case WmNcLeftDown:
         case WmNcLeftDouble:
             int down = (int)m.WParam;

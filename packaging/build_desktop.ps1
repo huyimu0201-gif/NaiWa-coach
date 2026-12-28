@@ -49,7 +49,8 @@ $options = @(
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     "/reference:$target\Microsoft.Web.WebView2.Core.dll",
     "/reference:$target\Microsoft.Web.WebView2.WinForms.dll",
-    "$PSScriptRoot\Window.cs", "$PSScriptRoot\NativeFrame.cs", "$PSScriptRoot\CourseFolderDialog.cs"
+    "$PSScriptRoot\Window.cs", "$PSScriptRoot\NativeFrame.cs", "$PSScriptRoot\SystemTray.cs",
+    "$PSScriptRoot\CourseFolderDialog.cs"
 )
 & $compiler @options
 if ($LASTEXITCODE) { throw 'WebView2 host compilation failed.' }

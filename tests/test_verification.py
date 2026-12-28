@@ -343,6 +343,7 @@ def test_migrating_legacy_ungraded_examples_preserves_exposure(course, tmp_path)
 
 
 def test_student_correction_follows_provider_and_course(course, tmp_path, monkeypatch):
+    course("study_settings", study_mode="deep")
     token = course("verification_start", concept_id=1)["check"]["token"]
     course("verification_submit", token=token, answer="212")
     history = course("error_profile")
@@ -358,6 +359,8 @@ def test_student_correction_follows_provider_and_course(course, tmp_path, monkey
 
     def teach(data, task, material, cancel, **kw):
         provider = providers.settings(data)["core"]
+        if material["request"] == "generate_check":
+            return dict(provider=provider, text="{}")
         calls.append((provider, material["error_profile"], kw["instruction"]))
         return dict(provider=provider, text="先复述英文条件。")
 

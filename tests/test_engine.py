@@ -105,7 +105,7 @@ def test_diagnosis(session):
 
 def test_unknown_and_missing_answers(session):
     db, run = session
-    db.execute("update questions set answer='',stem='未知题目'")
+    db.execute("update questions set answer='',stem='说明未知对象的性质。'")
     assert "⚠️" in unlock(run)["label"]
     assert run("grade", answer="未覆盖")["graded_score"] is None
     with pytest.raises(ValueError):
@@ -125,7 +125,7 @@ def test_priority(session):
 def test_multi_choice(session):
     db, run = session
     db.execute(
-        "update questions set stem='Color',options='A. Blue\nB. Green\nC. Yellow',answer='AC'"
+        "update questions set stem='Which colors mix to make green?',options='A. Blue\nB. Green\nC. Yellow',answer='AC'"
     )
     unlock(run)
     assert run("grade", answer="c,a")["graded_score"] == 100
@@ -143,7 +143,7 @@ def test_inconsistent_reference_cannot_spawn_calculation(session):
 def test_choice_variant_changes_selection_only(session):
     db, run = session
     db.execute(
-        "update questions set stem='Color',options='A. Blue\nB. Green\nC. Yellow',answer='AC'"
+        "update questions set stem='Which colors mix to make green?',options='A. Blue\nB. Green\nC. Yellow',answer='AC'"
     )
     unlock(run)
     original = run("grade", answer="C")
@@ -156,7 +156,7 @@ def test_choice_variant_changes_selection_only(session):
 
 def test_review_first_omission(session):
     db, run = session
-    db.execute("update questions set stem='顺序', answer='取样；编号；封存'")
+    db.execute("update questions set stem='写出样本处理顺序。', answer='取样；编号；封存'")
     unlock(run)
     run("grade", answer="取样；封存")
     revised = run("variant")

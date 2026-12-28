@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, CircleCheck, Cloud, HardDrive, Loader2, Monitor, Radio, SlidersHorizontal } from 'lucide-react';
-import { apiPost, startModelJob } from '@/lib/api';
+import { ArrowRight, Check, CircleCheck, Cloud, HardDrive, Monitor, Radio, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { apiPost } from '@/lib/api';
 import { MASCOT_ASSETS } from '@/lib/assets';
-import type { DoctorResult, Lang, ModelJobResult, SettingsConfig } from '@/lib/types';
+import type { DoctorEntry, DoctorResult, Lang, SettingsConfig } from '@/lib/types';
 import {
-  detectedModels, localProviders, providerInfo, serviceName, teacherDestination, teacherStatus, teacherTestPassed,
+  detectedModels, localProviders, providerInfo, toolName, teacherDestination, teacherStatus,
 } from '@/lib/teacherSetup';
 import { toast } from '@/components/ui/sonner';
-import { ConnectionRecovery, connectionIssue } from './ConnectionRecovery';
-import { ModelCombobox } from './ModelCombobox';
+import { ConnectionRecovery } from './ConnectionRecovery';
+import { ConnectionActions } from './ConnectionActions';
+import { ModelWithEffort, useModelEffort } from './ModelWithEffort';
+import { installed, RecommendedTools } from './LocalSetupGuide';
 import { ProviderQuickSetup } from './ProviderQuickSetup';
 import { SectionTitle } from './Panel';
 import { roleIsCustom } from './modelPrivacy';
@@ -25,51 +27,50 @@ type Props = {
   onRoles?: () => void;
   onSavingChange?: (saving: boolean) => void;
   onVerified?: (provider: string) => void;
+  onRescan?: () => Promise<void>;
+  scanning?: boolean;
 };
 
 export function TeacherSetup({
   settings, report, lang, disabled, onConfigured, onAdvanced, onLocalGuide, onRoles, onSavingChange, onVerified,
+  onRescan, scanning,
 }: Props) {
   const zh = lang === 'zh';
   const teacher = teacherStatus(settings, report, lang);
   const index = teacherStatus(settings, report, lang, 'index');
   const hasOverrides = roleIsCustom(settings, 'reasoning') || roleIsCustom(settings, 'index');
-  const usesTool = [teacher, index].some(({ provider }) => !['openai', 'local', 'offline'].includes(provider));
+  const usesTool = [teacher, index].some(({ provider }) => !['openai', 'anthropic', 'local', 'offline'].includes(provider));
+  const found = localProviders.filter(id => installed(report, id));
   const available = localProviders.filter(provider => {
     const info = providerInfo(report, provider);
+    if (provider === 'local') return info?.running || info?.available;
     return info?.available && info.auth_status !== 'unauthenticated'
-      && (provider !== 'local' || detectedModels(info).length > 0);
+      && !info.skipped;
   });
   const [device, setDevice] = useState(() => localProviders.some(id => id === settings.core));
   const [selection, setSelection] = useState(settings.core);
-  const local = available.find(id => id === selection) ?? available[0];
-  const info = providerInfo(report, local);
+  const local = available.find(id => id === selection)
+    ?? available.find(id => id !== 'local' || detectedModels(providerInfo(report, id)).length) ?? available[0];
+  const source = local === 'local' ? settings.local_url : settings[`${local}_path`];
+  const sourceKey = JSON.stringify([local, source]);
+  const [refreshed, setRefreshed] = useState<Record<string, DoctorEntry>>({});
+  const info = refreshed[sourceKey] ?? providerInfo(report, local);
   const [model, setModel] = useState<{ provider: string; value: string } | null>(null);
-  const value = model && model.provider === local ? model.value : local === settings.core ? settings.core_model : '';
+  const value = model && model.provider === local ? model.value : local === settings.core ? settings.core_model ?? '' : '';
   const defaultModel = detectedModels(info)[0] || '';
   const choice = value.trim() || defaultModel;
+  const effort = useModelEffort(local, choice, info, settings, source);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [tested, setTested] = useState(false);
-  const [testError, setTestError] = useState<unknown>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
-  const controller = useRef<AbortController | null>(null);
   const summary = useRef<HTMLElement>(null);
-  const options = useRef<HTMLDivElement>(null);
-  const locked = disabled || saving || testing;
-  const ready = !testError && (tested || teacher.ready);
-  const login = providerInfo(report, teacher.provider)?.auth_status === 'unauthenticated'
-    || (!!testError && connectionIssue(testError, lang).kind === 'login');
+  const locked = disabled || saving;
+  const ready = teacher.ready;
+  const login = providerInfo(report, teacher.provider)?.auth_status === 'unauthenticated';
 
   useEffect(() => {
-    setTested(false);
-    setTesting(false);
-    setTestError(null);
+    setModel(null);
+    setSelection(settings.core);
     setSaveError(null);
-    return () => {
-      controller.current?.abort();
-      controller.current = null;
-    };
   }, [settings]);
 
   function savingChange(next: boolean) {
@@ -89,45 +90,16 @@ export function TeacherSetup({
     setSaveError(null);
     try {
       const updated = await apiPost<SettingsConfig>('save', {
-        values: { core: local, light: local, core_model: choice, light_model: choice, core_effort: '', light_effort: '' },
+        values: { ...effort.draft, light: local, light_model: effort.draft.core_model, light_effort: '' },
       });
       configured(updated);
-      if (updated.core !== local) {
-        toast.warning(zh ? '服务没有切换，请核对当前设置。' : 'The service did not change. Check your settings.');
-      } else toast.success(zh ? '已保存，可测试连接' : 'Saved. You can now test the connection.');
+      if (updated.core !== local || (updated.core_effort || '') !== effort.draft.core_effort) {
+        toast.warning(zh ? '部分设置未生效，请核对当前服务。' : 'Some changes did not apply. Check the current service.');
+      } else toast.success(zh ? '已保存' : 'Saved');
     } catch (error) {
       setSaveError(error);
     } finally {
       savingChange(false);
-    }
-  }
-  async function test() {
-    if (locked || controller.current || !teacher.configured) return;
-    const job = new AbortController();
-    controller.current = job;
-    setTesting(true);
-    setTested(false);
-    setTestError(null);
-    function finish(error?: unknown, cancelled = false) {
-      if (job.signal.aborted || job !== controller.current) return;
-      controller.current = null;
-      setTesting(false);
-      if (cancelled) return;
-      setTested(!error);
-      setTestError(error || null);
-      onVerified?.(error ? '' : teacher.provider);
-    }
-    try {
-      await startModelJob<ModelJobResult>('test_teacher', {}, {
-        onDone: result => {
-          if (result && teacherTestPassed(result, teacher.provider)) finish();
-          else finish(result?.error || result?.warning || 'No usable response');
-        },
-        onError: error => finish(error),
-        onCancelled: () => finish(undefined, true),
-      }, { signal: job.signal });
-    } catch (error) {
-      finish(error || 'No usable response');
     }
   }
 
@@ -137,12 +109,9 @@ export function TeacherSetup({
         <div className="nw-teacher-lead">
           <div>
             <h3 role="status" data-ready={ready || undefined}>
-              {testing ? <Loader2 className="animate-spin" size={18} aria-hidden /> : ready
+              {ready
                 ? <CircleCheck size={18} aria-hidden /> : <Radio size={18} aria-hidden />}
-              {testing ? (zh ? '正在联系 AI 老师…' : 'Contacting your tutor…')
-                : login ? (zh ? '需要登录' : 'Sign in required')
-                  : testError ? (zh ? '连接未成功' : 'Connection failed')
-                    : ready ? (zh ? '已就绪' : 'Ready') : teacher.status}
+              {teacher.status}
             </h3>
             <p className="nw-form-help"><HardDrive size={14} aria-hidden />
               {zh ? '课程资料和学习记录保存在本机。' : 'Course files and study progress are stored on this device.'}
@@ -163,19 +132,15 @@ export function TeacherSetup({
         </div>
         {teacher.configured && (
           <div className="nw-teacher-test">
-            <button type="button" className="nw-form-button" disabled={locked} data-testid="test-teacher"
-              onClick={() => void test()}>
-              {zh ? '测试连接' : 'Test connection'}
-            </button>
+            <ConnectionActions lang={lang} draft={settings} role="reasoning" testId="test-teacher"
+              label={zh ? '测试已保存的老师' : 'Test saved teacher'} onVerified={onVerified} disabled={locked} />
             <small>{zh ? '只发一句测试消息，不带课件。服务商可能收费。'
               : 'Sends a short test message without course files. Fees may apply.'}</small>
           </div>
         )}
-        {login && !testError && <button type="button" className="nw-form-button" onClick={onLocalGuide} disabled={locked}>
+        {login && <button type="button" className="nw-form-button" onClick={onLocalGuide} disabled={locked}>
           {zh ? '重新登录' : 'Sign in again'}<ArrowRight size={15} aria-hidden />
         </button>}
-        {!!testError && <ConnectionRecovery lang={lang} error={testError} onRecover={login ? onLocalGuide
-          : () => { setDevice(false); options.current?.scrollIntoView({ block: 'start' }); }} />}
         {hasOverrides && (
           <div className="nw-teacher-test">
             <small>{zh ? '讲课或整理课程已有单独设置，优先于下方选择。'
@@ -186,7 +151,7 @@ export function TeacherSetup({
           </div>
         )}
       </section>
-      <div ref={options} className="nw-teacher-paths" role="group" aria-label={zh ? '连接方式' : 'Connection options'}>
+      <div className="nw-teacher-paths" role="group" aria-label={zh ? '连接方式' : 'Connection options'}>
         <button type="button" disabled={locked} aria-pressed={!device} onClick={() => setDevice(false)}
           data-testid="teacher-online">
           <Cloud size={19} aria-hidden />
@@ -196,35 +161,60 @@ export function TeacherSetup({
           data-testid="teacher-device">
           <Monitor size={19} aria-hidden />
           <span>{zh ? '这台电脑' : 'This computer'}
-            <small>{available.length ? (zh ? `发现 ${available.length} 项` : `${available.length} detected`)
+            <small>{found.length ? (zh ? `发现 ${found.length} 项` : `${found.length} detected`)
               : (zh ? '进阶 · 安装指南' : 'Advanced · Setup guide')}</small></span>
         </button>
       </div>
       {device ? (
         <section className="nw-form-card">
-          <SectionTitle icon={Monitor}>{zh ? '使用电脑上的工具' : 'Use a tool on this computer'}</SectionTitle>
+          <SectionTitle icon={Monitor} action={onRescan && (
+            <button type="button" className="nw-form-button" disabled={locked} data-testid="teacher-rescan"
+              onClick={() => { setRefreshed({}); void onRescan(); }}>
+              <RefreshCw size={15} className={scanning ? 'animate-spin' : ''} aria-hidden />
+              {zh ? '重新扫描本机工具' : 'Rescan local tools'}
+            </button>
+          )}>{zh ? '使用电脑上的工具' : 'Use a tool on this computer'}</SectionTitle>
+          {found.filter(id => !available.includes(id)).map(id =>
+            <button key={id} type="button" className="nw-form-button" disabled={locked} onClick={onLocalGuide}>
+              {toolName(id, lang)}
+              <small className="nw-tool-status">{providerInfo(report, id)?.auth_status === 'unauthenticated'
+                ? (zh ? '需要登录' : 'Sign in required') : (zh ? '已安装，需检查' : 'Installed, check setup')}</small>
+            </button>)}
           {available.length > 0 ? <>
             <div className="nw-form-actions" role="group" aria-label={zh ? '已发现的工具' : 'Detected tools'}>
               {available.map(provider => (
                 <button key={provider} type="button" className="nw-form-button" disabled={locked}
                   data-testid={`teacher-tool-${provider}`} aria-pressed={provider === local}
                   onClick={() => { setSelection(provider); setModel(null); setSaveError(null); }}>
-                  {provider === local && <Check size={14} aria-hidden />}{serviceName(provider, lang)}
+                  {provider === local && <Check size={14} aria-hidden />}{toolName(provider, lang)}
+                  <small className="nw-tool-status" data-found="true">
+                    {providerInfo(report, provider)?.verified ? (zh ? '已验证' : 'Verified') : (zh ? '已安装' : 'Installed')}
+                  </small>
                 </button>
               ))}
             </div>
-            <ModelCombobox lang={lang} provider={local} info={info} label={zh ? '选择模型（可选）' : 'Model (optional)'}
+            <ModelWithEffort lang={lang} provider={local} info={info} label={zh ? '选择模型（可选）' : 'Model (optional)'}
+              effort={effort} effortTestId="teacher-device-effort"
               testId="teacher-device-model" value={value} onChange={next => setModel({ provider: local, value: next })}
               disabled={locked} />
+            <ConnectionActions lang={lang} testId="teacher-device-test" disabled={locked} role="core"
+              draft={{ ...settings, ...effort.draft }}
+              onRefresh={entry => setRefreshed(prev => ({ ...prev, [sourceKey]: entry }))} />
+            {local === 'local' && !defaultModel && <p className="nw-form-note">
+              {zh ? '尚未检测到对话模型。请先安装一款对话模型，再刷新列表。'
+                : 'No chat models detected. Install a chat model, then refresh the list.'}
+            </p>}
             <p className="nw-form-help">
               {local === 'local' ? (zh ? `由${teacherDestination(local, choice, '', lang)}处理对话和相关资料片段。`
                 : `Chats and relevant excerpts go to ${teacherDestination(local, choice, '', lang)}.`)
                 : (zh ? '需要登录后使用。该工具可能将对话和相关资料片段发送到在线服务。'
                   : 'Requires sign-in. This tool may send chats and relevant excerpts to its online service.')}
             </p>
+            <small>{zh ? '刷新会查询可用模型。测试只发一句短消息，不带课件，也不会保存。'
+              : 'Refresh checks available models. Testing sends one short message without course files and does not save changes.'}</small>
             <button type="button" className="nw-form-button primary" onClick={() => void saveDevice()}
-              data-testid="teacher-device-save" disabled={locked}>
-              <Check size={15} aria-hidden />{zh ? `使用 ${serviceName(local, lang)}` : `Use ${serviceName(local, lang)}`}
+              data-testid="teacher-device-save" disabled={locked || !info?.available || (local === 'local' && !choice)}>
+              <Check size={15} aria-hidden />{zh ? `使用 ${toolName(local, lang)}` : `Use ${toolName(local, lang)}`}
             </button>
             {!!saveError && <ConnectionRecovery lang={lang} error={saveError} onRecover={onAdvanced}
               actionLabel={zh ? '检查设置' : 'Check settings'} />}
@@ -236,6 +226,7 @@ export function TeacherSetup({
               {zh ? '安装与登录指南' : 'Installation & sign-in guide'}<ArrowRight size={15} aria-hidden />
             </button>
           </div>
+          <RecommendedTools lang={lang} report={report} disabled={locked} lazy />
         </section>
       ) : (
         <ProviderQuickSetup settings={settings} report={report} lang={lang} disabled={locked}

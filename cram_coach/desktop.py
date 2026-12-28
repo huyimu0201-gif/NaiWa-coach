@@ -1,4 +1,4 @@
-"""Own the local HTTP service for exactly one native window's lifetime."""
+"""Own one local HTTP service per desktop library, including time in the tray."""
 
 import ctypes
 import errno
@@ -8,7 +8,8 @@ import os
 import socket
 import subprocess
 import sys
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Thread
 
@@ -43,6 +44,61 @@ def _profile(data):
     # Each library has its own localStorage, IndexedDB drawings and PWA caches.
     key = hashlib.sha256(os.path.normcase(str(data.resolve())).encode()).hexdigest()
     return Path(os.environ.get("LOCALAPPDATA", data)) / "NaiWa-Coach" / key[:24]
+
+
+def _restore_window(profile):
+    """Ask this library's hidden or visible host to activate its live WebView."""
+    from ctypes import wintypes as wt
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.FindWindowExW.restype = wt.HWND
+    user.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    caption = "NaiWa.Activate." + profile.name
+    # The first launcher claims its job before starting the server and host.
+    # Only a second launch needs to wait for that small startup race.
+    deadline = time.monotonic() + 5
+    while not (target := user.FindWindowExW(-3, None, None, caption)):  # HWND_MESSAGE
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.08)
+    hwnd, pid = wt.HWND(target), wt.DWORD()
+    if not user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+        return None
+    # Grant foreground permission only to a member of our own Windows job.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenJobObjectW.restype = kernel.OpenProcess.restype = wt.HANDLE
+    job = wt.HANDLE(
+        kernel.OpenJobObjectW(4, False, "Local\\NaiWa-" + profile.name)
+    )  # JOB_OBJECT_QUERY
+    proc = wt.HANDLE(
+        kernel.OpenProcess(0x1000, False, pid)
+    )  # PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        member = wt.BOOL()
+        if not (
+            job
+            and proc
+            and kernel.IsProcessInJob(proc, job, ctypes.byref(member))
+            and member.value
+        ):
+            return None
+        user.AllowSetForegroundWindow(pid)
+        reply = ctypes.c_size_t()
+        # WM_APP + 1, block without pumping messages, abort on hang or exit.
+        if not user.SendMessageTimeoutW(
+            hwnd, 0x8001, 0, 0, 0x23, 2000, ctypes.byref(reply)
+        ):
+            return None
+        port = reply.value & 0xFFFF
+        if port and reply.value < 0x20000:
+            scheme = "https" if reply.value & 0x10000 else "http"
+            return f"{scheme}://127.0.0.1:{port}"
+        return None
+    finally:
+        if proc:
+            kernel.CloseHandle(proc)
+        if job:
+            kernel.CloseHandle(job)
 
 
 @contextmanager
@@ -173,11 +229,23 @@ def run(data, *, port=None, demo=False, lan=False, tls=None, machine=False):
             )
         raise RuntimeError("Windows desktop host unavailable")
     profile = _profile(data)
-    with (
-        _window_job(profile) as supervise,
-        _serving(data, port=port, lan=lan, tls=tls, demo=demo) as srv,
-    ):
-        url = f"{srv.scheme}://127.0.0.1:{srv.server_port}"
-        if machine:
-            print(json.dumps({"url": url, "desktop": True}), flush=True)
-        return _show(host, url, profile, supervise)
+    with ExitStack() as owner:
+        try:
+            supervise = owner.enter_context(_window_job(profile))
+        except AlreadyRunning:
+            url = _restore_window(profile)
+            if url:
+                if machine:
+                    print(
+                        json.dumps(dict(url=url, desktop=True, restored=True)),
+                        flush=True,
+                    )
+                return 0
+            # Quit may have retired the host just as this copy started.
+            # Reacquire once, always before touching the library or listener.
+            supervise = owner.enter_context(_window_job(profile))
+        with _serving(data, port=port, lan=lan, tls=tls, demo=demo) as srv:
+            url = f"{srv.scheme}://127.0.0.1:{srv.server_port}"
+            if machine:
+                print(json.dumps({"url": url, "desktop": True}), flush=True)
+            return _show(host, url, profile, supervise)

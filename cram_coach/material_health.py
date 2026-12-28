@@ -373,7 +373,7 @@ def transcribe(db, data, course, args, cancel):
         return _draft(current, *existing)
     db.execute(
         "INSERT INTO scan_drafts(page_id,digest,provider,text) VALUES(?,?,?,?)",
-        (pid, sha256(image[1]).hexdigest(), result["provider"], text),
+        (pid, vision.image_digest(image), result["provider"], text),
     )
     if cancel.is_set():
         db.rollback()

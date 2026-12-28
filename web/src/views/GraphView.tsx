@@ -98,10 +98,11 @@ export function GraphView({ course, dataVersion = 0, onSelectConceptForTutor, la
   };
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     const apply = (result: StudyGraph) => { if (current) setGraph(result); };
     setFailed(false);
-    apiPost<StudyGraph>('graph', { course }, apply).then(apply).catch(() => { if (current) setFailed(true); });
-    return () => { current = false; };
+    apiPost<StudyGraph>('graph', { course }, apply, controller.signal).then(apply).catch(() => { if (current) setFailed(true); });
+    return () => { current = false; controller.abort(); };
   }, [course, dataVersion, retry]);
   const total = graph?.nodes.length ?? 0;
   return <div className="nw-page nw-graph" data-testid="graph-view">

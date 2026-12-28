@@ -283,6 +283,7 @@ def dispatch(db, data, course, action, args, cancel=None, local_only=True):
     ):
         pid = None
     lens_meta = {}
+    details = {}
     if "lens_id" in args:
         result = _lens_reply(
             db, data, course, args, binding, history, cancel, local_only
@@ -292,6 +293,7 @@ def dispatch(db, data, course, action, args, cancel=None, local_only=True):
         answer, sources, provider, warning = (
             result.pop(k) for k in ("content", "sources", "provider", "warning")
         )
+        details = {k: result.pop(k) for k in ("error_code", "raw_output", "partial") if k in result}
         lens_meta = result
         message = lens_context.clean(message)
     else:
@@ -309,6 +311,7 @@ def dispatch(db, data, course, action, args, cancel=None, local_only=True):
             cid,
             pid,
             history,
+            details,
         )
     if cancel.is_set():
         db.rollback()
@@ -345,7 +348,7 @@ def dispatch(db, data, course, action, args, cancel=None, local_only=True):
     if cancel.is_set():
         db.rollback()
         return dict(error="Cancelled")
-    return _view(db, course, key)
+    return _view(db, course, key) | details
 
 
 def _reply(
@@ -362,8 +365,11 @@ def _reply(
     cid,
     pid,
     history,
+    details,
 ):
-    budget = min(3500, providers.settings(data)["context_limit"])
+    from . import structured, study_settings
+
+    budget = providers.context_budget(data, action)
     pages, _ = retrieval.recall(
         db,
         course,
@@ -378,7 +384,7 @@ def _reply(
             cite=engine.citation(p),
             **retrieval.tier_metadata(p["tier"]),
             quote=retrieval.window(
-                p["body"], [selection, *retrieval._terms(message)], 480
+                p["body"], [selection, *retrieval._terms(message)], max(160, budget // 8)
             ),
         )
         for p in pages[:4]
@@ -389,6 +395,7 @@ def _reply(
         warning = "没有匹配的课件原页。"
     elif not (local_only or args.get("offline")):
         material = dict(
+            intake=study_settings.pacing(db, course, args.get("timezone")),
             selection=selection,
             context=excerpt,
             message=message,
@@ -400,9 +407,13 @@ def _reply(
         )
         result = providers.run(data, action, material, cancel, instruction=INSTRUCTION)
         warning = result.get("warning", "")
-        if result["provider"] != "offline":
+        if code := result.get("error_code"):
+            details["error_code"] = code
+        if result.get("partial"):
+            details.update(partial=True, raw_output=structured.raw_reply(result["text"]))
+        elif result["provider"] != "offline":
             try:
-                body = cards.parse_json(result["text"])
+                body = structured.parse(result["text"])
                 ids = body.get("page_ids")
                 by_id = {p["page_id"]: p for p in sources}
                 if (
@@ -415,9 +426,8 @@ def _reply(
                 reply = cards._field(
                     body, "answer", {p["cite"] for p in used}, mark=True
                 )
-                if len(reply) > 2500:
-                    raise ValueError("Answer too long")
                 answer, sources, provider = reply, used, result["provider"]
             except ValueError:
                 warning = "模型回复或引用不完整，已切换到本地解释。"
+                details.update(error_code="schema_parse", raw_output=structured.raw_reply(result["text"]))
     return answer, sources, provider, warning

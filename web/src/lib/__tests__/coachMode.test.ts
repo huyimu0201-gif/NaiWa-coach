@@ -15,23 +15,24 @@ it('updates modes immediately, serializes per course and rebases failed saves', 
   try {
     const modes = createCoachModes();
     const a = modes.forCourse('A');
-    const first = modes.change('A', 'free');
     expect(a.get()).toBe('free');
-    const stale = modes.snapshot();
-    const second = modes.change('A', 'strict');
+    const first = modes.change('A', 'strict');
     expect(a.get()).toBe('strict');
-    const other = modes.change('B', 'free');
-    expect(sent).toEqual(['A/free', 'B/free']);
-    pending[1](Response.json({ coach_mode: 'free' }));
-    pending[0](Response.json({ coach_mode: 'free' }));
+    const stale = modes.snapshot();
+    const second = modes.change('A', 'free');
+    expect(a.get()).toBe('free');
+    const other = modes.change('B', 'strict');
+    expect(sent).toEqual(['A/strict', 'B/strict']);
+    pending[1](Response.json({ coach_mode: 'strict' }));
+    pending[0](Response.json({ coach_mode: 'strict' }));
     await Promise.all([first, other]);
-    expect(sent[2]).toBe('A/strict');
+    expect(sent[2]).toBe('A/free');
     pending[2](Response.json({ error: 'failed' }, { status: 500 }));
     await expect(second).rejects.toThrow('failed');
-    stale([{ name: 'A', coach_mode: 'strict' } as CourseInfo]);
-    expect(a.get()).toBe('free');
-    expect(modes.forCourse('B').get()).toBe('free');
-    await modes.change('A', 'free');
+    stale([{ name: 'A', coach_mode: 'free' } as CourseInfo]);
+    expect(a.get()).toBe('strict');
+    expect(modes.forCourse('B').get()).toBe('strict');
+    await modes.change('A', 'strict');
     expect(sent).toHaveLength(3);
   } finally {
     globalThis.fetch = original;
@@ -46,13 +47,13 @@ it('does not invalidate in-flight outline reads on coach_mode writes', async () 
     const { action } = JSON.parse(String(init?.body));
     actions.push(action);
     if (actions.length === 1) return new Promise<Response>(resolve => { finish = resolve; });
-    return Response.json({ coach_mode: 'free' });
+    return Response.json({ coach_mode: 'strict' });
   }) as typeof fetch;
   clearStudyCache();
   try {
     const outline = apiPost('outline', { course: 'A' });
     await Promise.resolve();
-    await createCoachModes().change('A', 'free');
+    await createCoachModes().change('A', 'strict');
     finish(Response.json({ concepts: [] }));
     await outline;
     expect(actions).toEqual(['outline', 'coach_mode']);

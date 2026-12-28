@@ -361,7 +361,7 @@ def test_node_digest(atlas, tmp_path, monkeypatch):
         node["core"]
         and node["note"] == "remember"
         and node["t0_questions"]
-        and node["lenses"]
+        and node["lenses"] == []  # Offline fallbacks are never cached as summaries.
     )
     assert (
         node["conversation"]["rounds"] == 1

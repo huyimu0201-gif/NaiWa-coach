@@ -61,11 +61,16 @@
 .nw-report-link b { white-space: nowrap; }
 .nw-exam-room :is(input:not([type=checkbox]), textarea) { font-size: 16px; line-height: 1.7; }
 .nw-exam-room button { min-height: var(--control-h); }
-.nw-exam-room:has([data-testid=mock-submit-btn]) > div:first-child { position: sticky; z-index: 10; top: calc(var(--bar-height) + 8px); background-color: var(--card); }
+.nw-exam-room .nw-exam-toolbar {
+  position: sticky; z-index: 10; top: calc(var(--bar-height) + 8px); background-color: var(--card);
+}
 @media (max-width: 1023px) {
   .nw-exam-grid { grid-template-columns: minmax(0, 1fr); }
   .nw-exam-summary { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); }
-  .nw-exam-room:has([data-testid=mock-submit-btn]) > div:first-child { position: static; }
+  .nw-exam-room .nw-exam-toolbar { padding: 8px 12px; gap: 6px 12px; }
+  .nw-exam-toolbar > div { gap: 6px; }
+  .nw-exam-toolbar > div:last-child { margin-inline-start: auto; }
+  .nw-exam-room :is(button, textarea, select) { scroll-margin-top: 120px; }
 }
 @media (max-width: 640px) {
   .nw-exam-line { grid-template-columns: minmax(0, 1fr); gap: 6px; }

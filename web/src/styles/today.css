@@ -410,7 +410,7 @@
   font-weight: 540;
   color: var(--ink);
 }
-.nw-calm-strip > span {
+.nw-calm-strip > span:not(.nw-coach-avatar) {
   flex: 1;
 }
 .nw-calm-strip:hover {

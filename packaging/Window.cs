@@ -55,6 +55,13 @@ sealed partial class CoachWindow : Form
             }
             applyFrame();
             document.addEventListener('DOMContentLoaded', applyFrame, { once: true });
+            document.addEventListener('DOMContentLoaded', () => {
+                const root = document.documentElement;
+                const update = () => channel.postMessage(
+                    root.lang.startsWith('en') ? 'naiwa.menu.en' : 'naiwa.menu.zh');
+                new MutationObserver(update).observe(root, {attributeFilter: ['lang']});
+                update();
+            }, { once: true });
             window.addEventListener('resize', applyFrame);
             channel.addEventListener('message', event => {
                 if (typeof event.data === 'string' && event.data.startsWith('naiwa.frame:')) {
@@ -104,14 +111,19 @@ sealed partial class CoachWindow : Form
         InitializeFrame();
         restoreView.Tick += (sender, args) => {
             restoreView.Stop();
-            if (!IsDisposed && WindowState != FormWindowState.Minimized) view.Show();
+            if (IsShuttingDown || !Visible || WindowState == FormWindowState.Minimized) return;
+            LayoutFrame();
+            view.Show();
+            if (!choosing && ContainsFocus) view.Focus();
         };
         Shown += Open;
+        InitializeTray();
     }
 
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        AddQuitCommand();
         ApplyCaption();
         UpdateFrame();
     }
@@ -119,18 +131,19 @@ sealed partial class CoachWindow : Form
     protected override void OnResize(EventArgs args)
     {
         base.OnResize(args);
-        if (view == null || restoreView == null) return;
+        if (IsShuttingDown || view == null || restoreView == null) return;
         LayoutFrame();
         bool minimized = WindowState == FormWindowState.Minimized;
         if (minimized == viewMinimized) return;
         viewMinimized = minimized;
         restoreView.Stop();
         if (minimized) view.Hide();
-        else restoreView.Start(); // Let DWM finish the restore transition before showing the child surface.
+        else if (Visible) restoreView.Start(); // Wait for DWM before showing the child surface.
     }
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing) DisposeTray();
         if (disposing && restoreView != null) restoreView.Dispose();
         if (disposing && dismissExport != null) dismissExport.Dispose();
         base.Dispose(disposing);
@@ -150,6 +163,10 @@ sealed partial class CoachWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == 0x112 && (message.WParam.ToInt64() & 0xFFF0) == QuitCommand) {
+            Quit(); // WM_SYSCOMMAND from the window's system menu.
+            return;
+        }
         if (integrated && HandleFrameMessage(ref message)) return;
         base.WndProc(ref message);
         if ((message.Msg == 0x001A || message.Msg == 0x031A) && IsHandleCreated) {
@@ -186,11 +203,12 @@ sealed partial class CoachWindow : Form
 
     async void Open(object sender, EventArgs args)
     {
+        Shown -= Open;
         try {
             var env = await CoreWebView2Environment.CreateAsync(null, profile);
-            if (IsDisposed) return;
+            if (IsShuttingDown) return;
             await view.EnsureCoreWebView2Async(env);
-            if (IsDisposed) return;
+            if (IsShuttingDown) return;
             var core = view.CoreWebView2;
             browser = Process.GetProcessById((int)core.BrowserProcessId);
             core.Settings.AreHostObjectsAllowed = false;
@@ -211,8 +229,12 @@ sealed partial class CoachWindow : Form
                 }
             };
             core.WebMessageReceived += (s, e) => {
-                if (!Local(e.Source) || !Local(core.Source)) return;
+                if (IsShuttingDown || !Local(e.Source) || !Local(core.Source)) return;
                 string message = e.WebMessageAsJson;
+                if (message == "\"naiwa.menu.en\"" || message == "\"naiwa.menu.zh\"") {
+                    SetMenuLanguage(message == "\"naiwa.menu.en\"");
+                    return;
+                }
                 if (message.StartsWith(AppearanceMessage, StringComparison.Ordinal)) {
                     ReadAppearance(message);
                     return;
@@ -224,6 +246,7 @@ sealed partial class CoachWindow : Form
                 BeginInvoke((Action)(() => PickFolder(english)));
             };
             core.NavigationCompleted += (s, e) => {
+                if (IsShuttingDown) return;
                 if (e.IsSuccess && Local(core.Source)) SendFrameSize();
                 if (loaded) return;
                 if (e.IsSuccess && Local(core.Source)) {
@@ -232,25 +255,25 @@ sealed partial class CoachWindow : Form
                 }
                 else if (!IsDisposed) {
                     BeginInvoke((Action)(() => {
-                        if (IsDisposed || loaded) return;
+                        if (IsShuttingDown || loaded) return;
                         Environment.ExitCode = 2;
                         MessageBox.Show(this, "无法加载本地学习页面，请检查服务端口和证书。",
                                         Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        Close();
+                        Quit();
                     }));
                 }
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
                 Bridge.Replace("__ORIGIN__", home.GetLeftPart(UriPartial.Authority))
                       .Replace("__FRAME__", FrameSize()));
-            if (!IsDisposed) core.Navigate(home.AbsoluteUri);
+            if (!IsShuttingDown) core.Navigate(home.AbsoluteUri);
         }
         catch (Exception) {
-            if (IsDisposed) return;
+            if (IsShuttingDown) return;
             Environment.ExitCode = 2;
             MessageBox.Show(this, "无法启动 Microsoft Edge WebView2。请检查运行时或使用 --web 打开浏览器版。",
                             Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            Close();
+            Quit();
         }
     }
 
@@ -263,7 +286,7 @@ sealed partial class CoachWindow : Form
         bool automatic = false;
         dismissExport.Tick += (s, e) => {
             dismissExport.Stop();
-            if (automatic && !IsDisposed && !Disposing && core.IsDefaultDownloadDialogOpen)
+            if (automatic && !IsShuttingDown && core.IsDefaultDownloadDialogOpen)
                 core.CloseDefaultDownloadDialog();
         };
         core.IsDefaultDownloadDialogOpenChanged += (s, e) => {
@@ -286,7 +309,7 @@ sealed partial class CoachWindow : Form
             finished = (sender, args) => {
                 if (download.State == CoreWebView2DownloadState.InProgress) return;
                 download.StateChanged -= finished;
-                if (current != generation || IsDisposed || Disposing) return;
+                if (current != generation || IsShuttingDown) return;
                 if (download.State == CoreWebView2DownloadState.Completed) dismissExport.Start();
                 else automatic = false;
             };
@@ -298,7 +321,7 @@ sealed partial class CoachWindow : Form
     {
         string path = "";
         try {
-            if (IsDisposed || !Local(view.CoreWebView2.Source)) return;
+            if (IsShuttingDown || view.CoreWebView2 == null || !Local(view.CoreWebView2.Source)) return;
             path = CourseFolderDialog.Show(Handle, english);
         }
         catch (COMException) {
@@ -309,7 +332,7 @@ sealed partial class CoachWindow : Form
         }
         finally {
             choosing = false;
-            if (!IsDisposed && Local(view.CoreWebView2.Source))
+            if (!IsShuttingDown && view.CoreWebView2 != null && Local(view.CoreWebView2.Source))
                 view.CoreWebView2.PostWebMessageAsString("naiwa.folder:" + path);
         }
     }
