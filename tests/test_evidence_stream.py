@@ -26,15 +26,20 @@ def test_live_cli_gate(tmp_path):
         "print('Sentinel')",
         str(gate),
     ]
+    raw = []
     parts = []
 
     def publish(part):
-        parts.append(part.strip())
-        gate.touch()
+        raw.append(part)
+        text = part.strip()
+        if text:
+            parts.append(text)
+            gate.touch()
 
     result = cli.invoke(
         args, b"", tmp_path, cli.environment([]), 5, Event(), on_delta=publish
     )
+    assert "".join(raw) == result
     assert parts == result.splitlines() == ["Atlas", "Sentinel"]
 
 

@@ -1181,7 +1181,7 @@ def invoke(
                     not final
                     and ready
                     and b"\n" not in ready
-                    and time.monotonic() - received_at < 0.003
+                    and time.monotonic() - received_at < 0.015
                 ):
                     return
                 part = decoder.decode(ready, final=final)
