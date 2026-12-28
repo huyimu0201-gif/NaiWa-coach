@@ -299,7 +299,38 @@ def make_lesson(db, data, course, args, ask):
         material,
     )
     use_saved = bool(saved and citation in saved["definition"] and not truncated)
-    if result is not None:
+    if args.get("mode") == "quick_card" and result is None:
+        from . import content_hygiene as hygiene
+
+        evidence = next(
+            (
+                (fact, engine.citation(page))
+                for page in pages if page.get("hop") != 2
+                for fact in hygiene.topic_facts(
+                    f"{page['anchor'] or ''}\n{page['body'] or ''}", node["title"],
+                    filename=re.split(r"[/\\]", page["filename"])[-1],
+                    stop_at_question=True,
+                )
+            ),
+            None,
+        )
+        if evidence:
+            rule, citation = evidence
+            if use_saved and next(hygiene.topic_facts(saved["definition"], node["title"]), None):
+                card = cards.validate_card(saved, pages)
+                card["definition"] = f"{rule} {citation}"
+            else:
+                card = local_card(rule, citation, problem, solution, practical=bool(ops))
+        else:
+            definition = hygiene.source_note(
+                [{"cite": engine.citation(page)} for page in pages if page.get("hop") != 2],
+                english=args.get("lang") == "en",
+            )
+            card = dict(
+                definition=definition, intuition="", reasoning="", example="", mistakes="", checks=[],
+            )
+            rule, excerpt, problem, solution, qid, qpid = "", "", "", "", None, None
+    elif result is not None:
         card = cards.validate_card(result, pages)
         if "example_prompt" in result:
             prompt = engine.required(result["example_prompt"])
@@ -540,7 +571,6 @@ def advance(db, course, strict, session, lesson, previous, action, args, ask, ro
             problem_first.transition(db, session, lesson, action, args, add, ask, route)
         return turns
     card = lesson["card"]
-    check = card["checks"][0]
     if action == "tutor_start":
         if session["mode"] == "quick_card":
             add(
@@ -554,6 +584,7 @@ def advance(db, course, strict, session, lesson, previous, action, args, ask, ro
                         "example",
                         "mistakes",
                     )
+                    if card[k]
                 ),
                 card=card,
             )
@@ -568,6 +599,7 @@ def advance(db, course, strict, session, lesson, previous, action, args, ask, ro
         return turns
     if session["status"] != "active":
         raise ValueError("Session closed")
+    check = card["checks"][0]
     if strict:
         repeated = False
         if action == "tutor_reply" and step == 2 and not lesson.get("detours"):

@@ -31,8 +31,8 @@ export function StudentStart({ lang, loadingDemo, hasAtlasDemo, onOpenImport, on
           <button type="button" className="nw-btn quiet nw-student-demo" disabled={loadingDemo} onClick={onStartDemo} data-testid="welcome-demo-btn">
             <BookOpen />
             {loadingDemo ? (zh ? '正在打开示例课…' : 'Opening sample…')
-              : hasAtlasDemo ? (zh ? '继续学习离线示例课' : 'Resume the offline sample')
-                : (zh ? '暂时没有资料？用离线示例课先体验' : 'No materials yet? Try an offline lesson')}
+              : hasAtlasDemo ? (zh ? '继续数学示例课（Atlas）' : 'Resume the offline sample')
+                : (zh ? '体验数学示例课（Atlas）' : 'No materials yet? Try an offline lesson')}
             <ArrowRight />
           </button>
           {onContinue && <button type="button" className="nw-btn quiet" disabled={loadingDemo} onClick={onStartSentinel} data-testid="welcome-sentinel-btn">

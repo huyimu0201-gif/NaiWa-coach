@@ -78,11 +78,49 @@ function VersionSection({ version, lang }: { version: string; lang: Lang }) {
   );
 }
 
+type RuntimeSummary = {
+  ai_routing: Record<string, { provider: string; mode: string; status: string }>;
+  local_data_directory: { path: string; purpose: string };
+};
+
+const routeTasks = [
+  ['teaching', '教学', 'Teaching'], ['vision', '识图', 'Vision'],
+  ['organizing', '整理', 'Organizing'], ['grading', '评分', 'Grading'],
+] as const;
+const routeStates: Record<string, [string, string]> = {
+  offline: ['无需联网', 'Offline'], untested: ['待测试', 'Untested'],
+  disabled: ['已关闭', 'Disabled'], invalid_settings: ['请检查设置', 'Check settings'],
+  missing_api_key: ['请填写密钥', 'Key needed'], tool_unavailable: ['工具不可用', 'Tool unavailable'],
+};
+
+export function EffectiveRoutes({ summary, zh }: { summary?: RuntimeSummary | null; zh: boolean }) {
+  return <section className="nw-form-card" data-testid="settings-effective-routes">
+    <SectionTitle>{zh ? 'AI 实际生效设置' : 'Effective AI settings'}</SectionTitle>
+    {summary?.ai_routing ? <>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        {routeTasks.map(([task, cn, en]) => {
+          const route = summary.ai_routing[task];
+          const status = routeStates[route?.status]?.[zh ? 0 : 1];
+          return <div key={task} className="contents">
+            <dt>{zh ? cn : en}</dt>
+            <dd className="break-words">{route && typeof route.provider === 'string' && typeof route.mode === 'string'
+              ? [route.provider, route.mode, status].filter(Boolean).join(' · ')
+              : zh ? '暂未获取' : 'Unavailable'}</dd>
+          </div>;
+        })}
+      </dl>
+      <p className="nw-form-help">{zh ? '本机工具也可能联网。这里显示已保存的安排，不会自动测试连接。'
+        : 'Desktop tools may use the internet. These saved routes are shown without running a connection test.'}</p>
+    </> : <p className="nw-form-help">{summary === undefined ? (zh ? '正在读取…' : 'Loading…')
+      : (zh ? '暂时无法读取，请重新打开设置。' : 'Unavailable. Reopen settings to retry.')}</p>}
+  </section>;
+}
+
 type SettingsTab = 'teacher' | 'privacy' | 'devices' | 'general' | 'advanced';
 
 export function SettingsDrawer({
   open, onClose, settings, doctor, onDoctorUpdate, onSettingsUpdated,
-  onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang, appearance, prompt,
+  onManual, onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang, appearance, prompt,
 }: {
   open: boolean;
   appearance?: Omit<UtilitiesProps, 'lang'>;
@@ -92,12 +130,24 @@ export function SettingsDrawer({
   doctor: DoctorResult | null;
   onDoctorUpdate: (res: DoctorResult) => void;
   onSettingsUpdated: (s: SettingsConfig) => void;
+  onManual?: () => void;
   onReplayOnboarding?: () => void;
   onOpenLanPairing?: () => void;
   onOpenLibrary?: () => void;
   lang: Lang;
 }) {
   const zh = lang === 'zh';
+  const [summary, setSummary] = useState<RuntimeSummary | null>();
+  useEffect(() => {
+    if (!open || !settings) return;
+    const controller = new AbortController();
+    setSummary(undefined);
+    void fetch('/api/manual', { signal: controller.signal, cache: 'no-store' })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (!controller.signal.aborted) setSummary(data?.runtime_summary ?? null); })
+      .catch(() => { if (!controller.signal.aborted) setSummary(null); });
+    return () => controller.abort();
+  }, [open, settings]);
   const [tab, setTab] = useState<SettingsTab>('teacher');
   const [expert, setExpert] = useState<ExpertPage>('menu');
   const fields = useRef<HTMLFieldSetElement>(null);
@@ -360,7 +410,7 @@ export function SettingsDrawer({
   const close = () => { if (!saving) onClose(); };
   const action = (id: string, label: string, go?: () => void) => go && (
     <button type="button" className="nw-form-button" data-testid={'settings-' + id + '-btn'}
-      disabled={dirty} onClick={() => { close(); go(); }}>{label}<ArrowUpRight size={15} aria-hidden /></button>
+      disabled={dirty || saving} onClick={() => { close(); go(); }}>{label}<ArrowUpRight size={15} aria-hidden /></button>
   );
   const schoolTabs = [
     { id: 'teacher', label: zh ? 'AI 老师' : 'AI teacher', compact: 'Tutor' },
@@ -377,7 +427,9 @@ export function SettingsDrawer({
       <Panel<SettingsTab> name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
         tabs={prompt ? guidedTabs : schoolTabs}
         active={tab} onTab={value => { setTab(value); setExpert('menu'); }} onClose={close} locked={saving}
-        footer={(dirty || !!error || !!prompt || !!probing) && <>
+        footer={<>
+          {onManual && <button type="button" className="nw-form-button" data-testid="settings-manual-btn"
+            disabled={saving} onClick={onManual}>{zh ? '查看完整使用手册' : 'View full manual'}</button>}
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
           <span role="status" className="nw-form-change">
             {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…')
@@ -401,6 +453,7 @@ export function SettingsDrawer({
                 ? (zh ? '让 AI 整理章节需要先连接老师。已选资料会保留，也可以返回用本机整理。' : 'Connect to organize with AI or return to use local organization. Your selection is kept.')
                 : (zh ? '连接后就能请 AI 讲解。你也可以随时返回，继续读讲义和做题。' : 'Connect for explanations or return to your notes and practice at any time.')}</p>}
             {dirty && <p className="nw-form-help">{zh ? '请先保存设置，再更换 AI 老师。' : 'Save changes before switching teachers.'}</p>}
+            <EffectiveRoutes summary={summary} zh={zh} />
             <TeacherSetup lang={lang} settings={settings} report={doctor} disabled={disabled || dirty}
               onRescan={rescan} scanning={!!probing}
               onConfigured={configured} onVerified={verified} onSavingChange={setSaving}
@@ -421,8 +474,8 @@ export function SettingsDrawer({
           </>}
           {tab === 'devices' && <section className="nw-form-card">
             <SectionTitle icon={Smartphone}>{zh ? '在手机或平板上继续学习' : 'Study on a phone or tablet'}</SectionTitle>
-            <p className="nw-form-help">{zh ? '让两台设备连上同一个可信的无线网络，再用手机扫码配对。学习记录仍保存在这台电脑上，使用时请保持奶蛙打开。'
-              : 'Connect both devices to the same trusted Wi-Fi, then scan the pairing code. Keep NaiWa open. Progress stays on this computer.'}</p>
+            <p className="nw-form-help">{zh ? '先打开配对页面检查是否已开启局域网访问。开启后，让两台设备连接同一个可信的无线网络，再用手机扫码。使用时请保持奶蛙打开。'
+              : 'Check that local network access is enabled. Connect both devices to the same trusted Wi-Fi, then scan the pairing code. Keep NaiWa open. Progress stays on this computer.'}</p>
             {action('lan-pair', zh ? '配对手机或平板' : 'Pair a phone or tablet', onOpenLanPairing)}
           </section>}
           {tab === 'general' && <>
@@ -435,6 +488,12 @@ export function SettingsDrawer({
             <VersionSection version={draft.current_version} lang={lang} />
           </>}
           {tab === 'advanced' && <>
+            {expert === 'menu' && <section className="nw-form-card" data-testid="settings-data-directory">
+              <SectionTitle>{zh ? '本机数据位置（只读）' : 'Local data folder (read only)'}</SectionTitle>
+              <p className="select-all break-all">{typeof summary?.local_data_directory?.path === 'string'
+                ? summary.local_data_directory.path : zh ? '暂未获取本机路径' : 'Path unavailable'}</p>
+              <p className="nw-form-help">{zh ? '存放课程资料、学习记录、配置和本机备份。' : 'Stores materials, progress, settings and local backups.'}</p>
+            </section>}
             <AdvancedMenu page={expert} settings={draft} lang={lang} onPage={jump} />
             {expert === 'roles' && <RoleOptions {...common} />}
             {expert === 'models' && <PrivacyOptions {...routeOptions} section="models" />}

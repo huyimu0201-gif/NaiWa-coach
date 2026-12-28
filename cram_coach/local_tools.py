@@ -89,6 +89,16 @@ class McpCheck:
     def __init__(self):
         self.active = threading.Lock()
         self.cancel = threading.Event()
+        self.last_ok = None
+
+    def status(self):
+        if self.cancel.is_set():
+            return "unavailable"
+        if self.active.locked():
+            return "testing"
+        if self.last_ok is None:
+            return "untested"
+        return "available" if self.last_ok else "unavailable"
 
     def close(self):
         self.cancel.set()
@@ -97,6 +107,8 @@ class McpCheck:
 
     def run(self, data):
         def failure(code):
+            if code != "mcp_busy":
+                self.last_ok = False
             return dict(ok=False, tools=0, courses=0, error=code)
 
         if not self.active.acquire(blocking=False):
@@ -139,6 +151,7 @@ class McpCheck:
             ):
                 return failure("mcp_invalid")
             # No course titles, protocol payloads, child logs or settings in HTTP.
+            self.last_ok = True
             return dict(ok=True, tools=len(tools), courses=len(courses))
         except (OSError, cli.Failed) as exc:
             return failure(

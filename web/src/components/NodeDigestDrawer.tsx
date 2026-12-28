@@ -108,7 +108,6 @@ export function NodeDigestDrawer({
       overlayId="node-digest-drawer"
       testId="node-digest-drawer"
       maxWidthClass="max-w-xl"
-      panelClassName="pt-20 sm:pt-24"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-3.5">
@@ -144,9 +143,9 @@ export function NodeDigestDrawer({
             type="button"
             onClick={onClose}
             aria-label={lang === 'zh' ? '关闭节点精华' : 'Close node digest'}
-            className="inline-flex size-10 items-center justify-center rounded-xl text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
           >
-            <X className="size-4" />
+            <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
           </button>
         </div>
       </div>
@@ -390,7 +389,7 @@ export function NodeDigestDrawer({
             }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-4 py-2 text-sm font-semibold text-[var(--solid-ink)] hover:brightness-110 cursor-pointer"
           >
-            <span>{lang === 'zh' ? '分步精讲' : 'Open in Tutor'}</span>
+            <span>{lang === 'zh' ? '分步课堂' : 'Open in Tutor'}</span>
             <ArrowRight className="size-3.5" />
           </button>
         </div>

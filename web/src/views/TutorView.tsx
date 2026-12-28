@@ -1,7 +1,7 @@
 import '@/styles/study.css';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Archive, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Copy, Edit3, Eye,
+  AlertTriangle, Archive, ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Copy, Edit3, Eye,
   FileText, Layers, Lightbulb, ListTree, Loader2, Lock, Maximize2, MessageSquarePlus, Minimize2,
   MoreHorizontal, PanelLeftClose, Pencil, RefreshCw, Send, Sparkles, Star, X, Zap,
 } from 'lucide-react';
@@ -135,6 +135,16 @@ export function TutorView({
   const zenMode = useStore(ui.zenMode);
   const [treePaneOpen, setTreePaneOpen] = useState(true);
   const [checkingState, setCheckingState] = useState(false);
+  const [outlineInCheck, setOutlineInCheck] = useState(false);
+  const [reoutlineConfirm, setReoutlineConfirm] = useState<'local' | 'ai' | null>(null);
+  const quickCardOriginRef = useRef<{
+    course: string;
+    conceptId: number;
+    wasLive: boolean;
+    wasProblemLab: boolean;
+    priorTutor: TutorResponse | null;
+    scrollY: number;
+  } | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -436,12 +446,30 @@ export function TutorView({
     viewportWidth,
   });
   const sourceVisible = spatial.sourcePresentation === 'split';
-  const showOutlineRail = spatial.showOutline;
+  const showOutlineRail = spatial.showOutline || (checkingState && outlineInCheck && !zenMode && viewportWidth >= 1024);
 
-  // When entering State C (quiet check), close any open source pane by default.
+  // When entering State C (quiet check), close any open source pane and collapse outline by default,
+  // while still letting the user explicitly reopen it via the toggle without deadlocking.
   useEffect(() => {
-    if (checkingState) closeSource();
+    if (checkingState) {
+      closeSource();
+      setOutlineInCheck(false);
+    }
   }, [checkingState, closeSource]);
+
+  // Allow Esc to exit focus mode reliably when no modal/popover/check is handling it.
+  useEffect(() => {
+    if (!zenMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.key !== 'Escape') return;
+      if (hasOverlay() || menuOpen || reoutlineConfirm) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      ui.zenMode.set(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [zenMode, hasOverlay, menuOpen, reoutlineConfirm, ui]);
 
   const handleOpenCitation = async (pageId: number, cite?: string, quote = '') => {
     if (submitting || loadingTutor || (!tutor && !readingOnly)) return;
@@ -640,6 +668,16 @@ export function TutorView({
     if (!tutor || selectedConceptId === null || loadingTutor || submitting) return;
     const token = epoch.current;
     setMenuOpen(false);
+    if (mode === 'quick_card') {
+      quickCardOriginRef.current = {
+        course,
+        conceptId: selectedConceptId,
+        wasLive: Boolean(tutor.live),
+        wasProblemLab: problemLab,
+        priorTutor: tutor,
+        scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+      };
+    }
     setLoadingTutor(true);
     try {
       // A full card can contain the solution. Record the consultation before
@@ -648,15 +686,42 @@ export function TutorView({
         const marked = await runTutorWrite('tutor_hint', { peeked_answer: true });
         if (!marked || token !== epoch.current) return;
       }
-      const res = await apiPost<TutorResponse>(
-        mode === 'interactive' ? 'tutor_state' : 'tutor_start',
-        { course, id: selectedConceptId, mode },
-      ).catch((error: unknown) => {
-        if (token === epoch.current && mode === 'interactive' && error instanceof ApiError && error.status === 404) {
-          return apiPost<TutorResponse>('lesson_start', { course, id: selectedConceptId });
+      if (mode === 'interactive') {
+        const origin = quickCardOriginRef.current;
+        quickCardOriginRef.current = null;
+        const restoreScroll = (y?: number) => {
+          if (typeof y === 'number' && typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'instant' }));
+          }
+        };
+        if (origin && origin.course === course && origin.conceptId === selectedConceptId && origin.wasLive) {
+          setProblemLab(false);
+          const liveRes = await apiPost<TutorResponse | { read_only: true }>('tutor_live', {
+            course, id: selectedConceptId, allow_read_only: true,
+          }).catch(() => origin.priorTutor);
+          if (token === epoch.current) {
+            if (liveRes && !('read_only' in liveRes)) applyTutorResponse(liveRes);
+            else if (origin.priorTutor) applyTutorResponse(origin.priorTutor);
+            restoreScroll(origin.scrollY);
+          }
+          return;
         }
-        throw error;
-      });
+        const res = await apiPost<TutorResponse>('tutor_state', { course, id: selectedConceptId, mode })
+          .catch((error: unknown) => {
+            if (token === epoch.current && error instanceof ApiError && error.status === 404) {
+              return apiPost<TutorResponse>('lesson_start', { course, id: selectedConceptId });
+            }
+            throw error;
+          });
+        if (token === epoch.current) {
+          applyTutorResponse(res);
+          if (origin && origin.course === course && origin.conceptId === selectedConceptId) {
+            restoreScroll(origin.scrollY);
+          }
+        }
+        return;
+      }
+      const res = await apiPost<TutorResponse>('tutor_start', { course, id: selectedConceptId, mode });
       if (token === epoch.current) applyTutorResponse(res);
     } catch (err) {
       if (token === epoch.current) toast.error(err instanceof Error ? err.message : String(err));
@@ -815,9 +880,52 @@ export function TutorView({
 
   const canPractice = Boolean(tutor?.practice_unlocked || activeCoachMode === 'free');
   const ordered = outline?.concepts ?? [];
-  const nextTopic = ordered[ordered.findIndex(c => c.id === selectedConceptId) + 1];
+  const selectedIdx = ordered.findIndex(c => c.id === selectedConceptId);
+  const nextTopic = ordered[selectedIdx + 1];
   const nextMainId = outline?.new_concept_ids?.find(id => id !== selectedConceptId);
   const nextMainTopic = outline?.new_concept_ids ? conceptMap.get(nextMainId ?? -1) : nextTopic;
+  const selectedConceptSummary = selectedConceptId !== null ? conceptMap.get(selectedConceptId) : undefined;
+  const localQuestionCount = detail && detail.concept.id === selectedConceptId
+    ? (selectedConceptSummary?.question_count ?? detail.questions?.length ?? 0)
+    : (selectedConceptSummary?.question_count ?? 0);
+  const nearbyPracticeConcept = useMemo(() => {
+    if (localQuestionCount > 0 || !ordered.length) return null;
+    const start = selectedIdx >= 0 ? selectedIdx : 0;
+    for (let dist = 1; dist < ordered.length; dist++) {
+      const after = ordered[start + dist];
+      if (after && after.id !== selectedConceptId && after.question_count > 0) return after;
+      const before = ordered[start - dist];
+      if (before && before.id !== selectedConceptId && before.question_count > 0) return before;
+    }
+    return null;
+  }, [localQuestionCount, ordered, selectedIdx, selectedConceptId]);
+  const currentViewMode: 'board' | 'lab' | 'quick_card' = isQuickCard
+    ? 'quick_card'
+    : (problemLab || (tutor && !tutor.live))
+      ? 'lab'
+      : 'board';
+  const chapterPreview = useMemo(() => {
+    if (tree?.chapters.length) {
+      return tree.chapters.map(ch => ({
+        title: ch.title,
+        count: ch.sections.reduce((acc, s) => acc + s.concepts.length, 0),
+      }));
+    }
+    const counts = new Map<string, number>();
+    for (const c of outline?.concepts ?? []) counts.set(c.chapter, (counts.get(c.chapter) ?? 0) + 1);
+    return Array.from(counts, ([title, count]) => ({ title, count }));
+  }, [tree, outline]);
+  const lockedConceptCount = useMemo(
+    () => (outline?.concepts ?? []).filter(c => Boolean(c.locked)).length,
+    [outline],
+  );
+  const returnToBoard = () => {
+    if (replyTextDraft.get().trim()) {
+      toast.info(zh ? '你在分步做题台输入的草稿已保留在本地。' : 'Your draft in the problem lab is saved locally.');
+    }
+    loadedConceptKeyRef.current = null;
+    setProblemLab(false);
+  };
   const assisted = tutor && wasAssisted(tutor);
   const lastTurn = tutor?.turns.at(-1);
   const sourceNotice = gate.waiting && lastTurn?.kind === 'hint' && lastTurn.meta.tier == null;
@@ -861,17 +969,26 @@ export function TutorView({
       onChoose={chooseOutlineTopic}
       onEdit={editOutlineTopic}
       onClose={onClose}
-      onIndex={handleReindexLocal}
-      onMerge={handleMergeOutline}
+      onIndex={() => { setOutlineMobileOpen(false); setReoutlineConfirm('local'); }}
+      onMerge={() => { setOutlineMobileOpen(false); setReoutlineConfirm('ai'); }}
     />
   );
 
   const openTree = () => {
-    if (window.innerWidth < 1024) setOutlineMobileOpen(true);
-    else if (sourceVisible) {
+    if (window.innerWidth < 1024) {
+      setOutlineMobileOpen(v => !v);
+    } else if (zenMode) {
+      ui.zenMode.set(false);
+      setTreePaneOpen(true);
+      if (checkingState) setOutlineInCheck(true);
+    } else if (checkingState) {
+      setOutlineInCheck(open => !open);
+    } else if (sourceVisible) {
       closeSource();
       setTreePaneOpen(true);
-    } else setTreePaneOpen(open => !open);
+    } else {
+      setTreePaneOpen(open => !open);
+    }
   };
 
   const replyPlaceholder = inDetour
@@ -904,32 +1021,59 @@ export function TutorView({
       )}
       <section className="study-lesson">
         <header className="study-between study-lesson-header">
-          <div className="study-row">
-            {!zenMode && (
-              <button
-                type="button"
-                className="study-icon study-tree-toggle"
-                aria-label={zh ? '切换课程目录' : 'Toggle outline'}
-                title={zh ? '切换课程目录' : 'Toggle outline'}
-                onClick={openTree}
-              >
-                {showOutlineRail ? <PanelLeftClose size={18} /> : <ListTree size={18} />}
-              </button>
-            )}
+          <div className="study-row study-lesson-title-wrap">
+            <button
+              type="button"
+              className="study-quiet study-tree-toggle"
+              data-testid="tutor-outline-toggle"
+              aria-expanded={showOutlineRail || outlineMobileOpen}
+              aria-label={showOutlineRail ? (zh ? '收起目录' : 'Collapse outline') : (zh ? '展开目录' : 'Expand outline')}
+              title={showOutlineRail ? (zh ? '收起课程目录' : 'Collapse outline') : (zh ? '展开课程目录' : 'Expand outline')}
+              onClick={openTree}
+            >
+              {showOutlineRail ? <PanelLeftClose size={16} /> : <ListTree size={16} />}
+              <span>{showOutlineRail ? (zh ? '收起目录' : 'Hide') : (zh ? '展开目录' : 'Outline')}</span>
+            </button>
             <h1>{detail?.concept.title || conceptMap.get(selectedConceptId ?? -1)?.title || (zh ? '选择考点' : 'Select a topic')}</h1>
             {detail?.concept.locked ? <Lock size={15} aria-label={zh ? '已锁定' : 'Locked'} /> : null}
           </div>
           <div className="study-row study-utilities">
+            {currentViewMode === 'lab' && (
+              <button
+                type="button"
+                className="study-secondary study-back-board-btn"
+                data-testid="tutor-back-to-board"
+                disabled={loadingTutor || submitting}
+                onClick={returnToBoard}
+              >
+                <ArrowLeft size={15} />
+                <span>{zh ? '回到讲义' : 'Back to notes'}</span>
+              </button>
+            )}
+            {currentViewMode === 'quick_card' && (
+              <button
+                type="button"
+                className="study-secondary study-back-board-btn"
+                data-testid="tutor-exit-quick-card"
+                disabled={loadingTutor || submitting}
+                onClick={() => void handleSwitchMode('interactive')}
+              >
+                <ArrowLeft size={15} />
+                <span>{zh ? '退出速览' : 'Exit quick card'}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="tutor-zen-toggle"
-              aria-label={zh ? '专注模式' : 'Focus mode'}
+              aria-label={zenMode ? (zh ? '退出专注' : 'Exit focus mode') : (zh ? '专注模式' : 'Focus mode')}
               aria-pressed={zenMode}
-              title={zenMode ? zh ? '退出专注' : 'Exit focus mode' : zh ? '专注模式' : 'Focus mode'}
+              aria-keyshortcuts={zenMode ? 'Escape' : undefined}
+              title={zenMode ? (zh ? '退出专注（Esc）' : 'Exit focus mode (Esc)') : (zh ? '进入专注模式' : 'Focus mode')}
               onClick={() => ui.zenMode.set(v => !v)}
-              className="study-icon"
+              className="study-quiet study-zen-btn"
             >
-              {zenMode ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+              {zenMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              <span>{zenMode ? (zh ? '退出专注' : 'Exit focus') : (zh ? '专注模式' : 'Focus')}</span>
             </button>
             <div ref={menuRef} className="relative">
               <button
@@ -1035,6 +1179,38 @@ export function TutorView({
             </div>
           </div>
         </header>
+        {/* Persistent classroom mode badges: view mode + coach mode */}
+        {selectedConceptId !== null && (
+          <div className="study-mode-strip" data-testid="classroom-mode-badges">
+            <span
+              className="study-mode-pill"
+              data-mode={currentViewMode}
+              data-testid="classroom-view-mode-badge"
+            >
+              {currentViewMode === 'board'
+                ? (zh ? '教材板书' : 'Textbook board')
+                : currentViewMode === 'lab'
+                  ? (zh ? '分步做题台' : 'Stepwise lab')
+                  : (zh ? '速览' : 'Quick card')}
+            </span>
+            <button
+              type="button"
+              className="study-mode-pill study-mode-pill--interactive"
+              data-coach={activeCoachMode}
+              data-testid="classroom-coach-mode-badge"
+              title={activeCoachMode === 'strict'
+                ? (zh ? '当前为严师闯关，点击切为自由探索' : 'Strict mode — click for free exploration')
+                : (zh ? '当前为自由探索，点击切为严师闯关' : 'Free mode — click for strict mode')}
+              onClick={() => onChangeCoachMode(activeCoachMode === 'strict' ? 'free' : 'strict')}
+            >
+              <Zap size={12} aria-hidden />
+              <span>{activeCoachMode === 'strict' ? (zh ? '严师闯关' : 'Strict') : (zh ? '自由探索' : 'Free')}</span>
+            </button>
+            <span className="study-mode-pill study-mode-pill--muted" data-testid="classroom-local-qcount">
+              {zh ? `本节配套题 · ${localQuestionCount} 道` : `Local questions · ${localQuestionCount}`}
+            </span>
+          </div>
+        )}
         {/* Ultra-light contextual knowledge line: 前置 ×N · 当前考点 · 后续 ×N */}
         {selectedConceptId !== null && (detail || conceptMap.has(selectedConceptId)) && (
           <div className="study-lineage-bar" data-testid="contextual-lineage-bar">
@@ -1100,7 +1276,7 @@ export function TutorView({
         )}
         {topicPlan && (
           <div className="study-plan study-between" data-testid="topic-plan">
-            <span><b>{topicPlan.minutes} min</b> · {topicPlan.firstStepOnly
+            <span><b>{topicPlan.minutes} {zh ? '分钟' : 'min'}</b> · {topicPlan.firstStepOnly
               ? zh ? '只需回想起步原理' : 'Recall the starting principle'
               : zh ? '按自己的节奏完成本考点' : 'Work through this topic at your pace'}</span>
             <button type="button" className="study-secondary" data-testid="topic-plan-next" disabled={loadingTutor || submitting || uploadingPhoto || topicPlan.busy}
@@ -1690,17 +1866,32 @@ export function TutorView({
                         <RefreshCw size={15} />{zh ? '复盘重练' : 'Retry'}
                       </button>
                     )}
-                    {canPractice && selectedConceptId && (
+                    {canPractice && selectedConceptId && (localQuestionCount > 0 ? (
                       <button
                         type="button"
                         data-testid="tutor-unlock-practice-btn"
                         className="study-primary"
                         onClick={() => onStartPracticeForConcept(selectedConceptId)}
                       >
-                        <span data-testid="tutor-primary-practice">{zh ? '练本节配套题' : 'Practice this topic'}</span>
+                        <span data-testid="tutor-primary-practice">
+                          {zh ? `练本节配套题（${localQuestionCount} 道）` : `Practice this topic (${localQuestionCount})`}
+                        </span>
                         <ArrowRight size={16} />
                       </button>
-                    )}
+                    ) : (
+                      <button
+                        type="button"
+                        className="study-secondary"
+                        onClick={nearbyPracticeConcept ? () => onStartPracticeForConcept(nearbyPracticeConcept.id) : onJumpToFsrs}
+                      >
+                        <span>
+                          {nearbyPracticeConcept
+                            ? (zh ? `本节 0 题 · 练邻近考点（${nearbyPracticeConcept.question_count} 道）` : `0 local · try nearby (${nearbyPracticeConcept.question_count})`)
+                            : (zh ? '本节 0 题 · 去课程复习' : '0 local · go to Review')}
+                        </span>
+                        <ArrowRight size={15} />
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1789,27 +1980,55 @@ export function TutorView({
           )}
         </div>
         {selectedConceptId && !loadingTutor && (
-          <div className="study-row study-lesson-links">
+          <div className="study-lesson-links-wrap">
             {canPractice && !inDetour && (!isCompleted || isQuickCard) && (
-              <button
-                type="button"
-                className="study-quiet"
-                data-testid="tutor-primary-practice"
-                onClick={() => onStartPracticeForConcept(selectedConceptId)}
-              >
-                {zh ? '练本节配套题' : 'Practice this topic'}<ArrowRight size={15} />
-              </button>
+              localQuestionCount > 0 ? (
+                <div className="study-row study-lesson-links">
+                  <button
+                    type="button"
+                    className="study-quiet"
+                    data-testid="tutor-primary-practice"
+                    onClick={() => onStartPracticeForConcept(selectedConceptId)}
+                  >
+                    {zh ? `练本节配套题（${localQuestionCount} 道）` : `Practice this topic (${localQuestionCount})`}<ArrowRight size={15} />
+                  </button>
+                </div>
+              ) : (
+                <div className="study-empty-coverage" data-testid="practice-empty-coverage" role="region" aria-label={zh ? '配套练习覆盖提示' : 'Practice coverage'}>
+                  <span className="study-caption">
+                    {zh ? '本节本地题库暂无配套题（0 道）' : 'No local practice questions for this topic (0)'}
+                  </span>
+                  <div className="study-row">
+                    {nearbyPracticeConcept && (
+                      <button
+                        type="button"
+                        className="study-secondary"
+                        data-testid="practice-nearby-btn"
+                        onClick={() => onStartPracticeForConcept(nearbyPracticeConcept.id)}
+                      >
+                        {zh ? `练邻近考点「${nearbyPracticeConcept.title}」（${nearbyPracticeConcept.question_count} 道）`
+                          : `Practice nearby: ${nearbyPracticeConcept.title} (${nearbyPracticeConcept.question_count})`}
+                      </button>
+                    )}
+                    <button type="button" className="study-quiet" data-testid="practice-go-review-btn" onClick={onJumpToFsrs}>
+                      {zh ? '前往课程复习队列' : 'Go to Review queue'}<ArrowRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )
             )}
-            {isQuickCard && (
-              <button type="button" className="study-quiet" onClick={() => handleSwitchMode('interactive')}>
-                {zh ? '返回互动精讲' : 'Resume lesson'}<ArrowRight size={15} />
-              </button>
-            )}
-            {!isCompleted && !isQuickCard && currentStep !== 4 && tutor && !tutor.live && (
-              <button type="button" className="study-quiet study-focus-link" data-testid="tutor-primary-focus" onClick={() => replyRef.current?.focus()}>
-                {zh ? '回到作答区' : 'Focus answer'}<kbd>↵</kbd>
-              </button>
-            )}
+            <div className="study-row study-lesson-links">
+              {isQuickCard && (
+                <button type="button" className="study-quiet" onClick={() => void handleSwitchMode('interactive')}>
+                  {zh ? '退出速览，回到原视图' : 'Return to previous view'}<ArrowRight size={15} />
+                </button>
+              )}
+              {!isCompleted && !isQuickCard && currentStep !== 4 && tutor && !tutor.live && (
+                <button type="button" className="study-quiet study-focus-link" data-testid="tutor-primary-focus" onClick={() => replyRef.current?.focus()}>
+                  {zh ? '回到作答区' : 'Focus answer'}<kbd>↵</kbd>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -1896,6 +2115,94 @@ export function TutorView({
         />
       </VaulDrawerShell>
 
+      {/* Safe Re-Outline Confirmation & Preview Drawer (P2-07) */}
+      <VaulDrawerShell
+        open={reoutlineConfirm !== null}
+        onClose={() => setReoutlineConfirm(null)}
+        overlayId="tutor-reoutline-confirm"
+        maxWidthClass="max-w-md"
+        panelClassName="p-5"
+      >
+        <div className="study-reoutline-dialog" data-testid="reoutline-confirm-dialog">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-[var(--ink)]">
+              {reoutlineConfirm === 'ai'
+                ? (zh ? '用 AI 建议章节 · 确认范围' : 'Organize chapters with AI')
+                : (zh ? '在本机重新分章 · 确认范围' : 'Re-index chapters locally')}
+            </h2>
+            <button
+              type="button"
+              aria-label={zh ? '关闭确认窗口' : 'Close confirmation'}
+              onClick={() => setReoutlineConfirm(null)}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
+            >
+              <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
+            </button>
+          </div>
+          <div className="study-stack study-reoutline-body">
+            <p className="text-sm text-[var(--ink)] leading-relaxed">
+              {reoutlineConfirm === 'ai'
+                ? (zh
+                  ? `将本课目录摘要发送给已配置的 AI 服务（${teacher.destination || '当前模型'}），按先修知识依赖重新归并章节和考点。`
+                  : `Sends the course outline summary to ${teacher.destination || 'your configured AI'} to regroup topics by prerequisite relationships.`)
+                : (zh
+                  ? '仅在本机根据课件标题与页码规则重新自动分组，不调用联网 AI，不会外发资料。'
+                  : 'Re-groups topics locally from file headings and page structure without calling any AI service.')}
+            </p>
+            <div className="study-reoutline-impact">
+              <div>
+                <strong>{zh ? '对现有进度的影响' : 'Impact on existing progress'}</strong>
+                <ul className="study-reoutline-list">
+                  <li>{zh ? `当前目录：${chapterPreview.length} 个章节、${outline?.concepts.length ?? 0} 个考点` : `Current outline: ${chapterPreview.length} chapters, ${outline?.concepts.length ?? 0} topics`}</li>
+                  <li>{zh ? `手动锁定的考点（${lockedConceptCount} 个）会原样保留，不会被覆盖` : `${lockedConceptCount} manually locked topic(s) remain untouched`}</li>
+                  <li>{zh ? '已有学习记录、复习卡片与独立掌握状态不会被清空' : 'Existing study history, review cards, and mastery records are preserved'}</li>
+                </ul>
+              </div>
+              {chapterPreview.length > 0 && (
+                <div className="study-reoutline-preview">
+                  <span className="study-caption">{zh ? '当前目录预览' : 'Current chapters preview'}</span>
+                  <div className="study-reoutline-chips">
+                    {chapterPreview.slice(0, 6).map(ch => (
+                      <span key={ch.title} className="study-mode-pill study-mode-pill--muted">
+                        {ch.title} · {ch.count}
+                      </span>
+                    ))}
+                    {chapterPreview.length > 6 && (
+                      <span className="study-caption">{zh ? `等共 ${chapterPreview.length} 章` : `+${chapterPreview.length - 6} more`}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="study-row justify-end pt-2">
+              <button
+                type="button"
+                className="study-secondary"
+                data-testid="reoutline-cancel-btn"
+                onClick={() => setReoutlineConfirm(null)}
+              >
+                {zh ? '取消' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                className="study-primary"
+                data-testid="reoutline-confirm-btn"
+                onClick={() => {
+                  const kind = reoutlineConfirm;
+                  setReoutlineConfirm(null);
+                  if (kind === 'ai') void handleMergeOutline();
+                  else if (kind === 'local') void handleReindexLocal();
+                }}
+              >
+                {reoutlineConfirm === 'ai'
+                  ? (zh ? '确认让 AI 整理章节' : 'Confirm AI organization')
+                  : (zh ? '确认在本机重新分章' : 'Confirm local re-index')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </VaulDrawerShell>
+
       {/* Local Note Drawer (portaled outside [data-drawer-canvas]) */}
       <VaulDrawerShell
         open={noteOpen}
@@ -1912,9 +2219,9 @@ export function TutorView({
             type="button"
             aria-label={zh ? '关闭笔记' : 'Close note'}
             onClick={() => setNoteOpen(false)}
-            className="p-1.5 rounded-lg text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
           >
-            <X className="size-4" />
+            <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
           </button>
         </div>
         <DraftSlot store={noteStore}>{(noteDraft) => (
@@ -1961,9 +2268,9 @@ export function TutorView({
             type="button"
             aria-label={zh ? '关闭归档' : 'Close archive'}
             onClick={() => setArchiveOpen(false)}
-            className="p-1 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
           >
-            <X className="size-4" />
+            <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
           </button>
         </div>
         {archivedConcepts.length === 0 ? (

@@ -157,6 +157,9 @@ export default function SourceReader({ course, page, image, quote = '', region, 
   const editable = page.can_edit && page.scope_id && page.page_version;
   const locked = busy || !!editing;
   const isPdf = /\.pdf$/i.test(page.filename);
+  const readableTitle = [page.title, page.anchor]
+    .map(v => (v || '').trim())
+    .find(v => v && v !== page.filename && v !== page.filename.replace(/\.[^.]+$/, '')) || '';
   const { marker, phrase, matched } = useMemo(() => {
     const lines = (page.body || '').split('\n').filter(line => line.trim());
     // A paraphrase may have no literal text in a source written in another
@@ -318,21 +321,31 @@ export default function SourceReader({ course, page, image, quote = '', region, 
 
   return (
     <section className="source-reader" data-testid="source-reader" data-shortcuts="off" data-keep-desktop>
-      {(page.previous || page.following || image || origin !== page.id) && (
+      <div className="source-doc-header" data-testid="source-doc-header">
+        <div className="source-doc-meta">
+          {readableTitle && <strong className="source-doc-title" data-testid="source-doc-title">{readableTitle}</strong>}
+          <span className="source-doc-file" title={page.filename}>
+            {page.filename} · {zh ? `第 ${page.num} 页` : `p.${page.num}`}
+          </span>
+        </div>
         <div className="source-bar">
-          {(page.previous || page.following) && <div>
-            <button type="button" className="nw-icon" data-testid="source-prev" aria-label={zh ? '上一页' : 'Previous page'}
-              disabled={!page.previous || locked} onClick={() => onNavigate(page.previous!.id)}><ChevronLeft /></button>
-            <span className="source-caption">p.{page.num}</span>
-            <button type="button" className="nw-icon" data-testid="source-next" aria-label={zh ? '下一页' : 'Next page'}
-              disabled={!page.following || locked} onClick={() => onNavigate(page.following!.id)}><ChevronRight /></button>
-          </div>}
+          <div className="source-pager" role="group" aria-label={zh ? '原页翻页' : 'Page navigation'}>
+            <button type="button" className="nw-btn quiet source-page-btn" data-testid="source-prev" aria-label={zh ? '上一页' : 'Previous page'}
+              disabled={!page.previous || locked} onClick={() => onNavigate(page.previous!.id)}>
+              <ChevronLeft size={15} /><span>{zh ? '上一页' : 'Prev'}</span>
+            </button>
+            <span className="source-caption source-page-pos">{zh ? `第 ${page.num} 页` : `p.${page.num}`}</span>
+            <button type="button" className="nw-btn quiet source-page-btn" data-testid="source-next" aria-label={zh ? '下一页' : 'Next page'}
+              disabled={!page.following || locked} onClick={() => onNavigate(page.following!.id)}>
+              <span>{zh ? '下一页' : 'Next'}</span><ChevronRight size={15} />
+            </button>
+          </div>
           {origin !== page.id && (
             <button type="button" className="nw-btn quiet" data-testid="source-origin" disabled={locked} onClick={() => onNavigate(origin)}>
               <ArrowLeft />{zh ? '回到引用' : 'Citation'}
             </button>
           )}
-          {image && <div>
+          {image && <div className="source-zoom-group">
             <button type="button" className="nw-icon" aria-label={zh ? '缩小' : 'Zoom out'} disabled={zoom === 1}
               onClick={() => setZoom(zoom - .5)}><Minus /></button>
             <button type="button" className="nw-btn quiet" aria-label={zh ? '适应宽度' : 'Fit width'}
@@ -342,7 +355,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
             <button type="button" className="nw-icon" aria-label={zh ? '查看大图' : 'Enlarge image'} onClick={onInspect}><Maximize2 /></button>
           </div>}
         </div>
-      )}
+      </div>
       {image && (
         <div ref={viewport} className="source-viewport">
           <div
@@ -468,7 +481,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
           ))}
         </div>
       )}
-      {page.title && <h4>{page.title}</h4>}
+      {page.title && page.title.trim() !== readableTitle && <h4>{page.title}</h4>}
       <Transcript page={page} lang={lang} quote={phrase} onPick={editable && !locked ? selectText : undefined} />
     </section>
   );

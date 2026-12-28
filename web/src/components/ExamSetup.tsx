@@ -86,7 +86,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
         <div className="nw-exam-line"><b id="exam-time">{zh ? '时长' : 'Time'}</b>
           <div className="nw-segment" role="group" aria-labelledby="exam-time">
             {[60, 90, 120].map(m => <button key={m} type="button" data-testid={'mock-dur-' + m} aria-pressed={minutes === m}
-              onClick={() => setMinutes(m)}>{m} min</button>)}
+              onClick={() => setMinutes(m)}>{m} {zh ? '分钟' : 'min'}</button>)}
           </div>
         </div>
         <div className="nw-exam-line"><b id="exam-plan">{zh ? '选题方式' : 'Question mix'}</b>
@@ -115,7 +115,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
       <div className="nw-exam-summary">
         <section className="nw-sheet">
           <h2><ClipboardCheck />{course}</h2>
-          <p className="nw-exam-time"><Clock /> {minutes} min</p>
+          <p className="nw-exam-time"><Clock /> {minutes} {zh ? '分钟' : 'min'}</p>
           <p>{custom ? (zh ? '共 ' : '') : (zh ? '最多 ' : 'Up to ')}
             {valid ? questions : '—'} {zh ? '题' : 'questions'} · {valid ? points : '—'} {zh ? '分' : 'points'}</p>
           <p className={'nw-help' + (closed ? ' warning' : '')} role="status">

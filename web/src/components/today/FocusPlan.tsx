@@ -97,8 +97,8 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
               <button className="nw-icon" aria-label={(zh ? '下移 ' : 'Move down ') + title} onClick={() => move(i, i + 1)}
                 disabled={i === items.length - 1 || items[i + 1]?.first_step_only || item.protected !== items[i + 1]?.protected}><ArrowDown /></button>
             </div> : <button className="nw-task-start" data-testid="start-plan-item" disabled={openingPlan} onClick={() => void onPlan(items.slice(i))}
-              aria-label={(zh ? '从这里开始 · ' : 'Start here · ') + title + ' · ' + item.minutes + ' min'}>
-              {item.minutes} min<ChevronRight />
+              aria-label={(zh ? '从这里开始 · ' : 'Start here · ') + title + ' · ' + item.minutes + (zh ? ' 分钟' : ' min')}>
+              {item.minutes} {zh ? '分钟' : 'min'}<ChevronRight />
             </button>}
           </div>
           <div id={'task-' + key} hidden={!isOpen}><Rationale zh={zh} item={item} /></div>
@@ -190,7 +190,7 @@ export function FocusPlan({ course, titles, lang, dataVersion, onPlan, openingPl
       </div>
       {editing && <form className="nw-actions nw-budget" onSubmit={submit}>
         <label>{zh ? '本次可用' : 'Time available'} <input className="nw-input" type="number" data-testid="budget-input" autoFocus
-          value={draft} min={minBudget} max={budgetMax} required step={1} onChange={e => setDraft(e.target.value)} /> min</label>
+          value={draft} min={minBudget} max={budgetMax} required step={1} onChange={e => setDraft(e.target.value)} /> {zh ? '分钟' : 'min'}</label>
         <button className="nw-btn" disabled={openingPlan}>{zh ? '重排' : 'Replan'}</button>
         <button type="button" className="nw-btn quiet" onClick={() => { setMinutes(undefined); setEditing(false); }}>{zh ? '恢复默认' : 'Reset'}</button>
         <button type="button" className="nw-btn quiet" onClick={() => setEditing(false)}>{zh ? '取消' : 'Cancel'}</button>

@@ -4,7 +4,7 @@ import { useOverlayGuard, useOverlayLayer } from '@/lib/overlayStack';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { useQuickPaste, QuickCapture } from './QuickCapture';
 import {
-  MemoryDrawer, SettingsDrawer, LittleTutorOverlay, OnboardingModal, LensRunnerModal, LensStudioDrawer,
+  ManualDrawer, MemoryDrawer, SettingsDrawer, LittleTutorOverlay, OnboardingModal, LensRunnerModal, LensStudioDrawer,
   CheatsheetDrawer, CommandPalette, ImportDrawer, OfflineBridgeModal, NodeDigestDrawer, LanPairingDrawer,
 } from '@/lib/overlayModules';
 import { cn } from '@/lib/utils';
@@ -120,6 +120,10 @@ export function WorkspacePanels(props: PanelProps) {
   const ui = useWorkspace();
   const { panel, source } = ui;
   const tool = useStore(panel);
+  const manualOpen = useStore(ui.manualOpen);
+  const openManual = () => ui.manualOpen.set(true);
+  const openBrief = () => { ui.briefRequested.set(course); onView('library'); };
+  const openFocus = () => ui.focusRequested.set(true);
   const page = useStore(source);
   const doctor = useStore(ui.study.doctor);
   const teacher = useTeacher();
@@ -152,7 +156,7 @@ export function WorkspacePanels(props: PanelProps) {
   }
 
   const settingsPanel = (guided: boolean) => (
-    <SettingsDrawer open lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
+    <SettingsDrawer open onManual={openManual} lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
       prompt={guided ? teacher.prompt : null} onClose={guided ? teacher.dismiss : close}
       onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated}
       onReplayOnboarding={guided ? undefined : () => panel.set({ kind: 'onboarding' })}
@@ -164,7 +168,7 @@ export function WorkspacePanels(props: PanelProps) {
     if (!tool) return null;
     const shared = { open: true, onClose: close, lang };
     switch (tool.kind) {
-      case 'command': return <CommandPalette {...shared} courses={courses} course={course} courseLocked={courseLocked}
+      case 'command': return <CommandPalette {...shared} onManual={openManual} onFocus={openFocus} onBrief={openBrief} courses={courses} course={course} courseLocked={courseLocked}
         outline={outline} lenses={lenses} onSelectCourse={onSelectCourse} onSelectView={onView}
         externalEmbedding={settings?.embedding_provider === 'openai' ? settings.base_url : ''} onCapture={() => panel.set({ kind: 'capture', course })}
         onSelectConcept={openConcept} onRunLens={lensId => panel.set({ kind: 'lens', target: { lensId } })}
@@ -214,6 +218,28 @@ export function WorkspacePanels(props: PanelProps) {
     </SelectionOverlay>}
     <Suspense fallback={null}>{activeTool()}</Suspense>
     {teacher.prompt && <Suspense fallback={null}>{settingsPanel(true)}</Suspense>}
+    {manualOpen && <Suspense fallback={null}>
+      <ManualDrawer onClose={() => ui.manualOpen.set(false)}
+        canOpen={target => !courseLocked && (['library', 'settings', 'importer', 'lanPairing'].includes(target)
+          || (!!course && (!archived || ['graph', 'dashboard'].includes(target))
+            && (target !== 'brief' || courses.some(c => c.name === course && c.scope_id))))}
+        onNavigate={target => {
+          ui.manualOpen.set(false);
+          if (target === 'settings' && (teacher.prompt || tool?.kind === 'settings')) return;
+          if (teacher.prompt) teacher.dismiss();
+          source.set(null);
+          close();
+          switch (target) {
+            case 'settings': return openSettings();
+            case 'importer': return openImport();
+            case 'lanPairing': return openLan();
+            case 'focus': return openFocus();
+            case 'brief': return openBrief();
+            case 'studio': case 'memory': case 'cheatsheet': return panel.set({ kind: target });
+            default: onView(target);
+          }
+        }} />
+    </Suspense>}
     {page && !courseLocked && <Suspense fallback={null}>
       <QuickSourcePageModal course={course} pageId={page.pageId} cite={page.cite} cardId={page.cardId} quote={page.quote} region={page.region}
         onClose={() => source.set(null)} onRunAsyncJob={runAsyncJob}

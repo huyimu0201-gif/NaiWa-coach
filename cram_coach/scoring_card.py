@@ -2,7 +2,7 @@
 
 import re
 
-from . import adaptive_checks
+from . import content_hygiene as hygiene
 
 SECTION = "考场得分卡"
 OBJECTIVE = "根据剩余时间和薄弱处，优先解释最能帮助学生得分的条件或步骤。"
@@ -13,29 +13,19 @@ VOICE = """当前是期末冲刺。按学生的时间和目标取舍，开头先
 
 def handout(node, sources, lang="zh"):
     en = lang == "en"
-    title = node["title"][:26]
-    facts = []
-    for src in sources:
-        for line in src["quote"].splitlines():
-            if adaptive_checks._BOILERPLATE.search(line.strip()) or re.search(
-                r"[?？]|____", line
-            ):
-                continue
-            for fact in re.split(r"[。；;]|(?<=\.)\s+", line):
-                fact = fact.strip(" \t#•-")
-                if (
-                    fact
-                    and (fact != title or re.search(r"[=＝]", fact))
-                    and len(fact) <= 72
-                ):
-                    facts.append((fact, src["cite"]))
-    # Prefer an intact formula or proposition over a page heading. Keep the
-    # citation with the fact and never turn a partial quotation into a rule.
-    rule, cite = next(
-        (f for f in facts if re.search(r"=|＝|是|指|应|须|为|包括|，|\bis\b", f[0])),
-        facts[0] if facts else ("", sources[0]["cite"]),
-    )
-    if match := re.fullmatch(r"(.{1,20}?)\s*[=＝]\s*(.{1,30})", rule):
+    title = hygiene.clean(node["title"])
+    candidates = [
+        (fact, src["cite"])
+        for src in sources
+        for fact in hygiene.source_facts(src, title)
+    ]
+    if not candidates:
+        test = f"**What is tested** {title}" if en else f"**一句话考什么**　{title}"
+        return test + "\n\n" + hygiene.source_note(sources, english=en)
+    candidates.sort(key=lambda item: not hygiene.matches_topic(item[0], title))
+    rule, cite = candidates[0]
+    equation = rule.strip("$ ").rstrip("。.")
+    if hygiene.formula(rule) and (match := re.fullmatch(r"(.{1,20}?)\s*[=＝]\s*(.{1,40})", equation)):
         lhs, rhs = (part.strip() for part in match.groups())
         points = [f"确定所求量 {lhs}", f"列式 {rule}", "统一单位后代入并回验"]
         trap = (
@@ -55,25 +45,9 @@ def handout(node, sources, lang="zh"):
             wording = f"Using the given quantities, {lhs} = {rhs}."
             trap = "Check the units and order of operations before substituting."
     else:
-        parts = [p for p in re.split(r"[,，、]", rule) if 2 <= len(p) <= 27]
-        points = list(dict.fromkeys(parts))[:3]
-        prompts = (
-            (
-                "Identify the subject",
-                "Check each condition",
-                "Use the source terminology",
-            )
-            if en
-            else ("辨明适用对象", "逐项核对成立条件", "用原文术语写出结论")
-        )
-        for prompt in prompts:
-            if len(points) >= 3:
-                break
-            points.append(prompt)
+        points = list(dict.fromkeys(fact for fact, source in candidates if source == cite))[:3]
         test = f"识别「{title}」的适用条件与结论。"
-        wording = (
-            rule.rstrip(".") + "。" if rule else "本页缺少完整表述，请核对原页后作答。"
-        )
+        wording = rule.rstrip("。.") + "。"
         qualifier = re.search(
             r"仅当|只有|不得|除非|不包括|至少|至多|应当|可以|必须|不得", rule
         )
@@ -84,11 +58,7 @@ def handout(node, sources, lang="zh"):
         )
         if en:
             test = f"Identify when {title} applies."
-            wording = (
-                rule.rstrip(".") + "."
-                if rule
-                else "Check the original page for the full statement."
-            )
+            wording = rule.rstrip("。.") + "."
             trap = "A necessary condition alone may be insufficient."
     bullets = "\n".join(f"- **{p}**" for p in points)
     if en:

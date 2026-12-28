@@ -59,9 +59,10 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                     if (
                         version < VERSION
                         or not _has_lifecycle(db)
-                        or not db.execute(
-                            "SELECT 1 FROM pragma_table_info('courses') WHERE name='remaining_hours'"
-                        ).fetchone()
+                        or db.execute(
+                            """SELECT count(*) FROM pragma_table_info('courses')
+                               WHERE name IN ('remaining_hours','intake_prompt_day')"""
+                        ).fetchone()[0] != 2
                         or not db.execute(
                             "SELECT 1 FROM pragma_table_info('attempts') WHERE name='assisted'"
                         ).fetchone()

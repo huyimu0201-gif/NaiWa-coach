@@ -244,7 +244,7 @@ export function VisionSolverView({
   return (
     <div className="nw-page nw-vision">
       <header className="nw-heading">
-        <h1>{zh ? '截图解题' : 'Solve a screenshot'}</h1>
+        <h1>{zh ? '识图解题' : 'Solve a screenshot'}</h1>
         <button type="button" onClick={onOpenSettings} className="nw-btn" data-testid="vision-provider">
           <Settings2 />
           {visionDisabled || !settings ? (zh ? '设置识图服务' : 'Configure vision') :

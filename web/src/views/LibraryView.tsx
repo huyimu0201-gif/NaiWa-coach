@@ -102,7 +102,8 @@ export function LibraryView({
   onOpenGraph, onOpenLanPairing, onRunAsyncJob, onOpenPage, initialTab, onTabChange,
 }: Props) {
   const zh = lang === 'zh';
-  const { panel, study } = useWorkspace();
+  const { panel, study, briefRequested } = useWorkspace();
+  const briefCourse = useStore(briefRequested);
   const sprint = useStore(study.cram24h);
   const [tab, setTab] = useState<Tab>(initialTab ?? 'courses');
   const [expandedCourse, setExpandedCourse] = useState<string | null>(null);
@@ -111,6 +112,12 @@ export function LibraryView({
   const [briefScope, setBriefScope] = useState<string>();
   const briefOpen = !!scope && briefScope === scope;
   useEffect(() => { setBriefScope(undefined); }, [course, scope, tab]);
+  useEffect(() => {
+    if (briefCourse === course && tab === 'courses') {
+      setBriefScope(scope);
+      briefRequested.set(null);
+    }
+  }, [briefCourse, briefRequested, course, scope, tab]);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [selected, setSelected] = useState<LocalSnapshot | null>(null);
   const [trash, setTrash] = useState<Deleted[]>([]);

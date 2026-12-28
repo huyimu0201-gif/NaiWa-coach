@@ -38,6 +38,7 @@ export function ImportDrawer({
 }) {
   const zh = lang === 'zh';
   const hasTarget = hasCourses && courseNames.includes(course);
+  const [appendTo, setAppendTo] = useState(selection?.appendTo);
   const [tab, setTab] = useState<ImportDrawerTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -130,7 +131,8 @@ export function ImportDrawer({
   return (
     <VaulDrawerShell open={open} onClose={close} overlayId="import-drawer" testId="import-drawer"
       maxWidthClass="max-w-[660px]" panelClassName="nw-form">
-      <Panel<ImportDrawerTab> name="import" title={zh ? '课程资料' : 'Course materials'} lang={lang}
+      <Panel<ImportDrawerTab> name="import" title={active !== 'import' || showGoals ? (zh ? '课程资料' : 'Course materials')
+          : appendTo ? (zh ? '追加课程资料' : 'Append materials') : (zh ? '新建课程' : 'New course')} lang={lang}
         tabs={[
           { id: 'import', label: zh ? '导入' : 'Import' },
           ...(hasTarget ? [
@@ -147,7 +149,7 @@ export function ImportDrawer({
             {active === 'import' && output}
             <div hidden={showGoals}>
               <MaterialIntake {...common} active={active === 'import' && !showGoals} courseNames={courseNames} courses={courses}
-                selection={selection} onReady={setPrepared} onClose={close} />
+                selection={selection} onIntentChange={setAppendTo} onReady={setPrepared} onClose={close} />
             </div>
           </>,
         }}>

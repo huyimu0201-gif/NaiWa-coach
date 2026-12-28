@@ -5,7 +5,8 @@ import { PracticeView } from '../../views/PracticeView';
 import { libraryCoverSources } from '../../components/CourseCover';
 import { COVER_ASSETS } from '../assets';
 import { OverlayStackProvider } from '../overlayStack';
-import { WorkspaceProvider } from '../workspaceStore';
+import { reviewKind, reviewInterval } from '../reviewCopy';
+import { WorkspaceProvider, useWorkspace } from '../workspaceStore';
 import type { CourseInfo } from '../types';
 
 const noop = () => {};
@@ -71,5 +72,34 @@ it('names the course tools even when only icons fit and marks a single current c
     for (const label of ['Knowledge map', 'Rename', i ? 'Unarchive' : 'Archive', 'Export course bundle', 'Delete course']) {
       expect(card).toContain(`aria-label="${label}"`);
     }
+  }
+});
+
+it('shows inherited filters on every review tab', () => {
+  function SeedFilters() {
+    useWorkspace().study.filters.set({ only_mistakes: true, min_stars: 2 });
+    return null;
+  }
+  for (const initialSubTab of ['fsrs', 'cloze', 'drill', 'blind', 'errors', 'remediation'] as const) {
+    const html = renderToStaticMarkup(<OverlayStackProvider><WorkspaceProvider>
+      <SeedFilters />
+      <PracticeView scopeId="qa" course="Atlas" lang="zh" initialSubTab={initialSubTab}
+        onJumpToConcept={noop} onDueCountChange={noop} onOpenSettings={noop} onRunAsyncJob={async () => null} />
+    </WorkspaceProvider></OverlayStackProvider>);
+    expect(html).toContain('只看错题 · 至少 2 星');
+    expect(html).toContain('清除筛选');
+  }
+});
+
+it('labels review formats without showing the key and describes the six scheduling estimates', () => {
+  const question = { question_id: 1, card_type: 'question', front: '选择正确项' };
+  expect(reviewKind({ ...question, recall_target: 'A、D' }, 'zh')).toBe('多选题');
+  expect(reviewKind({ ...question, recall_target: 'B' }, 'zh')).toBe('单选题');
+  expect(reviewKind(question, 'zh')).toBe('自评卡');
+  for (const reps of [0, 4]) {
+    const hints = ([0, 1, 2, 3, 4, 5] as const).map(level => reviewInterval(level, reps, 'zh'));
+    expect(new Set(hints).size).toBe(6);
+    expect(hints[0]).toBe('30 秒内');
+    expect(hints[2]).toBe('5 分钟内');
   }
 });

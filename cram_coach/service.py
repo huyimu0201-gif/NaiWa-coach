@@ -493,12 +493,7 @@ def handle(data, action, course="", *, _pool=None, **args):
             return srs.dispatch(db, course, action, args)
         if action in learn.ACTIONS:
             return learn.dispatch(db, data, course, action, args)
-        result = study(db, course, action, **args)
-        if action == "cheatsheet":
-            from .exports import print_sheet
-
-            result.update(print_sheet(db, course))
-        return result
+        return study(db, course, action, **args)
 
 
 @retrieval_policy

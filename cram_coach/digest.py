@@ -3,7 +3,7 @@
 from contextlib import closing
 import json
 
-from . import cards, mastery, providers, sprint
+from . import cards, content_hygiene as hygiene, mastery, providers, sprint
 from .db import connect
 
 
@@ -63,21 +63,30 @@ def previous_lenses(db, course, cid=None):
     return found
 
 
-def node_digest(db, course, concept_id, *, compact=False, history=None):
+def node_digest(db, course, concept_id, *, compact=False, history=None, protected=None):
+    from .graph_trace import clues
+    from .verification import Pool
+
     if type(concept_id) is not int or concept_id <= 0:
         raise ValueError("Expected concept id")
     if not compact:
         sprint.guard(db, course, "node_digest", {})
     row = db.execute(
-        """SELECT c.title,n.card,n.note,n.digest,n.lens_summaries,
-        (SELECT p.anchor FROM concept_pages cp JOIN active_pages p ON p.id=cp.page_id
-         WHERE cp.concept_id=c.id AND p.course=c.course ORDER BY cp.position LIMIT 1) anchor
-        FROM concepts c LEFT JOIN concept_notes n ON c.id=n.concept_id WHERE c.course=? AND c.id=?""",
+        """SELECT c.title,n.note,n.digest,n.lens_summaries
+        FROM concepts c LEFT JOIN concept_notes n ON c.id=n.concept_id
+        WHERE c.course=? AND c.id=? AND c.active""",
         (course, concept_id),
     ).fetchone()
     if not row:
         raise LookupError("Unknown concept")
-    card = json.loads(row["card"] or "{}")
+    if protected is None:
+        pool = Pool(db, course)
+        protected = pool.pages | pool.invalid_pages
+    evidence = clues(db, course, concept_id, row["title"], protected)
+    source = evidence["core"] or evidence["condition"] or evidence["formula"]
+    core = source["quote"] if source else hygiene.LOW_CONFIDENCE
+    if source and source is evidence["formula"]:
+        core = f"原页给出的公式为 {core.rstrip('。')}。"
     if history is None:
         history = previous_lenses(db, course, concept_id)
     lenses = history.get(concept_id, {}) | json.loads(row["lens_summaries"] or "{}")
@@ -97,7 +106,8 @@ def node_digest(db, course, concept_id, *, compact=False, history=None):
         course=course,
         concept_id=concept_id,
         title=row["title"],
-        core=card.get("definition") or row["anchor"] or row["title"],
+        core=core,
+        core_source=source,
         note=row["note"] or "",
         summary=json.loads(row["digest"] or "[]"),
         t0_questions=questions,

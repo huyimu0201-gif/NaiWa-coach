@@ -279,11 +279,103 @@ export function triggerPrismSweep(
   }, dur + 80);
 }
 
+export const PRISM_OVERLAY_SELECTOR = [
+  '.study-menu',
+  '.nw-popover',
+  '.nw-drawer-frame',
+  '.nw-shade',
+  '[role="dialog"]',
+  '[role="menu"]',
+].join(',');
+
+export const PRISM_IDLE_STOP_MS = 150;
+
+export interface CachedRectEntry {
+  rect: DOMRect;
+  radius: number;
+  rectEpoch: number;
+  radiusEpoch: number;
+}
+
+/**
+ * Generation-stamped DOMRect & border-radius cache.
+ * Eliminates per-pointermove getBoundingClientRect() / getComputedStyle() layout thrashing;
+ * scroll/resize handlers only bump integer epochs (zero synchronous layout reads).
+ */
+export function createRectCache() {
+  let rectEpoch = 1;
+  let radiusEpoch = 1;
+  const cache = new WeakMap<HTMLElement, CachedRectEntry>();
+
+  const readRadius = (el: HTMLElement): number => {
+    try {
+      const raw = parseFloat(getComputedStyle(el).borderTopLeftRadius || '');
+      return Number.isFinite(raw) && raw >= 0 ? raw : 14;
+    } catch {
+      return 14;
+    }
+  };
+
+  return {
+    get(el: HTMLElement): CachedRectEntry {
+      const hit = cache.get(el);
+      if (hit && hit.rectEpoch === rectEpoch && hit.radiusEpoch === radiusEpoch) {
+        return hit;
+      }
+      const rect = hit && hit.rectEpoch === rectEpoch ? hit.rect : el.getBoundingClientRect();
+      const radius = hit && hit.radiusEpoch === radiusEpoch ? hit.radius : readRadius(el);
+      const next: CachedRectEntry = { rect, radius, rectEpoch, radiusEpoch };
+      cache.set(el, next);
+      return next;
+    },
+    invalidateRects() {
+      rectEpoch++;
+    },
+    invalidateAll() {
+      rectEpoch++;
+      radiusEpoch++;
+    },
+    delete(el: HTMLElement) {
+      cache.delete(el);
+    },
+  };
+}
+
+/**
+ * Returns true when `host` is occluded by an open menu, popover, or modal drawer
+ * at the active pointer target so hovering an overlay never lights up cards beneath it.
+ */
+export function isHostOccludedByOverlay(
+  host: HTMLElement,
+  pointerTarget: EventTarget | null,
+): boolean {
+  const targetEl =
+    pointerTarget && typeof (pointerTarget as Element).closest === 'function'
+      ? (pointerTarget as Element)
+      : null;
+  if (targetEl) {
+    const overlay = targetEl.closest(PRISM_OVERLAY_SELECTOR);
+    if (overlay) {
+      return !overlay.contains(host);
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    const modal = document.querySelector('.nw-drawer-frame, .nw-shade');
+    if (modal && !modal.contains(host)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** A fixed mask clips a translated highlight without repainting the shell. */
 export function usePrismRim(ref: RefObject<HTMLElement | null>, enabled = true) {
   useEffect(() => {
     const host = ref.current;
     if (!host || !enabled) return;
+    const prevHostAttr = host.getAttribute('data-prism-rim-host');
+    host.setAttribute('data-prism-rim-host', '1');
+
     const rim = document.createElement('span');
     rim.className = 'prism-rim-cv';
     rim.setAttribute('aria-hidden', 'true');
@@ -291,33 +383,89 @@ export function usePrismRim(ref: RefObject<HTMLElement | null>, enabled = true) 
     rim.append(light);
     host.append(rim);
 
+    const rectCache = createRectCache();
     let x = 0;
     let y = 0;
-    let rect: DOMRect;
-    const clear = () => { rim.style.opacity = ''; };
-    const task = createFrameTask(host, () => {
-      light.style.transform = `translate3d(${x - rect.left}px, ${y - rect.top}px, 0)`;
-      rim.style.opacity = '0.9';
-    }, {
-      measure: () => { rect = host.getBoundingClientRect(); },
-      suspend: clear,
-    });
+    let idleTimer: number | null = null;
+
+    const clear = () => {
+      rim.style.opacity = '';
+    };
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+
+    const task = createFrameTask(
+      host,
+      () => {
+        const { rect } = rectCache.get(host);
+        light.style.transform = `translate3d(${x - rect.left}px, ${y - rect.top}px, 0)`;
+        rim.style.opacity = '0.86';
+      },
+      {
+        suspend: () => {
+          clearIdleTimer();
+          clear();
+        },
+      },
+    );
+
+    const invalidateRects = () => {
+      rectCache.invalidateRects();
+    };
+    const invalidateAll = () => {
+      rectCache.invalidateAll();
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidateAll) : null;
+    resizeObserver?.observe(host);
+
     const move = (event: PointerEvent) => {
       if (event.pointerType === 'touch' || prefersReducedTransparency()) return;
+      if (isHostOccludedByOverlay(host, event.target)) {
+        clearIdleTimer();
+        task.cancel();
+        clear();
+        return;
+      }
       x = event.clientX;
       y = event.clientY;
       task.request();
+
+      clearIdleTimer();
+      idleTimer = window.setTimeout(() => {
+        idleTimer = null;
+        // Guarantee 0 idle rAF once pointer settles (~150ms).
+        task.cancel();
+      }, PRISM_IDLE_STOP_MS);
     };
+
     const leave = () => {
+      clearIdleTimer();
       task.cancel();
       clear();
     };
-    host.addEventListener('pointermove', move, { passive: true });
+
+    const passive = { passive: true } as const;
+    host.addEventListener('pointermove', move, passive);
     host.addEventListener('pointerleave', leave);
+    window.addEventListener('resize', invalidateAll, passive);
+    window.addEventListener('scroll', invalidateRects, { passive: true, capture: true });
+
     return () => {
+      clearIdleTimer();
+      resizeObserver?.disconnect();
       task.dispose();
       host.removeEventListener('pointermove', move);
       host.removeEventListener('pointerleave', leave);
+      window.removeEventListener('resize', invalidateAll);
+      window.removeEventListener('scroll', invalidateRects, true);
+      if (prevHostAttr === null) host.removeAttribute('data-prism-rim-host');
+      else host.setAttribute('data-prism-rim-host', prevHostAttr);
       rim.remove();
     };
   }, [ref, enabled]);

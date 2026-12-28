@@ -53,6 +53,8 @@
 /* L2 Sharp Reading Focus Plane: ~92-94% smoked surface for razor-sharp Chinese prose & KaTeX */
 .study-sheet {
   position: relative;
+  isolation: isolate;
+  z-index: 0;
   min-width: 0;
   padding: var(--study-pad);
   border: 1px solid var(--glass-border);
@@ -154,14 +156,15 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 4;
+  z-index: 30;
+  isolation: isolate;
   max-height: min(67dvh,440px);
   overflow-y: auto;
   width: min(260px,82vw);
   padding: 6px;
   background: var(--elevated);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-island);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-popover, var(--shadow-island));
   border-radius: 14px;
 }
 .study-menu button { width: 100%; justify-content: flex-start; text-align: start; gap: 12px; }
@@ -564,16 +567,94 @@
 .study-grip:active { cursor: grabbing; }
 .study-concept:is(:hover,:focus-within,[data-selected="true"]) :is(.study-edit,.study-grip) { opacity: 1; }
 .study-tree[data-filtering="true"] .study-grip { visibility: hidden; }
-.study-lesson-header { margin: 0 0 var(--row-gap); flex-wrap: nowrap; }
-.study-lesson-header > .study-row { flex-wrap: nowrap; }
+.study-lesson-header { position: relative; z-index: 20; margin: 0 0 8px; flex-wrap: wrap; gap: 8px 12px; }
+.study-lesson-title-wrap { flex: 1 1 260px; min-width: 0; }
 .study-lesson-header h1 {
   font-size: clamp(1.25rem,1.8vw,1.6rem);
   font-weight: 680;
   line-height: 1.35;
   letter-spacing: -.02em;
 }
-.study-lesson-header .study-utilities { gap: 2px; flex-shrink: 0; }
-.study-lesson-header .study-tree-toggle { flex-shrink: 0; }
+.study-lesson-header .study-utilities { gap: 6px; flex-shrink: 0; }
+.study-lesson-header .study-tree-toggle,
+.study-lesson-header .study-zen-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--glass-border) 80%, transparent);
+  background: color-mix(in srgb, var(--card) 68%, transparent);
+  color: var(--ink);
+  font-size: .8rem;
+  padding: 5px 10px;
+}
+.study-lesson-header .study-tree-toggle:hover,
+.study-lesson-header .study-zen-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
+  background: var(--tint);
+  color: var(--accent);
+}
+.study-back-board-btn {
+  white-space: nowrap;
+  padding: 5px 12px;
+  font-size: .8125rem;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
+  background: color-mix(in srgb, var(--tint) 70%, var(--card));
+  color: var(--accent);
+}
+.study-mode-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 10px;
+}
+.study-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, var(--glass-border) 88%, transparent);
+  background: color-mix(in srgb, var(--card) 74%, transparent);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--specular-rim) 70%, transparent);
+}
+.study-mode-pill[data-mode="board"] {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--glass-border));
+  background: color-mix(in srgb, var(--tint) 76%, var(--card));
+  color: var(--accent);
+}
+.study-mode-pill[data-mode="lab"] {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--glass-border));
+  background: color-mix(in srgb, var(--warn-tint) 72%, var(--card));
+  color: var(--warn);
+}
+.study-mode-pill[data-mode="quick_card"] {
+  border-color: color-mix(in srgb, var(--good) 36%, var(--glass-border));
+  background: color-mix(in srgb, var(--good-tint) 72%, var(--card));
+  color: var(--good);
+}
+.study-mode-pill[data-coach="strict"] {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--glass-border));
+  color: var(--warn);
+}
+.study-mode-pill[data-coach="free"] {
+  border-color: color-mix(in srgb, var(--good) 32%, var(--glass-border));
+  color: var(--good);
+}
+.study-mode-pill--interactive {
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+}
+.study-mode-pill--interactive:hover {
+  background: color-mix(in srgb, var(--tint) 78%, var(--card));
+}
+.study-mode-pill--muted {
+  color: var(--mute);
+  font-weight: 520;
+}
 .study-notice, .study-chapter-note, .study-detour {
   display: flex;
   gap: 12px;
@@ -614,6 +695,54 @@
   min-width: 0;
   grid-template-columns: 1fr;
 }
+.study-lesson-links-wrap {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.study-empty-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--glass-border) 88%, transparent);
+  background: color-mix(in srgb, var(--side) 70%, var(--card));
+}
+.study-reoutline-body {
+  gap: 14px;
+}
+.study-reoutline-impact {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--side) 72%, var(--card));
+  font-size: .84rem;
+}
+.study-reoutline-list {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--mute);
+  line-height: 1.55;
+}
+.study-reoutline-preview {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.study-reoutline-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
 .study-lesson-links { justify-content: flex-end; }
 .study-lesson-links .study-quiet { margin-block-start: 8px; }
 .study-focus-link:not(:focus-visible) {
@@ -638,6 +767,8 @@
 .study-practice-header { margin-bottom: var(--row-gap); }
 .study-review-strip {
   position: relative;
+  isolation: isolate;
+  z-index: 1;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   grid-template-rows: auto auto;
@@ -650,9 +781,13 @@
   background:
     linear-gradient(168deg, color-mix(in srgb, var(--specular-rim) 20%, transparent), transparent 44%),
     var(--desk-glass);
-  backdrop-filter: blur(22px) saturate(1.42);
-  -webkit-backdrop-filter: blur(22px) saturate(1.42);
+  backdrop-filter: blur(12px) saturate(1.26);
+  -webkit-backdrop-filter: blur(12px) saturate(1.26);
   box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
+}
+:is(.nw-drawer-frame, .nw-popover) .study-review-strip {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .study-tabs {
   display: contents;
@@ -1144,4 +1279,9 @@
   .study-steps li:last-child { flex: auto; }
   .study-citation { max-width: 10ch; }
   .study-steps li:last-child:not([data-active="true"]) { flex: 0; }
+}
+
+/* Gentle dark-theme auxiliary label readability lift (P3-02) */
+:root:is([data-theme="obsidian"], [data-theme="warm"]) :is(.study-caption, .study-quiet, .study-tree-head span, .study-concept-name small, .study-lineage-trigger) {
+  color: color-mix(in srgb, var(--ink) 72%, var(--mute));
 }

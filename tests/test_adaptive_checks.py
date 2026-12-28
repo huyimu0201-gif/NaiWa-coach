@@ -115,6 +115,9 @@ def teacher(monkeypatch, item, *, grades=()):
 
 def test_no_header_no_fake_blank_or_grade(course):
     state = start(course)
+    empty = send(course, state, "bank")
+    assert empty["local_exhausted"] and empty["pool_count"] == 0
+    assert empty["live"]["check"] == state["live"]["check"]
     assert state["live"]["check"]["kind"] == "reading"
     assert "____" not in str(state) and "随堂追问" not in str(state)
     with pytest.raises(ValueError):
@@ -124,6 +127,48 @@ def test_no_header_no_fake_blank_or_grade(course):
     with closing(connect(course)) as db:
         assert not db.execute("SELECT * FROM attempts").fetchall()
         assert not db.execute("SELECT * FROM review_logs").fetchall()
+
+
+def test_stop_during_check_install_rolls_back_only_the_new_question(course, monkeypatch):
+    from cram_coach import verification
+
+    teacher(monkeypatch, example())
+    initial = start(course)
+    stop = Event()
+    expose = verification.expose
+
+    def interrupt(db, name, stems):
+        expose(db, name, stems)
+        if example()["stem"] in stems:
+            stop.set()
+
+    monkeypatch.setattr(verification, "expose", interrupt)
+    result = send(course, initial, "teach", online=True, cancel=stop)
+    assert result["error"] == "Cancelled"
+    saved = start(course)
+    assert saved["live"]["check"] == initial["live"]["check"]
+    assert saved["turns"][-1]["kind"] == "teach"
+    assert len(saved["turns"]) == len(initial["turns"]) + 1
+
+
+def test_late_reply_cannot_restore_question_changed_under_same_turn(course, monkeypatch):
+    state = start(course)
+
+    def replace_during_inference(*args, **kwargs):
+        with closing(connect(course)) as db, db:
+            db.execute(
+                """UPDATE tutor_sessions SET lesson_json=json_set(
+                   lesson_json,'$.checks[0].check_id','replacement') WHERE id=?""",
+                (state["session"]["id"],),
+            )
+        return dict(provider="agy", text="late")
+
+    monkeypatch.setattr(providers, "run", replace_during_inference)
+    with pytest.raises(ValueError, match="stale lesson"):
+        send(course, state, "ask", "why?", online=True)
+    saved = start(course)
+    assert saved["turns"] == state["turns"]
+    assert saved["live"]["check"]["check_id"] == "replacement"
 
 
 @pytest.mark.parametrize(
@@ -188,6 +233,14 @@ def test_generate_validate_reuse_and_grade_locally(course, monkeypatch, kind, co
         )
     state = send(course, state, "answer", "A", online=True)
     assert not state["live"]["recall"]
+    assert not start(course)["live"]["recall"]
+    assert not service.handle(
+        course, "tutor_state", "Lab", session_id=state["session"]["id"]
+    )["live"]["recall"]
+    with closing(connect(course)) as db:
+        miss_id = db.execute("SELECT max(id) FROM error_causes").fetchone()[0]
+    with pytest.raises(ValueError, match="stale recall"):
+        send(course, state, "recall_answer", "A", recall_id=miss_id)
     assert state["turns"][-1]["content"] == saved["hints"][0]
     assert state["turns"][-1]["meta"]["check_id"] == check["check_id"]
     state = send(course, state, "answer", "A")
@@ -203,9 +256,8 @@ def test_generate_validate_reuse_and_grade_locally(course, monkeypatch, kind, co
     assert start(course)["live"]["recall"] == recall
     with pytest.raises(ValueError, match="stale recall"):
         send(course, state, "recall_skip", recall_id=-1)
-    wrong = send(course, state, "recall_answer", "A")
-    assert wrong["recall_miss"] and wrong["turns"] == state["turns"]
-    state = send(course, wrong, "recall_answer", saved["answer"])
+    state = send(course, state, "recall_answer", "A")
+    assert not state.get("recall_miss") and not state["live"]["pending_teach"]
     assert not state["live"]["recall"] and state["turns"][-1]["kind"] == "teach"
     assert state["live"]["check"]["check_id"] != check["check_id"]
     assert not start(course)["live"]["recall"]
@@ -215,7 +267,60 @@ def test_generate_validate_reuse_and_grade_locally(course, monkeypatch, kind, co
         assert not db.execute("SELECT * FROM verification_trials").fetchall()
 
 
+@pytest.mark.parametrize("letter", "ABCD")
+def test_exit_recall_resolves_once_for_every_option(course, monkeypatch, letter):
+    teacher(monkeypatch, example())
+    state = send(course, start(course), "generate", online=True)
+    state = send(course, state, "answer", "A")
+    state = send(course, state, "answer", "B")
+    assert state["live"]["phase"] == "complete"
+    recall = state["live"]["exit_recall"]
+    resume = start(course)
+    assert resume["live"]["exit_recall"] == recall and not resume["live"]["recall"]
+    done = send(course, resume, "recall_answer", letter, recall_id=recall["id"])
+    assert not done.get("recall_miss") and not done["live"].get("exit_recall")
+    assert done["live"]["phase"] == "complete" and not done["live"]["verified_mastery"]
+    assert len(done["turns"]) == len(resume["turns"]) + 1
+    assert not start(course)["live"].get("exit_recall")
+    with pytest.raises(ValueError, match="stale recall"):
+        send(course, done, "recall_answer", letter, recall_id=recall["id"])
+
+
+def test_retry_same_quiz_does_not_schedule_its_own_recall(course, monkeypatch):
+    service.handle(course, "coach_mode", "Lab", coach_mode="free")
+    teacher(monkeypatch, example())
+    state = send(course, start(course), "generate", online=True)
+    state = send(course, state, "answer", "A")
+    retry = send(course, send(course, state, "skip"), "retry")
+    assert retry["live"]["check"] == state["live"]["check"]
+    assert not retry["live"]["recall"] and not retry["live"]["pending_teach"]
+    assert not start(course)["live"]["recall"]
+
+
+def test_interrupted_teaching_cannot_reopen_resolved_recall(course, monkeypatch):
+    service.handle(course, "study_settings", "Lab", study_mode="deep")
+    teacher(monkeypatch, example())
+    state = send(course, start(course), "generate", online=True)
+    state = send(course, state, "answer", "A")
+    state = send(course, state, "answer", "B")
+    state = send(course, state, "next")
+    assert state["live"]["pending_teach"]
+
+    def interrupted(*args, on_delta, **kwargs):
+        on_delta("半句")
+        return dict(provider="agy", text="半句", partial=True)
+
+    monkeypatch.setattr(providers, "run", interrupted)
+    chunks = []
+    done = send(course, state, "recall_answer", "D", online=True, on_delta=chunks.append)
+    assert chunks == ["半句"] and done["partial"]
+    assert not done["live"]["pending_teach"] and not start(course)["live"]["recall"]
+    assert done["turns"][-1]["meta"]["provider"] == "offline"
+    assert "半句" not in str(done["turns"])
+
+
 def test_explicit_hint_revisit_skip_and_cancel(course, monkeypatch):
+    service.handle(course, "study_settings", "Lab", study_mode="deep")
     teacher(monkeypatch, example())
     state = send(course, start(course), "generate", online=True)
     state = send(course, state, "hint")
@@ -226,11 +331,14 @@ def test_explicit_hint_revisit_skip_and_cancel(course, monkeypatch):
     resume = service.handle(
         course, "tutor_state", "Lab", session_id=state["session"]["id"]
     )
+    assert not resume["live"]["recall"]
+    resume = send(course, resume, "answer", "B")
+    resume = send(course, resume, "next")
     assert resume["live"]["recall"]["stem"] == example()["stem"]
     done = send(course, resume, "recall_skip")
     assert not done["live"]["recall"] and not done["live"]["verified_mastery"]
     assert done["live"]["phase"] == "check"
-    assert len(done["turns"]) == len(state["turns"]) + 1
+    assert len(done["turns"]) == len(resume["turns"]) + 2
     cancel = Event()
     cancel.set()
     assert (

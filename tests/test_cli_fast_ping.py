@@ -70,7 +70,7 @@ def test_ping_stops_on_first_assistant_frame_and_reaps_tree(
     marker = tmp_path / "survivor"
     started = tmp_path / "helper-started"
     options = {
-        "agy": ["--sandbox", "--no-server", "--model", "school-low", "stream-json"],
+        "agy": ["--sandbox", "--model", "school-low", "stream-json"],
         "claude": [
             "--tools",
             "--include-partial-messages",

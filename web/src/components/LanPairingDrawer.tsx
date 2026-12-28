@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Loader2, RefreshCw, ShieldCheck, Smartphone, Terminal, Wifi, X } from 'lucide-react';
+import { Check, Copy, Loader2, RefreshCw, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react';
 import { studyApi } from '@/lib/api';
 import { extractQrPath } from '@/lib/assets';
 import type { Lang, LanInfo } from '@/lib/types';
@@ -57,7 +57,7 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
           {zh ? '手机与平板配对' : 'Pair your phone or tablet'}
         </h2>
         <button type="button" onClick={onClose} aria-label={zh ? '关闭配对' : 'Close pairing'}
-          className="grid size-11 place-items-center rounded-xl hover:bg-[var(--side)]"><X size={19} /></button>
+          className="inline-flex shrink-0 items-center gap-1 rounded-xl p-2 hover:bg-[var(--side)]"><X size={16} />{zh ? '关闭' : 'Close'}</button>
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-sm leading-relaxed">
         {loading ? (
@@ -67,13 +67,17 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
         ) : !info?.urls?.length ? (
           <>
             <h3 className="flex items-center gap-2 font-semibold">
-              <Terminal size={17} />
+              <Wifi size={17} />
               {info?.enabled === false ? (zh ? '当前只允许本机访问' : 'This computer only')
                 : (zh ? '没有可用的局域网地址' : 'No LAN address available')}
             </h3>
             <p className="text-[var(--mute)]">{zh
-              ? '先连接可信的局域网，用以下命令之一重启电脑服务，再打开此页扫码。'
-              : 'Join a trusted network and restart the desktop server with one of these commands.'}</p>
+              ? '当前无法扫码。请将手机和电脑连到同一个可信的无线网络，点击下方「刷新配对状态」。'
+              : 'Connect both devices to a trusted network and refresh the pairing status.'}</p>
+            <p>{zh ? '若仍显示「当前只允许本机访问」，此启动方式不能配对。请让管理员启用局域网访问后重新打开此页。在此之前可继续在电脑上复习。'
+              : 'Local-only mode cannot pair. Ask an administrator to enable LAN access or keep studying on this computer.'}</p>
+            <details className="space-y-3">
+              <summary className="cursor-pointer">{zh ? '高级帮助 · 启动局域网服务' : 'Advanced · LAN server'}</summary>
             <section className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
               <h3 className="font-semibold">{zh ? '离线重开 · HTTPS' : 'Offline launch · HTTPS'}</h3>
               <code className="block break-words rounded-lg bg-[var(--side)] p-3">naiwa-coach serve --lan --cert chain.pem --key key.pem</code>
@@ -87,6 +91,7 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
               <p className="text-[var(--warn)]">{zh ? '连接未加密，断网后请保留当前页面。' :
                 'Unencrypted connection. Keep the page open if disconnected.'}</p>
             </section>
+            </details>
           </>
         ) : (
           <>
@@ -96,7 +101,7 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
               <p>{secure ? (zh
                 ? '先添加到主屏幕，再从主屏幕打开并配对。看到“离线可用”后即可断网重开。'
                 : 'Add to Home Screen, then launch and pair from there. Wait for “Offline ready” before disconnecting.')
-                : (zh ? '连接未加密，仅限可信网络。离线重开需用 --cert 和 --key 启动受信任的 HTTPS。'
+                : (zh ? '连接未加密，仅限可信网络。如需断网后继续使用，请保留当前页面。'
                   : 'Unencrypted HTTP. Use only on a trusted network. Offline launch needs trusted HTTPS with --cert and --key.')}</p>
             </div>
             <section className="space-y-3">
@@ -115,7 +120,7 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
               </div>)}
             </section>
             <section className="space-y-3">
-              <h3 className="font-semibold">{zh ? '2 · 在手机上输入一次性 PIN' : '2 · Enter this PIN on your device'}</h3>
+              <h3 className="font-semibold">{zh ? '2 · 在手机上输入一次性配对码' : '2 · Enter this PIN on your device'}</h3>
               {info.pin ? (
                 <div className="flex justify-center gap-2" data-testid="lan-pin-digits">
                   {info.pin.split('').map((digit, i) => <span key={i}
@@ -123,10 +128,10 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
                     {digit}
                   </span>)}
                 </div>
-              ) : <p className="text-[var(--warn)]">{zh ? 'PIN 已使用或失效。重启服务后可重新配对。' :
+              ) : <p className="text-[var(--warn)]">{zh ? '配对码已使用或失效。重启服务后可重新配对。' :
                 'PIN used or expired. Restart the desktop server to pair again.'}</p>}
               <p className="text-[var(--mute)]">{zh
-                ? 'PIN 从服务启动起 10 分钟内有效，最多尝试 5 次。手机仅获取在学课程名称和所选复习包，不接收模型密钥。'
+                ? '配对码从服务启动起 10 分钟内有效，最多尝试 5 次。手机仅获取在学课程名称和所选复习包，不接收模型密钥。'
                 : 'This PIN expires 10 minutes after server startup or after five attempts. Your phone receives active course names and the selected pack, never model keys.'}</p>
             </section>
           </>

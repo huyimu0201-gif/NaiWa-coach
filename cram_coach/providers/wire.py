@@ -372,7 +372,18 @@ class AnswerStream:
             ) or packet.get("model")
             if resolved := safe_model_id(model):
                 self.model = resolved
-        if self.name == "agy" and kind not in ("result", "step_update"):
+        if self.name == "agy" and kind != "result":
+            # AGY print mode emits a separate step_update for each fragment,
+            # including a possible last newline alongside duration/usage.
+            # The same field also occurs on tool and reasoning steps.
+            step = packet.get("step_update")
+            if (
+                kind == "step_update" and isinstance(step, dict)
+                and step.get("step_type") == "agent_response"
+                and step.get("role") in (None, "assistant", "model")
+            ):
+                _check_status(step)
+                self._append(_text(step.get("text_delta")))
             return
         for key in ("message", "result", "delta"):
             _check_status(packet.get(key))
@@ -401,11 +412,6 @@ class AnswerStream:
                 text = _text(result)
             self._append(text, snapshot=True)
             self.final = True
-        elif kind == "step_update" and self.name == "agy":
-            step = packet.get("step_update")
-            if isinstance(step, dict) and step.get("step_type") == "agent_response":
-                _check_status(step)
-                self._append(_text(step.get("text_delta")))
         elif kind in ("item.updated", "item.completed"):
             item = packet.get("item")
             if (

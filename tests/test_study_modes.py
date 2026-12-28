@@ -68,7 +68,7 @@ def responder(monkeypatch):
                 )
             )
         elif material["request"] == "hint":
-            output = "答案是 12。"
+            output = "答案是数出每排格数；乘以排数。" if "方格" in material["current_check"]["stem"] else "答案是 12。"
         elif material["study_mode"] == "deep":
             output = "展开说明并给出例题。"
         else:
@@ -194,10 +194,11 @@ def test_ai_first_offline_reuse_two_hints_reveal_and_replace(library, monkeypatc
     assert check["stem"] in prompts[-1][0]["earlier"]
     bank = act(library, new, "bank")
     assert bank["live"]["check"]["kind"] == "bank"
+    assert bank["live"]["check"]["question_id"] != local["live"]["check"]["question_id"]
     assert bank["live"]["check"]["check_id"] != check["check_id"]
     assert len(prompts) == 2
     hint = act(library, bank, "hint", online=True)["turns"][-1]["content"]
-    assert "12" not in hint and "参考要点" not in hint and "排" in hint
+    assert "乘以排数" not in hint and "参考要点" not in hint and "单位" in hint
 
 
 @pytest.mark.parametrize(

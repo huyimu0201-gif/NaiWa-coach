@@ -61,6 +61,15 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
     return () => { active = false; };
   }, [scopeId, item, version, trace]);
 
+  const ready = !!width && !!sketch;
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => {
+      host.current?.querySelector('.nw-canvas')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
+
   const { cursor, strokes } = sketch ?? blank;
   function commit(next: Sketch) {
     setSketch(next);
@@ -139,7 +148,7 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
         </select>
         {colors.map((ink, i) => <button type="button" className="nw-ink" key={ink}
           aria-label={(zh ? ['蓝墨', '红墨', '绿墨'] : ['Blue', 'Red', 'Green'])[i]} aria-pressed={color === i && tool === 'pen'}
-          onClick={() => { setColor(i); setTool('pen'); }}><span style={{ backgroundColor: ink }} /></button>)}
+          onClick={() => { setColor(i); setTool('pen'); }}><span data-ink={i} /></button>)}
         {image && <button type="button" aria-pressed={trace} onClick={() => setTrace(!trace)}>
           {zh ? '在题图上写' : 'Annotate diagram'}
         </button>}
@@ -150,7 +159,7 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
           tabIndex={0} data-testid="ink-surface" data-strokes={cursor - from}
           onPointerDown={begin} onPointerMove={draw} onPointerUp={draw}
           onLostPointerCapture={() => { pointer.current = null; setCurrent(null); }}>
-          {!!width && !!sketch && <Stage width={width} height={height} scaleX={width / 1000} scaleY={width / 1000} listening={false}>
+          {ready && <Stage width={width} height={height} scaleX={width / 1000} scaleY={width / 1000} listening={false}>
             <Layer listening={false}>
               {visible.slice(from).map((line, i) => line && <StrokePath key={i} line={line} />)}
               {current && <StrokePath line={current} />}

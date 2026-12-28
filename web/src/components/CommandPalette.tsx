@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Command } from 'cmdk';
 import {
-  BookOpen, Brain, ClipboardCheck, ClipboardPlus, Download, FileText, FolderSync, ImagePlus,
+  BookOpen, BookOpenText, Timer, Volume2, Brain, ClipboardCheck, ClipboardPlus, Download, FileText, FolderSync, ImagePlus,
   LayoutDashboard, LibraryBig, Loader2, Maximize2, Network, Search, SlidersHorizontal, Smartphone,
   Sparkles, Target, X, type LucideIcon,
 } from 'lucide-react';
@@ -31,6 +31,9 @@ export interface CommandPaletteProps {
   onOpenMemory: () => void;
   onOpenImport: () => void;
   onOpenLensStudio: () => void;
+  onManual: () => void;
+  onFocus: () => void;
+  onBrief: () => void;
   onOpenSettings: () => void;
   onExportAnki: () => void;
   onExportObsidian: () => void;
@@ -48,13 +51,13 @@ type Entry = {
   id: string; text: string; keywords?: string; icon: LucideIcon; hint?: string; run: () => void;
 };
 const views = [
-  ['dashboard', '今日学习', 'Today', LayoutDashboard],
-  ['tutor', '分步精讲', 'Tutor', BookOpen],
-  ['practice', '刷题与复习', 'Practice & review', Target],
-  ['vision', '截图解题', 'Vision', ImagePlus],
-  ['graph', '知识图谱', 'Knowledge graph', Network],
-  ['mock', '模拟考试', 'Mock exam', ClipboardCheck],
-  ['library', '课程与数据', 'Library', LibraryBig],
+  ['dashboard', '今天', 'Today', LayoutDashboard, '今日学习'],
+  ['tutor', '分步课堂', 'Classroom', BookOpen, '分步精讲'],
+  ['practice', '复习', 'Review', Target, '刷题与复习 错题本 重练错题'],
+  ['vision', '识图解题', 'Vision solver', ImagePlus, '截图解题'],
+  ['graph', '知识图谱', 'Knowledge map', Network, '错题溯源 影响路径'],
+  ['mock', '模拟考场', 'Mock exam', ClipboardCheck, '模拟考试'],
+  ['library', '课程', 'Courses', LibraryBig, '课程与数据 Library'],
 ] as const;
 
 export function CommandPalette(p: CommandPaletteProps) {
@@ -104,21 +107,24 @@ export function CommandPalette(p: CommandPaletteProps) {
     return () => { alive = false; window.clearTimeout(timer); };
   }, [shouldSearch, q, key, all, course, remote, externalEmbedding]);
   function run(task: () => void) { playSound('pebble'); onClose(); task(); }
-  const actions: Entry[] = views.flatMap(([id, cn, en, icon]) => {
+  const actions: Entry[] = views.flatMap(([id, cn, en, icon, alias]) => {
     if ((archived && !['dashboard','graph','library'].includes(id)) || (courseLocked && id !== 'mock')) return [];
-    return [{ id, icon, text: zh ? cn : en, keywords: [cn, en, id === 'library' ? '备份 快照 回收站 时间机器 backup trash' : ''].join(' '),
+    return [{ id, icon, text: zh ? cn : en, keywords: [cn, en, alias, id === 'library' ? '备份 快照 回收站 时间机器 backup trash' : ''].join(' '),
       hint: PRIMARY_NAV_ITEMS.find(item => item.id === id)?.shortcut, run: () => p.onSelectView(id) }];
   });
   const utilities: Array<[string, string, string, LucideIcon, () => void, boolean?]> = [
+    ['manual help F1 帮助', '使用手册', 'User manual', BookOpenText, p.onManual],
+    ['timer focus', '专注计时与环境声', 'Focus timer and sounds', Timer, p.onFocus, true],
+    ['audio brief', '音频简报（通勤速听）', 'Audio brief', Volume2, p.onBrief, true],
     ['capture paste ctrl v', '快速收录', 'Quick capture', ClipboardPlus, p.onCapture, true],
     ['cheatsheet a4 print', '速查表', 'Study sheet', FileText, p.onOpenCheatsheet, true],
     ['lens studio', '认知透镜', 'Lens studio', Sparkles, p.onOpenLensStudio, true],
-    ['memory', '学情记忆', 'Coach memory', Brain, p.onOpenMemory, true],
-    ['import sync paper split', '导入资料与拆卷', 'Import and split papers', FolderSync, p.onOpenImport],
+    ['memory 看错因', '学情记忆', 'Coach memory', Brain, p.onOpenMemory, true],
+    ['import sync paper split 导入资料与拆卷', '导入课程资料', 'Import and split papers', FolderSync, p.onOpenImport],
     ['anki apkg', '导出 Anki 牌组', 'Export Anki deck', Download, p.onExportAnki],
     ['obsidian zip', '导出 Obsidian 库', 'Export Obsidian vault', Download, p.onExportObsidian],
     ['backup snapshot zip', '导出单课快照', 'Export course snapshot', Download, p.onExportSnapshot],
-    ['settings model', '设置与模型', 'Settings and models', SlidersHorizontal, p.onOpenSettings],
+    ['settings model 设置与模型', '设置', 'Settings and models', SlidersHorizontal, p.onOpenSettings],
     ['lan mobile pair phone', '手机配对', 'Pair a phone', Smartphone, p.onOpenLanPairing],
     ['zen focus', '切换专注模式', 'Toggle focus mode', Maximize2, p.onToggleZen],
   ];
@@ -172,7 +178,8 @@ export function CommandPalette(p: CommandPaletteProps) {
           </Command.Group>}
           {group(zh ? '前往' : 'Go to', actions)}
           {group(zh ? '工具与导出' : 'Tools and exports', utilities.flatMap(([id, cn, en, icon, task, active]) =>
-            archived && active ? [] : [{ id, text: zh ? cn : en, keywords: [id, cn, en].join(' '), icon, run: task }]))}
+            (archived && active) || (task === p.onBrief && !courses.some(c => c.name === course && c.scope_id))
+              ? [] : [{ id, hint: task === p.onManual ? 'F1' : undefined, text: zh ? cn : en, keywords: [id, cn, en].join(' '), icon, run: task }]))}
           {!commandsOnly && group(zh ? '切换课程' : 'Courses', courses.map(c => ({
             id: 'course-' + c.name, icon: BookOpen, text: c.name, hint: c.status === 'archived' ? (zh ? '归档' : 'Archived') :
               c.name === course ? (zh ? '当前' : 'Current') : c.term, run: () => p.onSelectCourse(c.name),

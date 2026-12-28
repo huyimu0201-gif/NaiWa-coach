@@ -71,6 +71,66 @@ def cmd(data, *args):
     return p.returncode, json.loads(p.stdout)
 
 
+def test_manual_is_read_only_and_reports_live_effective_routes(api, monkeypatch):
+    from cram_coach import local_tools, providers
+    from cram_coach.providers import cli
+
+    post, data, url = api
+
+    def get():
+        with urlopen(url + "/api/manual", timeout=10) as response:
+            assert response.headers.get_content_type() == "application/json"
+            return json.load(response)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("GET /api/manual must not run a model or a subprocess")
+
+    monkeypatch.setattr(providers, "run", unexpected)
+    monkeypatch.setattr(cli, "invoke", unexpected)
+    initial = get()
+    assert initial["language"] == "zh-CN"
+    assert len(initial["sections"]) == len({section["id"] for section in initial["sections"]}) == 7
+    for section in initial["sections"]:
+        assert set(section) == {"id", "title", "summary", "keywords", "route_target", "items"}
+        assert section["keywords"] and section["items"]
+        assert all(item["title"] and item["body"] for item in section["items"])
+    runtime = initial["runtime_summary"]
+    assert set(runtime["ai_routing"]) == {"teaching", "vision", "organizing", "grading"}
+    assert all(route["mode"] == "完全离线" for route in runtime["ai_routing"].values())
+    assert runtime["local_data_directory"]["path"] == str(data.resolve())
+    assert runtime["local_data_directory"]["read_only"] is True
+    assert runtime["mcp"] == dict(transport="stdio", tool_count=local_tools.mcp_info(data)["tools"], status="untested")
+
+    monkeypatch.setenv("NAIWA_COACH_CORE", "local")
+    monkeypatch.setenv("NAIWA_COACH_REASONING_PROVIDER", "openai")
+    monkeypatch.setenv("NAIWA_COACH_INDEX_PROVIDER", "codex")
+    monkeypatch.setenv("NAIWA_COACH_VISION_PROVIDER", "anthropic")
+    monkeypatch.setenv("NAIWA_COACH_VISION", "false")
+    monkeypatch.setenv("NAIWA_COACH_API_KEY", "manual-test-secret")
+    monkeypatch.setattr(cli, "executable", lambda name, path: "mock-launcher")
+
+    current = get()
+    routes = current["runtime_summary"]["ai_routing"]
+    assert routes["teaching"] == routes["grading"]
+    assert routes["teaching"]["provider_id"] == "openai"
+    assert routes["teaching"]["mode"] == "在线服务" and routes["teaching"]["status"] == "untested"
+    assert routes["organizing"]["provider_id"] == "codex" and routes["organizing"]["mode"] == "本机工具"
+    assert routes["vision"]["mode"] == "完全离线" and routes["vision"]["status"] == "disabled"
+    assert "manual-test-secret" not in json.dumps(current)
+    assert not (data / "config.toml").exists()
+
+    def mcp_reply(*args):
+        return "\n".join(json.dumps(dict(id=index, result=result)) for index, result in enumerate([
+            {"protocolVersion": local_tools.mcp_server.VERSIONS[0]},
+            {"tools": [{"name": "list_courses"}]},
+            {"isError": False, "structuredContent": {"courses": []}},
+        ], 1))
+
+    monkeypatch.setattr(cli, "invoke", mcp_reply)
+    assert post("mcp_test")["ok"]
+    assert get()["runtime_summary"]["mcp"]["status"] == "available"
+
+
 def test_session(api, tmp_path):
     post, data, url = api
     src = tmp_path / "course"

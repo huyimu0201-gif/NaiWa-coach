@@ -238,7 +238,7 @@ export function StrictMermaidDiagram({
     return (
       <div className={cn('rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 text-xs text-[var(--mute)]', className)}>
         <div className="mb-1 font-semibold text-[var(--warn)]">
-          {lang === 'zh' ? '严格 Mermaid 安全校验：仅渲染服务端 flowchart 源码' : 'Strict Mermaid: only valid server flowchart syntax is rendered'}
+          {lang === 'zh' ? '无法绘制先修关系图，请查看下方源码。' : 'Strict Mermaid: only valid server flowchart syntax is rendered'}
         </div>
         <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{source}</pre>
       </div>
@@ -252,7 +252,7 @@ export function StrictMermaidDiagram({
     >
       <div className="flex items-center justify-between text-[11px] text-[var(--mute)]">
         <span className="font-semibold text-[var(--accent)]">
-          {lang === 'zh' ? '先修关系图 · Strict Mermaid' : 'Relationship Diagram · Strict Mermaid'}
+          {lang === 'zh' ? '先修关系图' : 'Relationship Diagram · Strict Mermaid'}
         </span>
         <button
           type="button"

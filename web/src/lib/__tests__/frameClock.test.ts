@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { scheduleFrame, createFrameTask, observeMotion } from '../frameClock';
 import { initSmoothScroll } from '../smoothScroll';
-import { themePalette } from '../prismOptics';
+import { createRectCache, isHostOccludedByOverlay, themePalette } from '../prismOptics';
 
 // The first legal animation handle can be zero. No DOM package or fake timers
 // are needed: the test controls each frame, intersection and page event.
@@ -220,5 +220,55 @@ describe('shared effect clock', () => {
       dispose();
       page.restore();
     }
+  });
+
+  it('caches DOMRect and border-radius across pointer bursts and refreshes only on invalidation', () => {
+    const page = fakePage();
+    let rectReads = 0;
+    const host = {
+      getBoundingClientRect() {
+        rectReads++;
+        return { left: 10, top: 20, width: 320, height: 180, right: 330, bottom: 200, x: 10, y: 20, toJSON() {} } as DOMRect;
+      },
+    } as HTMLElement;
+    const cache = createRectCache();
+    try {
+      for (let i = 0; i < 100; i++) {
+        const entry = cache.get(host);
+        expect(entry.rect.width).toBe(320);
+      }
+      expect(rectReads).toBe(1);
+      expect(page.reads()).toBe(1);
+
+      // Scroll invalidates rect only, not computed border-radius
+      cache.invalidateRects();
+      cache.get(host);
+      expect(rectReads).toBe(2);
+      expect(page.reads()).toBe(1);
+
+      // Resize invalidates both rect and border-radius
+      cache.invalidateAll();
+      cache.get(host);
+      expect(rectReads).toBe(3);
+      expect(page.reads()).toBe(2);
+    } finally {
+      page.restore();
+    }
+  });
+
+  it('detects pointer occlusion by open menus, popovers, and drawers so underlying cards stay dark', () => {
+    const card = {} as HTMLElement;
+    const menuOverlay = { contains: (el: Node) => el === menuOverlay } as unknown as Element;
+    const popoverOverlay = { contains: (el: Node) => el === popoverHost } as unknown as Element;
+    const popoverHost = {} as HTMLElement;
+
+    const menuButtonTarget = { closest: () => menuOverlay } as unknown as Element;
+    const popoverItemTarget = { closest: () => popoverOverlay } as unknown as Element;
+    const cardTarget = { closest: () => null } as unknown as Element;
+
+    expect(isHostOccludedByOverlay(card, menuButtonTarget)).toBe(true);
+    expect(isHostOccludedByOverlay(card, popoverItemTarget)).toBe(true);
+    expect(isHostOccludedByOverlay(popoverHost, popoverItemTarget)).toBe(false);
+    expect(isHostOccludedByOverlay(card, cardTarget)).toBe(false);
   });
 });

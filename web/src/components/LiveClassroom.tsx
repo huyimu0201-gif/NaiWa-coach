@@ -85,8 +85,8 @@ export function LiveClassroom({
   const answer = useStore(draft);
 
   const [question, setQuestion] = useState('');
-  const [asking, setAsking] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [savingPlan, setSavingPlan] = useState(false);
   const busy = streaming || savingPlan;
   const [preview, setPreview] = useState('');
@@ -94,10 +94,13 @@ export function LiveClassroom({
   const [notice, setNotice] = useState('');
   const [approved, setApproved] = useState('');
   const [localOnly, setLocalOnly] = useState(false);
+  const [localExhausted, setLocalExhausted] = useState<{ poolCount: number; warning?: string } | null>(null);
   const [scratchOpen, setScratchOpen] = useState(false);
   const [openedCheck, setOpenedCheck] = useState<string | null>(null);
   const [failedDraw, setFailedDraw] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const questionInputRef = useRef<HTMLTextAreaElement>(null);
+  const activeSeqRef = useRef(0);
   const [verification, saveVerification] = useVerificationDraft<VerificationDraft>(['lesson', scopeId || course, conceptId]);
   const verifyCheck = verification?.check ?? null;
   const [leaving, setLeaving] = useState(false);
@@ -161,13 +164,25 @@ export function LiveClassroom({
   useEffect(() => {
     setOpenedCheck(open => open === checkKey ? open : null);
     setQuestion('');
-    setAsking(false);
+    setLocalExhausted(null);
     setScratchOpen(false);
     setVerifyResult(null);
     setVerifyUnavailableReason('');
     setDeferred(false);
     setNotice('');
   }, [sid, step, checkKey]);
+
+  useEffect(() => {
+    if (!streaming) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streaming]);
 
   useEffect(() => {
     setRecallAnswer('');
@@ -235,19 +250,22 @@ export function LiveClassroom({
   function listen(intent?: LiveIntent, submitted?: string, useModel = true) {
     const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
       document.documentElement.dataset.prismMotion === 'off';
+    const seq = ++activeSeqRef.current;
     const job: NonNullable<typeof active.current> = {
       controller: new AbortController(), pacer: livePacer(setPreview, instant),
     };
     active.current = job;
     setStreaming(true);
+    setElapsedSec(0);
     setConnectionError(null);
     setPreview('');
     setInterrupted('');
     setNotice('');
+    const isCurrent = () => mounted.current && active.current === job && activeSeqRef.current === seq && !job.controller.signal.aborted;
     function settle(result?: TutorResponse) {
       const text = job.pacer.text();
       job.pacer.clear();
-      if (!mounted.current || active.current !== job) return false;
+      if (!isCurrent()) return false;
       active.current = null;
       setStreaming(false);
       setPreview('');
@@ -259,7 +277,7 @@ export function LiveClassroom({
       if (openAfterDraw.current && check.kind !== 'reading') setOpenedCheck(checkKey);
     }
     const callbacks: JobStreamCallbacks<TutorResponse> = {
-      onDelta: chunk => { if (active.current === job) job.pacer.push(chunk); },
+      onDelta: chunk => { if (isCurrent()) job.pacer.push(chunk); },
       onDone: result => job.pacer.finish(() => {
         const wasFollowing = scrollState.current.autoFollow;
         if (!settle(result)) return;
@@ -276,14 +294,23 @@ export function LiveClassroom({
         if (result.recall_miss) { setRecallMiss(true); setRecallAnswer(''); }
         if ((intent === 'answer' && !result.keep_draft) || changed || intent === 'replay') draft.set('');
         if (intent === 'answer' || intent === 'replay' || intent === 'hint') setVerifyResult(null);
-        if (intent === 'generate' && !changed) keepCurrentCheck();
-        else if ((intent === 'generate' || intent === 'bank') && openAfterDraw.current &&
-            result.live.check.kind !== 'reading' && (changed || result.live.check.kind === 'ai')) {
-          setFailedDraw(null);
-          setOpenedCheck(result.live.check.check_id);
+        if (intent === 'bank' && result.local_exhausted) {
+          setLocalExhausted({
+            poolCount: result.pool_count ?? result.live.bank_size,
+            warning: result.warning,
+          });
+          if (openAfterDraw.current && check.kind !== 'reading') setOpenedCheck(checkKey);
+        } else {
+          if (intent === 'bank' || intent === 'generate') setLocalExhausted(null);
+          if (intent === 'generate' && !changed) keepCurrentCheck();
+          else if ((intent === 'generate' || intent === 'bank') && openAfterDraw.current &&
+              result.live.check.kind !== 'reading' && (changed || result.live.check.kind === 'ai')) {
+            setFailedDraw(null);
+            setOpenedCheck(result.live.check.check_id);
+          }
+          else if (result.live.phase !== 'check') setOpenedCheck(null);
         }
-        else if (result.live.phase !== 'check') setOpenedCheck(null);
-        if (result.error_code || (useModel && result.provider === 'offline' && result.warning)) {
+        if (!result.local_exhausted && (result.error_code || (useModel && result.provider === 'offline' && result.warning))) {
           if (result.provider === 'offline' && result.error_code !== 'schema_parse') setApproved('');
           setConnectionError({ error: result.warning, code: result.error_code });
         }
@@ -359,33 +386,41 @@ export function LiveClassroom({
       ...(quickCheckOpen && intent === 'ask' && { on_check: true }),
       ...(intent === 'hint' && choice && { mistake_tag: choice }) };
     const { job, callbacks } = listen(intent, message, Boolean(useModel));
+    const { signal } = job.controller;
     try {
       if (!useModel) {
-        const result = await apiPost<TutorResponse>('tutor_live', payload, undefined, job.controller.signal);
-        callbacks.onDone!(result);
+        const result = await apiPost<TutorResponse>('tutor_live', payload, undefined, signal);
+        if (!signal.aborted) callbacks.onDone!(result);
       } else {
-        const handle = await startModelJob<TutorResponse>('tutor_live', payload, callbacks, { signal: job.controller.signal });
+        const handle = await startModelJob<TutorResponse>('tutor_live', payload, callbacks, { signal });
         job.handle = handle;
-        if (active.current !== job) handle.close();
+        if (active.current !== job || signal.aborted) {
+          handle.close();
+          void handle.cancel().catch(() => {});
+        }
       }
     } catch (error) {
+      if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
       callbacks.onError!(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
-  async function stop() {
+  function stop() {
     const job = active.current;
     if (!job) return;
-    if (job.handle) await job.handle.cancel().catch(() => {});
-    else job.controller.abort();
-    if (active.current === job) {
-      setInterrupted(job.pacer.text());
-      job.pacer.clear();
-      active.current = null;
-      setStreaming(false);
-      setPreview('');
-    }
-    await refresh();
+    // Immediately unlock UI and invalidate sequence so any late stream/response is discarded.
+    activeSeqRef.current++;
+    active.current = null;
+    const partialText = job.pacer.text();
+    job.pacer.clear();
+    job.controller.abort();
+    job.handle?.close();
+    setStreaming(false);
+    setElapsedSec(0);
+    setPreview('');
+    if (partialText.trim()) setInterrupted(partialText);
+    setNotice(zh ? '已停止生成，保留在上一轮进度。' : 'Stopped at your last saved turn.');
+    if (job.handle) void job.handle.cancel().catch(() => {});
   }
 
   async function savePlan(changes: Partial<StudyIntake>, repace: boolean) {
@@ -530,9 +565,28 @@ export function LiveClassroom({
   );
   const hasAnotherBankItem = live.can_draw_bank ?? (live.bank_size > (check.question_id ? 1 : 0));
   const bankAction = hasAnotherBankItem ? () => void run('bank') : undefined;
-  const openCurrent = () => { setAsking(false); setOpenedCheck(checkKey); };
+  const openCurrent = () => { setOpenedCheck(checkKey); };
   const useAiFirst = Boolean(route && !localOnly && live.can_generate && failedDraw !== checkKey && check.kind !== 'ai' && !tutor.session.hint_tier &&
     !tutor.turns.some(t => t.meta.check_id === checkKey && t.meta.phase === 'answer'));
+  const lowConfidenceHandout = teaching.some(
+    t => (!t.meta.provider || t.meta.provider === 'offline') &&
+      (t.content.includes('暂未提炼到可靠要点') || t.content.includes('No reliable points extracted') || t.content.includes('原页无可提取文字')),
+  );
+  const usedAssistance = Boolean(
+    tutor.session.hint_tier > 0 ||
+    revealed ||
+    tutor.turns.some(
+      t => t.step === step && (t.kind === 'hint' || t.meta.phase === 'solution' || t.meta.assisted === true),
+    ),
+  );
+  const needsRemediation = Boolean(!verifiedMastered && (live.in_remediation ?? studyStatus?.in_remediation));
+  const nextCheckAction = check.kind === 'ai'
+    ? (route && !localOnly && live.can_generate ? () => void run('generate') : undefined)
+    : hasAnotherBankItem
+      ? () => void run('bank')
+      : (live.bank_size > 0 || (route && !localOnly && live.can_generate))
+        ? () => setLocalExhausted({ poolCount: live.bank_size })
+        : undefined;
 
   const intake = <StudyIntakeEditor lang={lang} saved={live.intake} busy={busy || verifyBusy || skippingLesson}
     canRepace={Boolean(route && !localOnly && !recall)} onSave={savePlan} />;
@@ -550,53 +604,101 @@ export function LiveClassroom({
       </div>
     </details>
   );
+  const thinkingLabel = preview
+    ? (zh ? '正在板书讲解…' : 'Writing notes…')
+    : (zh ? '正在思考中…' : 'Thinking…');
+  const elapsedLabel = elapsedSec >= 2
+    ? (zh ? `已等待 ${elapsedSec} 秒` : `${elapsedSec}s elapsed`)
+    : '';
   const followUp = (
-    <>
-      <div className="tb-inline-controls">
-        <button type="button" className="study-quiet" data-testid="live-ask" aria-expanded={asking}
-          onClick={() => setAsking(v => !v)}>
+    <section className="tb-prism-composer" data-testid="live-prism-composer" data-streaming={streaming || undefined}>
+      <div className="tb-composer-head">
+        <button
+          type="button"
+          className="study-quiet tb-composer-focus"
+          data-testid="live-ask"
+          onClick={() => {
+            questionInputRef.current?.focus();
+            questionInputRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }}
+        >
           <MessageCircle size={14} />
           {quickCheckOpen
             ? route && !localOnly ? (zh ? '让 AI 帮我分析这道题' : 'Ask AI about this question') : (zh ? '追问这道题' : 'Ask about this question')
-            : (zh ? '追问这一段' : 'Ask about this')}
+            : (zh ? '向老师随时追问' : 'Ask the teacher')}
         </button>
-        {!quickCheckOpen && <>
-          <button type="button" className="study-quiet" data-testid="live-simplify" disabled={busy} onClick={() => void run('simplify')}>
-            {zh ? '换个说法' : 'Explain another way'}
-          </button>
-          <button type="button" className="study-quiet" data-testid="live-example" disabled={busy} onClick={() => void run('example')}>
-            {zh ? '举个例子' : 'Show an example'}
-          </button>
-          <button type="button" className="study-quiet" data-testid="live-expand" disabled={busy} onClick={() => void run('expand')}>
-            {zh ? '展开细讲' : 'Explain in depth'}
-          </button>
-        </>}
+        {!quickCheckOpen && (
+          <div className="tb-prism-chips" role="group" aria-label={zh ? '快捷追问' : 'Quick follow-ups'}>
+            <button type="button" className="tb-prism-chip" data-testid="live-simplify" disabled={busy} onClick={() => void run('simplify')}>
+              {zh ? '换个说法' : 'Explain another way'}
+            </button>
+            <button type="button" className="tb-prism-chip" data-testid="live-example" disabled={busy} onClick={() => void run('example')}>
+              {zh ? '举个例子' : 'Show an example'}
+            </button>
+            <button type="button" className="tb-prism-chip" data-testid="live-expand" disabled={busy} onClick={() => void run('expand')}>
+              {zh ? '展开细讲' : 'Explain in depth'}
+            </button>
+          </div>
+        )}
       </div>
-      {asking && <>
-        <form className="tb-ask-form" onSubmit={e => {
-          e.preventDefault();
-          if (!busy && question.trim()) void run('ask');
-        }}>
-          <textarea rows={2} autoFocus value={question}
-            aria-label={zh ? '原地追问' : 'Inline question'} data-testid="live-question-input"
-            placeholder={quickCheckOpen ? (zh ? '哪一步卡住了？' : 'Where did you get stuck?')
-              : (zh ? '继续追问，或告诉我想调整的重点和节奏…' : 'Ask another question or change the focus and pace…')}
-            onKeyDown={e => { if (submitKey(e, false)) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }}
-            onChange={e => setQuestion(e.target.value)}
-          />
-          <button type="submit" className="study-secondary" disabled={busy || !question.trim()} data-testid="live-question-send">
-            <Send size={14} />{zh ? '提问' : 'Ask'}
-          </button>
-        </form>
-        {(!route || localOnly) && <small className="study-caption">
-          {zh ? '当前只查本地讲义。' : 'Using the offline handout. '}
-          <button type="button" className="study-quiet" disabled={busy}
-            onClick={() => { if (route && teacher.request()) { setApproved(route); setLocalOnly(false); } else teacher.open(); }}>
-            {zh ? '开启 AI 追问' : 'Enable AI follow-ups'}
-          </button>
-        </small>}
-      </>}
-    </>
+      <form className="tb-ask-form" onSubmit={e => {
+        e.preventDefault();
+        if (!busy && question.trim()) void run('ask');
+      }}>
+        <textarea
+          ref={questionInputRef}
+          rows={2}
+          value={question}
+          aria-label={zh ? '原地追问' : 'Inline question'}
+          data-testid="live-question-input"
+          placeholder={quickCheckOpen ? (zh ? '哪一步卡住了？Enter 发送，Shift+Enter 换行…' : 'Where did you get stuck? Enter to send…')
+            : (zh ? '随时追问不懂的地方，或调整重点和节奏…（Enter 发送，Shift+Enter 换行）' : 'Ask a question or adjust the pace… (Enter to send, Shift+Enter for newline)')}
+          onKeyDown={e => { if (submitKey(e, false)) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }}
+          onChange={e => setQuestion(e.target.value)}
+        />
+        <div className="tb-ask-actions">
+          {streaming ? (
+            <button type="button" className="tb-stop-btn" data-testid="live-composer-stop" onClick={stop}>
+              <Square size={13} />{zh ? '停止' : 'Stop'}
+            </button>
+          ) : (
+            <button type="submit" className="study-primary tb-send-btn" disabled={busy || !question.trim()} data-testid="live-question-send">
+              <Send size={14} />{zh ? '提问' : 'Ask'}
+            </button>
+          )}
+        </div>
+      </form>
+      <div className="tb-composer-foot">
+        {streaming ? (
+          <span className="tb-thinking-status" role="status" data-testid="live-thinking-status">
+            <span className="nw-aperture nw-aperture--sm" data-state="active" aria-hidden="true">
+              <span className="nw-aperture-halo" />
+              <span className="nw-aperture-ring" />
+              <span className="nw-aperture-core" />
+              <span className="nw-aperture-iris" />
+            </span>
+            <span>{thinkingLabel}{elapsedLabel ? ` · ${elapsedLabel}` : ''}</span>
+            {elapsedSec >= 20 && (
+              <span className="tb-thinking-slow">
+                {zh ? ' · 响应较慢，可随时点「停止」取消' : ' · Taking longer than usual, click Stop anytime'}
+              </span>
+            )}
+          </span>
+        ) : (!route || localOnly) ? (
+          <small className="study-caption">
+            {zh ? '当前只查本地讲义。' : 'Using the offline handout. '}
+            <button type="button" className="study-quiet" disabled={busy}
+              onClick={() => { if (route && teacher.request()) { setApproved(route); setLocalOnly(false); } else teacher.open(); }}>
+              {zh ? '开启 AI 追问' : 'Enable AI follow-ups'}
+            </button>
+          </small>
+        ) : (
+          <small className="study-caption">
+            {zh ? 'Enter 发送 · Shift+Enter 换行' : 'Enter to send · Shift+Enter for newline'}
+          </small>
+        )}
+      </div>
+    </section>
   );
   const assessment = <StudyFeedback key={checkKey} course={course} conceptId={conceptId}
     lang={lang} saved={selfAssessment} onChange={value => { setSelfAssessment(value); onVerifiedOrSkipped?.(); }} />;
@@ -655,9 +757,9 @@ export function LiveClassroom({
             <span className="nw-aperture-core" />
             <span className="nw-aperture-iris" />
           </span>
-          {zh ? '正在板书…' : 'Writing notes…'}
+          {thinkingLabel}{elapsedLabel ? ` · ${elapsedLabel}` : ''}
         </span>
-        <button type="button" className="study-quiet" data-testid="live-stop" onClick={() => void stop()}>
+        <button type="button" className="study-quiet tb-stop-btn" data-testid="live-stop" onClick={stop}>
           <Square size={13} />{zh ? '停止' : 'Stop'}
         </button>
       </div>
@@ -710,7 +812,7 @@ export function LiveClassroom({
   return (
     <CitationScope course={course} onOpenPage={openSourceGuarded}>
     <div className="live-class tb-article" data-testid="live-class" data-state-c={inQuizState || undefined} ref={anchor}
-      data-keep-desktop={inQuizState || asking || busy || Boolean(interrupted) || undefined}>
+      data-keep-desktop={inQuizState || Boolean(question.trim()) || busy || Boolean(interrupted) || undefined}>
       {/* Minimal textbook chapter header */}
       <header className="tb-header">
         <div className="tb-header-top">
@@ -766,7 +868,11 @@ export function LiveClassroom({
                 disabled={busy || verifyBusy || skippingLesson}
                 onClick={() => {
                   if (online) { setApproved(''); setLocalOnly(true); }
-                  else if (quickCheckOpen) { setApproved(route); setLocalOnly(false); setAsking(true); }
+                  else if (quickCheckOpen) {
+                    setApproved(route);
+                    setLocalOnly(false);
+                    questionInputRef.current?.focus();
+                  }
                   else void run('teach');
                 }}
               >
@@ -841,6 +947,39 @@ export function LiveClassroom({
         <button type="button" className="tb-jump-latest" data-testid="stream-jump-latest" onClick={jumpToLatest}>
           <ArrowDown size={14} />{zh ? '查看最新' : 'Jump to latest'}
         </button>
+      )}
+
+      {/* Low-confidence offline handout fallback CTA */}
+      {lowConfidenceHandout && !inQuizState && !busy && (
+        <div className="tb-ai-fallback-card" data-testid="live-low-confidence-fallback" role="region" aria-label={zh ? 'AI 原页讲解建议' : 'AI source explanation'}>
+          <div className="tb-ai-fallback-copy">
+            <strong>{zh ? '离线讲义提炼要点有限' : 'Limited offline summary'}</strong>
+            <p className="study-caption">
+              {route
+                ? (zh ? '可一键让 AI 结合本节原页内容为你重新梳理结构与重点。' : 'Let AI read the source pages and teach this section directly.')
+                : (zh ? '连接 AI 老师后可结合原页直接开讲，也可以点上方原页出处阅读原文。' : 'Connect an AI teacher to explain from the source pages, or inspect the sources above.')}
+            </p>
+          </div>
+          {route ? (
+            <button
+              type="button"
+              className="study-primary"
+              data-testid="live-ai-fallback"
+              disabled={verifyBusy || skippingLesson || busy}
+              onClick={() => {
+                setApproved(route);
+                setLocalOnly(false);
+                void run('teach');
+              }}
+            >
+              <Sparkles size={15} />{zh ? '让 AI 结合原页开讲' : 'Explain with AI from source'}
+            </button>
+          ) : (
+            <button type="button" className="study-secondary" onClick={teacher.open}>
+              <Sparkles size={15} />{zh ? '开启 AI 老师' : 'Connect AI teacher'}
+            </button>
+          )}
+        </div>
       )}
 
       {!inQuizState && followUp}
@@ -1002,9 +1141,15 @@ export function LiveClassroom({
                 data-testid="live-understood" onClick={() => void run('understood')}>
                 {zh ? '本段已理解，继续' : 'Mark section understood & continue'}<ArrowRight size={15} />
               </button>
+              {onNextTopic && (
+                <button type="button" className="study-secondary" disabled={verifyBusy || skippingLesson}
+                  data-testid="live-next-topic" onClick={onNextTopic}>
+                  {zh ? '下一节' : 'Next lesson'} <ArrowRight size={15} />
+                </button>
+              )}
             </div>
           </div>
-        ) : <div className="study-row">
+        ) : <div className="study-row tb-freedom-actions">
           <button type="button" className="study-primary" disabled={verifyBusy || skippingLesson} data-testid="live-open-check"
             onClick={useAiFirst ? () => void run('generate') : openCurrent}>
             {useAiFirst ? (zh ? '开始 AI 随堂抽查' : 'Start AI quick check') : (zh ? '开始随堂抽查' : 'Start quick check')}<ArrowRight size={15} /></button>
@@ -1015,6 +1160,12 @@ export function LiveClassroom({
             <button type="button" className="study-quiet" data-testid="live-bank" disabled={verifyBusy || skippingLesson}
               onClick={useAiFirst && check.question_id ? openCurrent : bankAction}>{zh ? '抽题库原题' : 'From question bank'}</button>
           )}
+          {onNextTopic && (
+            <button type="button" className="study-secondary" data-testid="live-next-topic" disabled={verifyBusy || skippingLesson}
+              onClick={onNextTopic}>
+              {zh ? '下一节' : 'Next lesson'} <ArrowRight size={15} />
+            </button>
+          )}
         </div>
       )}
       {!verifyCheck && (quickCheckOpen ? (
@@ -1022,7 +1173,7 @@ export function LiveClassroom({
           <header className="study-between">
             <h3>{zh ? '随堂抽查' : 'Quick check'}</h3>
             <CheckNavigation lang={lang} busy={busy} exit={exitCheck}
-              next={route && !localOnly && live.can_generate ? () => void run('generate') : undefined} bank={bankAction} />
+              next={nextCheckAction} bank={bankAction} />
             <div className="study-row">
               {scopeId && (
                 <button
@@ -1039,6 +1190,38 @@ export function LiveClassroom({
               </button>
             </div>
           </header>
+          {localExhausted && (
+            <div className="tb-local-exhausted" data-testid="live-local-exhausted" role="status">
+              <p className="tb-exhausted-msg">
+                {zh
+                  ? `本地题库共 ${localExhausted.poolCount} 道，已全部抽完。${localExhausted.warning ? `（${localExhausted.warning}）` : ''}你可以保留当前题、重做，或主动让 AI 根据原页出新题。`
+                  : `All ${localExhausted.poolCount} local bank question(s) have been shown. Keep this question, redo it, or ask AI for a new one.`}
+              </p>
+              <div className="study-row">
+                <button type="button" className="study-secondary" data-testid="live-exhausted-keep"
+                  onClick={() => setLocalExhausted(null)}>
+                  {zh ? '保留原题' : 'Keep current'}
+                </button>
+                <button type="button" className="study-secondary" data-testid="live-exhausted-redo"
+                  onClick={() => { draft.set(''); setLocalExhausted(null); }}>
+                  {zh ? '重做本题' : 'Redo question'}
+                </button>
+                <button type="button" className="study-primary" data-testid="live-exhausted-ai" disabled={busy}
+                  onClick={() => {
+                    setLocalExhausted(null);
+                    if (route) {
+                      setApproved(route);
+                      setLocalOnly(false);
+                      void run('generate');
+                    } else {
+                      teacher.open();
+                    }
+                  }}>
+                  <Sparkles size={14} />{zh ? '主动用 AI 出新题' : 'Generate new with AI'}
+                </button>
+              </div>
+            </div>
+          )}
           <StreamMarkdown content={check.stem} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
           {rows.length ? (
             <div className="live-options">
@@ -1123,18 +1306,43 @@ export function LiveClassroom({
           {!busy && assessment}
         </section>
       ) : !busy && phase !== 'check' && (
-        <div className="live-finish" data-testid="live-result">
+        <div className="live-finish" data-testid="live-result" data-assisted={usedAssistance || needsRemediation || undefined}>
           {phase !== 'listened' && assessment}
           <div className="study-between">
-            <strong>
-              <span className="nw-coach-avatar" data-pose={phase === 'listened' ? 'thinking' : 'cheer'} aria-hidden />
-              {phase === 'complete'
-                ? (zh ? (verifiedMastered ? '本节已独立掌握' : '本节已学完 · 已加入复习') : (verifiedMastered ? 'Verified mastery' : 'Completed · added to review'))
-                : phase === 'listened'
-                  ? (zh ? '已读完 · 补答抽查即可通过' : 'Read · finish checks to pass')
-                  : (zh ? '本段已通过' : 'Section passed')}
-            </strong>
+            <div className="tb-finish-summary">
+              <strong>
+                <span className="nw-coach-avatar" data-pose={phase === 'listened' ? 'thinking' : 'cheer'} aria-hidden />
+                {phase === 'complete'
+                  ? verifiedMastered
+                    ? (zh ? '本节已独立掌握' : 'Verified mastery')
+                    : (usedAssistance || needsRemediation)
+                      ? (zh ? '借助提示答对 · 已完成本节' : 'Completed with hints')
+                      : (zh ? '本节已学完 · 已加入复习' : 'Completed · added to review')
+                  : phase === 'listened'
+                    ? (zh ? '已读完 · 补答抽查即可通过' : 'Read · finish checks to pass')
+                    : (usedAssistance || needsRemediation)
+                      ? (zh ? '借助提示答对 · 本段已通过' : 'Section passed with hints')
+                      : (zh ? '本段已通过' : 'Section passed')}
+              </strong>
+              {phase !== 'listened' && (
+                <p className="study-caption tb-unified-mastery-note" data-testid="live-unified-mastery-note">
+                  {verifiedMastered
+                    ? (zh ? '已通过闭卷独立核验，本节状态为「已掌握」。' : 'Independent closed-book check passed.')
+                    : (usedAssistance || needsRemediation)
+                      ? (zh ? '本次借助了提示或中途纠错，已完成当前学习但暂不计为「独立掌握」（目录标为待补救）。要计为独立掌握，请稍后不看提示独立再做一道核验题（约 1 分钟）。'
+                        : 'Answered with hints or a prior miss, so it is queued for remediation rather than verified mastery. Complete one closed-book check without hints (~1 min) to verify.')
+                      : (zh ? '随堂练习已通过并加入复习计划；如需立刻计为「独立掌握」，可点击「我应该会，直接考我」完成闭卷核验。'
+                        : 'Lesson check passed and scheduled for review. Use “Test me directly” anytime to verify closed-book mastery.')}
+                </p>
+              )}
+            </div>
             <div className="study-row">
+              {phase !== 'listened' && !verifiedMastered && (usedAssistance || needsRemediation) && (
+                <button type="button" className="study-secondary" disabled={busy || verifyBusy} data-testid="live-verify-independent"
+                  onClick={() => void startTestMe()}>
+                  <ShieldCheck size={14} />{zh ? '不看提示再做一道' : 'Verify without hints'}
+                </button>
+              )}
               {phase === 'complete' && (
                 <button type="button" className="study-secondary" disabled={busy} data-testid="live-replay"
                   onClick={() => void run('replay')}>
@@ -1151,7 +1359,7 @@ export function LiveClassroom({
                   {zh ? '继续下一段' : 'Next section'} <ArrowRight size={15} />
                 </button>
               ) : onNextTopic && (
-                <button type="button" className="study-primary" disabled={busy}
+                <button type="button" className="study-primary" data-testid="live-next-topic" disabled={busy}
                   onClick={() => live.exit_recall ? setLeaving(true) : onNextTopic()}>
                   {zh ? '下一节' : 'Next lesson'} <ArrowRight size={15} />
                 </button>

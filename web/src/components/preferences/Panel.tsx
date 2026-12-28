@@ -52,9 +52,9 @@ export function Panel<T extends string>({
     <>
       <header className="nw-form-head">
         <h2><HeaderIcon size={21} aria-hidden />{title}</h2>
-        <button type="button" className="nw-form-button plain icon" data-testid={`${name}-close-btn`}
+        <button type="button" className="nw-form-button plain shrink-0" data-testid={`${name}-close-btn`}
           disabled={locked} aria-label={lang === 'zh' ? `关闭${title}` : `Close ${title}`} onClick={onClose}>
-          <X aria-hidden size={20} />
+          <X aria-hidden size={16} />{lang === 'zh' ? '关闭' : 'Close'}
         </button>
       </header>
       <div className="nw-form-tabs" role="tablist" aria-label={title} ref={nav}>

@@ -7,6 +7,7 @@ quotes and question stems, and only a launch request computes a practice plan.
 import json
 import re
 
+from . import content_hygiene as hygiene
 from . import drill_filters, engine, mastery, priority, rubric
 
 MAX_STEPS = 6
@@ -25,8 +26,6 @@ _STOP = re.compile(
     r"^(?:问题|练习|例题|答案|解答|解|答|[A-H]|Q\d*|answers?|analysis|solution|question)\s*[:：.、)]",
     re.I,
 )
-_PREFIX = re.compile(r"^(?:公式|锚点|Anchor|Formula)\s*[:：]\s*", re.I)
-
 # One owner per question, even if a source page is attached to several topics.
 # A shared page without a topic assignment cannot justify a diagnosis. The
 # CROSS JOIN fixes the lookup order: by_page first, then the concept primary key.
@@ -153,11 +152,13 @@ def _related_topic(db, course, nodes, target):
     return None
 
 
-def _clues(db, course, cid, protected):
+def clues(db, course, cid, title, protected):
     """Pair a formula only with a condition on its own public page."""
     best, best_score = dict(formula=None, condition=None, core=None), 0
+    fallback = None
     for page in db.execute(
-        """SELECT p.id page_id,p.filename,p.num,substr(p.anchor,1,240) anchor,
+        """SELECT p.id page_id,p.filename,p.num,p.title,
+                  substr(p.anchor,1,240) anchor,
                   substr(p.body,1,8192) body
            FROM concept_pages cp JOIN active_pages p ON p.id=cp.page_id
            WHERE cp.concept_id=? AND p.course=?
@@ -167,44 +168,58 @@ def _clues(db, course, cid, protected):
     ):
         if page["page_id"] in protected:
             continue
-        anchor = (page["anchor"] or "").strip()
-        core = _source(page, anchor) if anchor and not _STOP.search(anchor) else None
-        formula = condition = None
-        distance = 0
-        for line in [anchor, *(page["body"] or "").splitlines()]:
-            line = _PREFIX.sub("", line.strip(" #\t"))
-            if _STOP.search(line) or line.startswith("|"):
+        filename = re.split(r"[/\\]", page["filename"])[-1]
+        body = hygiene.without_citations(hygiene.clean(page["body"], mark_headings=True), filename)
+        has_text = any(not hygiene.empty_page(line) for line in body.splitlines())
+        if fallback is None or fallback["quote"] == hygiene.EMPTY_PAGE and has_text:
+            fallback = _source(page, hygiene.LOW_CONFIDENCE if has_text else hygiene.EMPTY_PAGE)
+        if not has_text:
+            continue
+        page_matches = hygiene.matches_topic(page["title"], title)
+        anchor = hygiene.without_citations(hygiene.clean(page["anchor"]), filename)
+        # A symbolic formula can be the printed anchor of a page for this topic.
+        formula = (
+            _source(page, anchor)
+            if hygiene.balanced(anchor) and (
+                page_matches and hygiene.symbolic_formula(anchor)
+                or hygiene.formula(anchor) and hygiene.matches_topic(anchor, title)
+            )
+            else None
+        )
+        condition = core = None
+        formula_line = 0 if formula else -10
+        pending_condition = None
+        for number, line in enumerate(body.splitlines(), 1):
+            if _STOP.search(line) or hygiene.kind(line) == "question":
                 break
-            for quote in re.split(r"[；。]", line):
-                quote = quote.strip()
-                if not 2 <= len(quote) <= 240:
-                    continue
-                distance += 1
+            for quote in hygiene.facts(line, titles=(title, page["title"])):
                 if _CONDITION.search(quote):
-                    # Prefer an equation printed in this same sentence. Never
-                    # borrow a remote condition from another part of the page.
-                    match = re.search(r"\$[^$]{2,160}\$", quote)
-                    if match and _EQUATION.search(match[0]):
+                    named = hygiene.matches_topic(quote, title)
+                    match = re.search(r"\$[^$]{2,160}\$", quote) if page_matches or named else None
+                    if match and hygiene.formula(match[0]):
                         formula = _source(page, match[0])
-                        distance = 0
-                    if not formula or distance <= 2:
+                        formula_line = number
+                    if named or page_matches and number - formula_line <= 1:
                         condition = _source(page, quote)
-                        distance = 0
-                elif _EQUATION.search(quote):
-                    if distance > 2:
-                        condition = None
+                    if page_matches:
+                        pending_condition = (number, _source(page, quote))
+                elif hygiene.formula(quote) and (
+                    hygiene.matches_topic(quote, title)
+                    or page_matches and hygiene.symbolic_formula(quote)
+                ):
                     formula = _source(page, quote)
-                    distance = 0
-                if condition and formula:
-                    break
-            if condition and formula:
-                break
+                    formula_line = number
+                    condition = pending_condition[1] if pending_condition and number - pending_condition[0] <= 1 else None
+                elif core is None and hygiene.matches_topic(quote, title):
+                    core = _source(page, quote)
         score = 4 * bool(formula) + 2 * bool(condition) + bool(core)
         if score > best_score:
             best = dict(formula=formula, condition=condition, core=core)
             best_score = score
             if formula and condition:
                 break
+    if not best_score:
+        best["core"] = fallback
     return best
 
 
@@ -352,6 +367,9 @@ def trace(db, course, args, scope_id, rows, topology, counts):
         concept_id=target,
         related=related is not None,
         omitted=len(chain) - len(path),
-        steps=[dict(id=cid, **_clues(db, course, cid, pool.pages | pool.invalid_pages)) for cid in path],
+        steps=[
+            dict(id=cid, **clues(db, course, cid, nodes[cid]["title"], pool.pages | pool.invalid_pages))
+            for cid in path
+        ],
         questions=visible,
     )

@@ -212,8 +212,14 @@ function SourceSession({
             <FileText className="size-4 shrink-0 text-[var(--accent)]" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-semibold text-[var(--ink)]">
-                  {page ? `${page.filename} · p.${page.num}` : `#${pageId}`}
+                <span className="truncate text-sm font-semibold text-[var(--ink)]" title={page ? `${page.title || ''} ${page.filename}`.trim() : undefined}>
+                  {page
+                    ? ((page.title?.trim() && page.title.trim() !== page.filename)
+                      ? page.title.trim()
+                      : (page.anchor?.trim() && page.anchor.trim() !== page.filename)
+                        ? page.anchor.trim()
+                        : `${page.filename} · ${lang === 'zh' ? `第 ${page.num} 页` : `p.${page.num}`}`)
+                    : `#${pageId}`}
                 </span>
                 {page?.current === false ? (
                   <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--warn-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warn)] shrink-0">
@@ -222,8 +228,11 @@ function SourceSession({
                   </span>
                 ) : null}
               </div>
-              {page?.anchor ? (
-                <div className="truncate text-xs text-[var(--mute)]">{page.anchor}</div>
+              {page ? (
+                <div className="truncate text-xs text-[var(--mute)]" title={page.filename}>
+                  {page.filename} · {lang === 'zh' ? `第 ${page.num} 页` : `p.${page.num}`}
+                  {page.anchor && page.anchor.trim() !== page.title?.trim() ? ` · ${page.anchor}` : ''}
+                </div>
               ) : null}
             </div>
           </div>

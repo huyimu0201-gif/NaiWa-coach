@@ -185,8 +185,12 @@ def snapshot(db, course, *, timezone=None, scoped=False):
     for q in questions:
         q.update(retests.get(q["qid"], {}))
     history = digest.previous_lenses(db, course)
+    from .verification import Pool
+
+    pool = Pool(db, course)
+    protected = pool.pages | pool.invalid_pages
     nodes = [
-        digest.node_digest(db, course, r[0], compact=True, history=history)
+        digest.node_digest(db, course, r[0], compact=True, history=history, protected=protected)
         for r in db.execute(
             "SELECT id FROM concepts WHERE course=? AND active ORDER BY id", (course,)
         )

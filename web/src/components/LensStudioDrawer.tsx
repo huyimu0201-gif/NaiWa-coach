@@ -229,18 +229,17 @@ export function LensStudioDrawer({
       overlayId="lens-studio-drawer"
       testId="lens-studio-drawer"
       maxWidthClass="max-w-2xl"
-      panelClassName="pt-20 sm:pt-24"
     >
             <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-3.5">
               <div className="flex items-center gap-2">
                 <Sparkles className="size-4 text-[var(--accent)]" />
                 <div>
                   <h2 className="text-base font-bold text-[var(--ink)]">
-                    {lang === 'zh' ? 'Thinking Lenses · 认知透镜工坊' : 'Thinking Lenses Studio'}
+                    {lang === 'zh' ? '认知透镜工坊' : 'Thinking Lenses Studio'}
                   </h2>
                   <p className="text-[11px] text-[var(--mute)]">
                     {lang === 'zh'
-                      ? '内置 10 套只读保护 · 自定义模板只写不回显 · 全局可用、学情按课隔离'
+                      ? '用不同方法理解同一考点。例如，要求用类比时，老师会用熟悉的事物解释新概念。'
                       : '10 read-only built-ins · Write-only custom templates'}
                   </p>
                 </div>
@@ -249,9 +248,9 @@ export function LensStudioDrawer({
                 type="button"
                 onClick={onClose}
                 aria-label={lang === 'zh' ? '关闭透镜工坊' : 'Close Lens Studio'}
-                className="rounded-xl p-1.5 text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
               >
-                <X className="size-4" />
+                <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
               </button>
             </div>
 
@@ -318,7 +317,7 @@ export function LensStudioDrawer({
 
                   <div className="space-y-1.5">
                     <span className="font-semibold text-[var(--ink)]">
-                      {lang === 'zh' ? '推荐入口场景 (recommended_contexts)' : 'Recommended Contexts'}
+                      {lang === 'zh' ? '在哪些场景推荐使用' : 'Recommended Contexts'}
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {ALL_CONTEXTS.map((ctx) => {
@@ -352,7 +351,7 @@ export function LensStudioDrawer({
                         />
                         <span>
                           {lang === 'zh'
-                            ? '同时替换模板正文（不勾选则仅更新元数据，保留原模板）'
+                            ? '替换讲解要求（不勾选会保留原文）'
                             : 'Replace template (leave unchecked to edit metadata only)'}
                         </span>
                       </label>
@@ -367,7 +366,7 @@ export function LensStudioDrawer({
                           onChange={(e) => setTemplate(e.target.value)}
                           placeholder={
                             lang === 'zh'
-                              ? '输入教学引导模板（5–8000 字，模板只写不回显；不能包含本机路径或覆盖证据/权限约束）'
+                              ? '写下希望老师怎样讲解（5–8000 字）。例如，先用生活中的例子说明，再解释公式。'
                               : 'Enter write-only instruction template (5–8000 chars)...'
                           }
                           className="w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 font-mono text-xs text-[var(--ink)]"
@@ -376,7 +375,7 @@ export function LensStudioDrawer({
                           <AlertTriangle className="size-3 shrink-0 mt-0.5" />
                           <span>
                             {lang === 'zh'
-                              ? '模板仅作教学偏好保存，不回显至列表/事件；不可包含私人路径或覆盖证据隔离规则。'
+                              ? '保存后不能在这里查看原文，请自行留存副本。请勿填写私人文件路径。'
                               : 'Templates are write-only and never returned by APIs.'}
                           </span>
                         </div>
@@ -483,7 +482,7 @@ export function LensStudioDrawer({
                             <button
                               type="button"
                               onClick={() => startEdit(lens)}
-                              title={lang === 'zh' ? '编辑元数据或替换模板' : 'Edit'}
+                              title={lang === 'zh' ? '编辑透镜或替换讲解要求' : 'Edit'}
                               className="rounded-lg p-1 text-[var(--mute)] hover:bg-[var(--side)] hover:text-[var(--ink)] cursor-pointer"
                             >
                               <Edit3 className="size-3.5" />
@@ -507,7 +506,7 @@ export function LensStudioDrawer({
                                 key={c}
                                 className="rounded bg-[var(--side)] px-1.5 py-0.5 text-[9px] text-[var(--mute)]"
                               >
-                                {LENS_CONTEXT_LABELS[c]?.[lang] ?? c}
+                                {LENS_CONTEXT_LABELS[c]?.[lang] ?? (lang === 'zh' ? '其他场景' : c)}
                               </span>
                             ))}
                           </div>
@@ -560,7 +559,6 @@ export function LensStudioDrawer({
                                 <span className="rounded-full bg-[var(--side)] px-2 py-0.5 text-[10px] text-[var(--mute)]">
                                   {lens.category}
                                 </span>
-                                <span className="font-mono text-[9px] text-[var(--mute)] truncate">{lens.id}</span>
                               </div>
                             </div>
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--side)] px-2 py-0.5 text-[10px] text-[var(--mute)] shrink-0">
@@ -578,7 +576,7 @@ export function LensStudioDrawer({
                               key={c}
                               className="rounded bg-[var(--card)] border border-[var(--line)] px-1.5 py-0.5 text-[9px] text-[var(--mute)]"
                             >
-                              {LENS_CONTEXT_LABELS[c]?.[lang] ?? c}
+                              {LENS_CONTEXT_LABELS[c]?.[lang] ?? (lang === 'zh' ? '其他场景' : c)}
                             </span>
                           ))}
                         </div>

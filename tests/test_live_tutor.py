@@ -38,6 +38,85 @@ def send(path, state, intent, message="", *, online=False, **options):
     )
 
 
+def test_local_bank_exhaustion_keeps_original_without_model(course, monkeypatch):
+    monkeypatch.setattr(providers, "run", lambda *a, **kw: pytest.fail("unexpected AI"))
+    initial = start(course, "Atlas", 3)
+    assert initial["live"]["bank_size"] == 1
+    for online in (False, True):
+        out = send(course, initial, "bank", online=online)
+        assert out["local_exhausted"] is True and out["pool_count"] == 1
+        assert out["provider"] == "offline"
+        assert out["live"]["bank_remaining"] == 0 and not out["live"]["can_draw_bank"]
+        assert out["turns"] == initial["turns"]
+        assert out["live"]["check"] == initial["live"]["check"]
+    assert start(course, "Atlas", 3) == initial
+
+
+def test_local_rotation_never_recycles_retired_checks(course, monkeypatch):
+    monkeypatch.setattr(providers, "run", lambda *a, **kw: pytest.fail("unexpected AI"))
+    service.handle(course, "study_settings", "Orbit", study_mode="cram")
+    with closing(connect(course)) as db, db:
+        db.executemany(
+            """INSERT INTO questions(course,concept_id,page_id,stem,answer)
+               VALUES('Orbit',1,1,?,?)""",
+            [(f"3 × {i} = ?", str(3 * i)) for i in range(10, 21)],
+        )
+    state = start(course)
+    size = state["live"]["bank_size"]
+    assert size > 5
+    seen = {state["live"]["check"]["question_id"]}
+    for remaining in reversed(range(size - 1)):
+        state = send(course, state, "bank", online=True)
+        assert state["pool_count"] == size and not state["local_exhausted"]
+        assert state["live"]["bank_remaining"] == remaining
+        assert state["live"]["can_draw_bank"] == bool(remaining)
+        qid = state["live"]["check"]["question_id"]
+        assert qid not in seen
+        seen.add(qid)
+    out = send(course, start(course), "bank")
+    assert out["local_exhausted"] and out["pool_count"] == len(seen)
+    assert out["turns"] == state["turns"]
+
+
+def test_stop_drops_late_prose_and_allows_immediate_replacement(course, monkeypatch):
+    jobs = web.Jobs(course)
+    initial = start(course)
+    entered, release = Event(), Event()
+
+    def slow(data, task, material, cancel, *, instruction, on_delta):
+        if material["student"] == "old":
+            on_delta("early")
+            entered.set()
+            assert release.wait(5)
+            on_delta("late")
+            return dict(provider="agy", text="earlylate", partial=True)
+        on_delta("replacement")
+        return dict(provider="agy", text="replacement")
+
+    monkeypatch.setattr(providers, "run", slow)
+    req = dict(task="tutor_live", course="Orbit", intent="ask", message="old",
+               session_id=initial["session"]["id"], last_turn_id=initial["turns"][-1]["id"])
+    key = jobs.start(req)["job"]
+    old = jobs.table[key]
+    try:
+        assert entered.wait(3)
+        assert jobs.poll(key, True) == {"state": "cancelled"}
+        new = jobs.start(req | dict(message="new"))["job"]
+        with jobs.lock:
+            assert jobs.lock.wait_for(lambda: jobs.table[new].result is not None, 3)
+        assert jobs.poll(new, False)["state"] == "done"
+    finally:
+        release.set()
+    with jobs.lock:
+        assert jobs.lock.wait_for(lambda: old.result is not None, 3)
+    assert not old.chunks and old.result == {"cancelled": True}
+    assert list(jobs.events(old)) == [{"state": "cancelled"}]
+    saved = start(course)
+    assert saved["turns"][-1]["content"].startswith("replacement")
+    assert saved["turns"][:-2] == initial["turns"]
+    assert saved["live"]["check"] == initial["live"]["check"]
+
+
 def test_open_checks_before_writing_and_legacy_isolation(course):
     service.handle(course, "coach_mode", "Orbit", coach_mode="strict")
     initial = start(course)

@@ -97,6 +97,39 @@ def test_injection_examples_round_trip_only_inside_the_data_frame(
     assert "<<<" not in body and ">>>" not in body and "<|im_start|>" not in body
 
 
+def test_agy_print_frames_reach_listener_before_result():
+    parts = []
+    stream = AnswerStream("agy", parts.append)
+
+    def step(fragment, kind="agent_response", **fields):
+        update = dict(step_index=1, state="ACTIVE", step_type=kind, text_delta=fragment)
+        frame = json.dumps(dict(event="step_update", step_update=update | fields), ensure_ascii=False)
+        stream.feed(frame[:24])
+        stream.feed(frame[24:] + "\r\n")
+
+    step("private", "user_input")
+    step("private", "thinking")
+    step("private", role="tool")
+    step("一个")
+    assert parts == ["一个"]
+    step("一个")
+    step("地数。")
+    step("\n", state="DONE", duration_seconds=1, usage={"tokens": 5})
+    assert parts == ["一个", "一个", "地数。", "\n"]
+    stream.feed(json.dumps(dict(event="result", result=dict(
+        status="SUCCESS", response="一个一个地数。"
+    ))) + "\n")
+    assert stream.finish() == "".join(parts) == "一个一个地数。\n"
+
+
+def test_agy_negotiates_server_reuse_only_for_sandboxed_print():
+    flags = "--print --mode --input-format --output-format --no-server --disable-slash-commands"
+    assert "--no-server" in cli._agy_args(flags)
+    options = cli._agy_args(flags + " --sandbox")
+    assert "--no-server" not in options and "--sandbox" in options
+    assert "--disable-slash-commands" in options and options.count("stream-json") == 2
+
+
 def _events(name):
     if name == "agy":
 
@@ -174,7 +207,7 @@ def test_preset_streaming_is_live_and_contains_only_assistant_text(
             "--include-partial-messages",
             "stream-json",
         ],
-        "agy": ["--sandbox", "plan", "stream-json", "--no-server"],
+        "agy": ["--sandbox", "plan", "stream-json", "--disable-slash-commands"],
         "doubao": ["--permission-mode", "ask_always", "stream-json", "-p", "-"],
     }
     # No second event is written until the actual caller receives and checks the first.
@@ -182,6 +215,7 @@ def test_preset_streaming_is_live_and_contains_only_assistant_text(
         "import os,sys,pathlib,time\n"
         "assert '<<<MATERIAL' in sys.stdin.read() and '<<<MATERIAL' not in str(sys.argv)\n"
         f"assert all(x in sys.argv for x in {expected[name]!r})\n"
+        "assert '--no-server' not in sys.argv\n"
         "sys.stderr.write('private error log')\n"
         f"data={first!r}\n"
         "os.write(1, data[:-6]); os.write(1, data[-6:])\n"

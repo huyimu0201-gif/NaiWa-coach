@@ -1,9 +1,9 @@
 """Course preferences and explicit self-assessment, separate from verified recall."""
 
-from datetime import date
+from datetime import date, datetime
 import math
 
-from . import learning_evidence, priority
+from . import learning_evidence, mastery, priority
 
 INTAKE_FIELDS = ("exam", "remaining_hours", "baseline", "goal", "focus")
 EDIT_FIELDS = frozenset(("study_mode", "old_syllabus", "intake", *INTAKE_FIELDS[1:]))
@@ -21,6 +21,8 @@ def ensure_schema(db):
     if "old_syllabus" not in columns:
         db.execute("""ALTER TABLE courses ADD COLUMN old_syllabus INTEGER NOT NULL
                       DEFAULT 0 CHECK(old_syllabus IN (0,1))""")
+    if "intake_prompt_day" not in columns:
+        db.execute("ALTER TABLE courses ADD COLUMN intake_prompt_day TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS study_feedback(
         id INTEGER PRIMARY KEY, course TEXT NOT NULL, concept_id INTEGER NOT NULL,
         mastery_level INTEGER NOT NULL CHECK(mastery_level BETWEEN 0 AND 5),
@@ -31,6 +33,27 @@ def ensure_schema(db):
 
 def intake(row):
     return {name: row[name] for name in INTAKE_FIELDS}
+
+
+def claim_intake(db, course, timezone=None):
+    """Reserve one optional question across concurrent classrooms before streaming."""
+    day = datetime.now(mastery.user_zone(timezone)).date().isoformat()
+    with db:
+        claimed = db.execute(
+            """UPDATE courses SET intake_prompt_day=? WHERE name=?
+               AND (intake_prompt_day IS NULL OR intake_prompt_day<?)
+               AND (baseline='' OR remaining_hours IS NULL)""",
+            (day, course, day),
+        ).rowcount
+    return day if claimed else None
+
+
+def release_intake(db, course, day):
+    with db:
+        db.execute(
+            "UPDATE courses SET intake_prompt_day=NULL WHERE name=? AND intake_prompt_day=?",
+            (course, day),
+        )
 
 
 def get(db, course):

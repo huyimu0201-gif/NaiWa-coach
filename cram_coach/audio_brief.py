@@ -4,6 +4,9 @@ from datetime import UTC, datetime
 from math import ceil
 import re
 
+from collections import Counter
+
+from . import content_hygiene as hygiene
 from . import engine, mastery, srs, study_cards
 from .speech_text import spoken
 
@@ -43,7 +46,7 @@ _TIPS = {
 
 
 def _line(text, zh, question=False):
-    if text.endswith(("?", "？", "!", "！")):
+    if text.endswith(("?", "？", "!", "！", ".", "。")):
         return text
     if question and not re.search("[?？]", text):
         return text + ("？" if zh else "?")
@@ -115,25 +118,35 @@ def _follow_up(question, key, why, zh):
 
 
 def _turn(prompt, answer, zh, *, page=None, qid=None, cid=None, analysis="", tag=""):
+    prompt, answer, analysis = (hygiene.clean(text) for text in (prompt, answer, analysis))
+    if hygiene.missing_page_text(answer):
+        return "empty_page"
+    if any(hygiene.empty_page(text) or not hygiene.balanced(text) for text in (prompt, answer)):
+        return "unanswerable"
     if len(prompt) > 4096 or len(answer) > 4096:
-        return
+        return "too_long"
     question = spoken(prompt, zh)
     key = spoken(answer, zh)
-    why = spoken(analysis, zh) if len(analysis) <= 4096 else ""
+    why = (
+        spoken(analysis, zh)
+        if len(analysis) <= 4096 and not hygiene.empty_page(analysis) and hygiene.balanced(analysis)
+        else ""
+    )
     if not question or not key or not re.search(r"[^\W_]", key):
-        return
+        return "unanswerable"
     # Never splice two half-statements or truncate a formula to fit the budget.
     if _seconds(question + " " + key) > 63:
-        return
+        return "too_long"
     if why == key or _seconds(why) > 25:
         why = ""
     reminder = _tip(prompt + " " + answer + " " + why, tag, zh)
     result = _line(key, zh)
-    formula = page["anchor"] if qid else ""
+    formula = hygiene.without_citations(hygiene.clean(page["anchor"])) if qid else ""
     if (
         formula
         and len(formula) < 80
-        and re.fullmatch(r"[A-Za-z]{1,4}\s*[=＝].+", formula)
+        and hygiene.symbolic_formula(formula)
+        and hygiene.balanced(formula)
         and formula not in prompt
         and formula not in answer
     ):
@@ -154,7 +167,7 @@ def _turn(prompt, answer, zh, *, page=None, qid=None, cid=None, analysis="", tag
         follow_up=_follow_up(question, key, why, zh),
         reminder=reminder,
         source=source,
-        quote=(page["stem"] if qid else answer)[:120] if page is not None else "",
+        quote=hygiene.clean(page["stem"]) if qid else answer if page is not None else "",
         page_id=page["page_id" if qid else "id"] if page is not None else None,
         card_id=cid,
         question_id=qid,
@@ -165,13 +178,18 @@ def _question(q, zh, *, cid=None, tag=""):
     if not q:
         return
     answer, _ = engine.reference(q)
+    if hygiene.missing_page_text(hygiene.clean(answer)):
+        return "empty_page"
     if not answer:
         return
-    prompt = q["stem"].replace("写出两步", "说出两步") if zh else q["stem"]
+    stem = hygiene.clean(q["stem"])
+    prompt = stem.replace("写出两步", "说出两步") if zh else stem
     if q["options"]:
-        choices = dict(re.findall(r"(?m)^([A-H])[.、．)）:：\s]\s*(.+)$", q["options"]))
-        keys = answer.strip().upper()
-        if choices and all(k in choices for k in keys):
+        choices = dict(re.findall(r"(?m)^([A-H])[.、．)）:：\s]\s*(.+)$", hygiene.clean(q["options"])))
+        keys = re.sub(r"[\s,、，]", "", hygiene.clean(answer).upper())
+        if choices and keys and all(k in choices for k in keys) and not any(
+            hygiene.empty_page(text) for text in choices.values()
+        ):
             answer = ("，" if zh else ", ").join(choices[k] for k in keys)
         else:
             return  # A standalone answer letter is useless without the choices.
@@ -203,16 +221,14 @@ def _question(q, zh, *, cid=None, tag=""):
 def _page(page, zh, cid=None):
     # Lecture-only courses still have usable material. Ask for an actual passage
     # and leave unsupported or empty pages out rather than inventing an answer.
-    body = re.sub(r"(?im)^\s*(?:anchor[:：]|#|[|>]).*$", "", page["body"] or "").strip()
-    passage = re.split(r"\n\s*\n|(?<=[。！？.?!])\s*(?=.{100})", body, maxsplit=1)[0]
-    if len(body) >= 2000 and passage == body:
-        return
-    if len(passage) < 10 or re.search(r"待补录|请对照原页|^截图 |[?？]", passage):
-        return
-    cue = re.split(r"[,，;；。]", page["anchor"] or page["title"] or "")[0]
+    body = hygiene.clean(page["body"])
+    passage = " ".join(list(hygiene.facts(page["body"], titles=(page["title"],), stop_at_question=True))[:3])
+    if not passage:
+        return "empty_page" if hygiene.empty_page(body) else "unanswerable"
+    cue = re.split(r"[,，;；。]", hygiene.without_citations(hygiene.clean(page["anchor"] or page["title"])))[0]
     if cue == passage.strip("。.!") or len(cue) > 60:
-        cue = page["title"]
-    if not cue or len(cue) > 120:
+        cue = hygiene.clean(page["title"])
+    if hygiene.empty_page(cue) or len(cue) > 120:
         return
     prompt = (
         f"说到{cue}，原文提醒我们注意什么"
@@ -304,8 +320,8 @@ def _candidates(db, course, today, zh, timezone):
         + " AND q.parent IS NULL AND q.label='' ORDER BY q.frequency DESC,q.id LIMIT ?",
         (course, _LIMIT),
     ):
-        if q["id"] not in pool.held and q["id"] not in pool.rejected:
-            yield _question(q, zh)
+        if q["id"] not in pool.held:
+            yield None if q["id"] in pool.rejected else _question(q, zh)
     for card in db.execute(
         """SELECT * FROM available_cards WHERE course=? AND question_id IS NULL
            ORDER BY due_at,id LIMIT ?""",
@@ -372,6 +388,7 @@ def generate(db, course, args):
         else "Which question made you hesitate? When you get back to your desk, start with that one and solve it on your own."
     )
     seen, originals, turns = set(), [], []
+    skipped = Counter()
     length = _seconds(intro + outro)
 
     def add(item, repeat):
@@ -420,13 +437,17 @@ def generate(db, course, args):
         return True
 
     for item in _candidates(db, course, source == "today", zh, timezone):
-        if not item or item["question"] in seen:
+        if not isinstance(item, dict):
+            skipped[item or "unanswerable"] += 1
+            continue
+        if item["question"] in seen:
+            skipped["duplicate"] += 1
             continue
         seen.add(item["question"])
-        if add(item, False):
+        if length < 230 and add(item, False):
             originals.append(item)
-        if length >= 230:
-            break
+        else:
+            skipped["time_budget"] += 1
     # A short set gets one delayed retrieval round, at most.
     # Never claim a full-length session when there is too little evidence.
     if length < 180 and len(originals) >= 2:
@@ -454,6 +475,9 @@ def generate(db, course, args):
         items=turns,
         estimated_seconds=ceil(length),
         count=len(originals),
+        playable_count=len(turns),
+        skipped_count=sum(skipped.values()),
+        skipped_reasons=dict(skipped),
         text=text,
         markdown=markdown,
     )

@@ -104,6 +104,7 @@ type Props = MaterialProps & {
   courses?: CourseInfo[];
   courseNames: string[];
   selection?: MaterialSelection;
+  onIntentChange?: (appendTo?: string) => void;
   onReady: (course: string) => void;
   onClose: () => void;
   active: boolean;
@@ -111,11 +112,11 @@ type Props = MaterialProps & {
 
 export function MaterialIntake({
   lang, settings, course, courses, courseNames, busy, active, onClose, runTask, notify,
-  onImported, onRun, onReady, selection,
+  onImported, onRun, onReady, selection, onIntentChange,
 }: Props) {
   const zh = lang === 'zh';
   const teacher = useTeacher();
-  const [name, setName] = useState(() => selection ? suggestedCourseName(selection, courseNames, lang) : '');
+  const [name, setName] = useState(() => selection && !selection.appendTo ? suggestedCourseName(selection, courseNames, lang) : '');
   const [dirs, setDirs] = useState([selection?.folder ?? '']);
   const [files, setFiles] = useState<File[]>(selection?.files ?? []);
   const [copied, setCopied] = useState<number | null>(null);
@@ -134,9 +135,16 @@ export function MaterialIntake({
   const previewVersion = useRef(0);
   const paths = Array.from(new Set(dirs.flatMap(path => path.split(/\r?\n/))
     .map(p => p.trim().replace(/^"(.+)"$/, '$1')).filter(Boolean)));
-  const target = name.trim();
+  const target = appendTarget || name.trim();
+  const duplicate = !appendTarget && !preview && courseNames.includes(target);
+  function chooseIntent(next?: string) {
+    if (next === appendTarget) return;
+    setAppendTarget(next);
+    onIntentChange?.(next);
+    setCourseName(name || (!next ? suggestedCourseName({ files, folder: paths[0] }, courseNames, lang) : ''));
+  }
   const hasMaterials = !!files.length || !!paths.length;
-  const existing = !preview && courseNames.includes(target);
+  const existing = !!appendTarget && courseNames.includes(target);
   const targetInfo = courses?.find(c => c.name === target);
   const selected = preview?.courses.filter(c => c.selected && c.documents > 0 && !courseNames.includes(c.course)) ?? [];
   const showSettings = !existing || editing;
@@ -288,6 +296,7 @@ export function MaterialIntake({
         setDirs(['']);
         setFiles([]);
         setAppendTarget(undefined);
+        onIntentChange?.();
         setName('');
         setMarked(false);
         setSafe(false);
@@ -298,24 +307,39 @@ export function MaterialIntake({
   }
 
   const ready = !busy && !scanning && !waitingForScan && (preview ? !!selected.length
-    : !!target && targetInfo?.status !== 'archived' && (!appendTarget || existing) && (!existing || editing || hasMaterials));
+    : !!target && !duplicate && targetInfo?.status !== 'archived' && (!appendTarget || existing) && (!existing || editing || hasMaterials));
   return (
     <form onSubmit={submit} className="nw-form-config">
       <fieldset className="nw-form-config" disabled={busy}>
-        {!preview && <MaterialPicker lang={lang} variant="drawer" onSelect={addMaterials}
-          disabled={busy || scanning || !active} appendTo={appendTarget} previous={files} />}
-        {!preview && !appendTarget && (
+        {!preview && (
           <section className="nw-form-card">
-            <SectionTitle icon={BookOpen} action={course && courseNames.includes(course) && (
-              <button type="button" className="nw-form-button plain truncated" data-testid="import-append"
-                title={course} onClick={() => setCourseName(course)}>
-                <span className="nw-form-ellipsis">{zh ? `追加到 ${course}` : `Add to ${course}`}</span>
+            <SectionTitle icon={BookOpen}>{zh ? '导入目标' : 'Destination'}</SectionTitle>
+            <div className="nw-form-actions" role="group" aria-label={zh ? '导入方式' : 'Import mode'}>
+              {courseNames.includes(selection?.appendTo || course) && (
+                <button type="button" className={appendTarget ? 'nw-form-button primary' : 'nw-form-button'}
+                  data-testid="import-append" aria-pressed={!!appendTarget} disabled={scanning}
+                  onClick={() => chooseIntent(selection?.appendTo || course)}>
+                  {selection?.appendTo && selection.appendTo !== course
+                    ? (zh ? '追加到指定课程' : 'Append to selected course')
+                    : (zh ? '追加到当前课程' : 'Append to current course')}
+                </button>
+              )}
+              <button type="button" className={appendTarget ? 'nw-form-button' : 'nw-form-button primary'}
+                aria-pressed={!appendTarget} disabled={scanning} onClick={() => chooseIntent()}>
+                {zh ? '新建课程' : 'New course'}
               </button>
-            )}>{zh ? '课程名称' : 'Course name'}</SectionTitle>
-            <input className="nw-form-input" type="text" autoComplete="off" aria-label={zh ? '课程名称' : 'Course name'}
-              placeholder={zh ? '选好资料后自动填写，也可以自己起名' : 'Choose materials for a suggested name'} data-testid="import-name" required maxLength={120}
-              value={name} list="material-courses" onChange={e => setCourseName(e.target.value)} />
-            <datalist id="material-courses">{courseNames.map(c => <option key={c} value={c} />)}</datalist>
+            </div>
+            <label className="nw-form-field">
+              <span>{appendTarget ? (zh ? '追加到' : 'Append to') : (zh ? '新课程名称' : 'New course name')}</span>
+              {appendTarget
+                ? <input className="nw-form-input" readOnly value={appendTarget} title={appendTarget} />
+                : <input className="nw-form-input" type="text" autoComplete="off" aria-label={zh ? '课程名称' : 'Course name'}
+                  placeholder={zh ? '选好资料后自动填写，也可以自己起名' : 'Choose materials for a suggested name'} data-testid="import-name" required maxLength={120}
+                  value={name} onChange={e => setCourseName(e.target.value)} />}
+            </label>
+            {duplicate && targetInfo?.status !== 'archived' && <p role="alert" className="nw-form-note warn">
+              {zh ? '此课程已存在。请换个名字，或打开对应课程后选择追加。' : 'Name already taken. Rename or append from that course.'}
+            </p>}
             {targetInfo?.status === 'archived' ? <p role="alert" className="nw-form-note warn">
               {zh ? '这门课已归档。请换一个名字，或在课程库取消归档后再追加。' : 'Course archived. Choose another name or unarchive to add materials.'}
             </p> : existing && (
@@ -333,6 +357,8 @@ export function MaterialIntake({
             </p>}
           </section>
         )}
+        {!preview && <MaterialPicker lang={lang} variant="drawer" onSelect={addMaterials}
+          disabled={busy || scanning || !active} appendTo={appendTarget} previous={files} />}
         {!!files.length && <section className="nw-form-card nw-picked" data-testid="picked-materials">
           <SectionTitle icon={FileText} action={<span className="nw-form-help">
             {materialSize(files.reduce((n, f) => n + f.size, 0))}
@@ -487,8 +513,8 @@ export function MaterialIntake({
         <button type="submit" className="nw-form-button primary" data-testid="import-submit-btn" disabled={!ready}>
           {busy && <Loader2 size={16} className="animate-spin" />}
           {preview ? (zh ? `导入 ${selected.length} 门课` : `Import ${selected.length} courses`)
-            : hasMaterials ? (existing ? (zh ? '追加资料' : 'Add materials') : (zh ? '确认并导入' : 'Confirm import'))
-            : existing ? (zh ? '保存课程' : 'Save course') : (zh ? '创建课程' : 'Create course')}
+            : appendTarget ? (editing && !hasMaterials ? (zh ? '保存课程' : 'Save course') : (zh ? '追加资料' : 'Add materials'))
+            : hasMaterials ? (zh ? '新建课程并导入' : 'Create and import') : (zh ? '新建课程' : 'Create course')}
         </button>
       </div>
     </form>

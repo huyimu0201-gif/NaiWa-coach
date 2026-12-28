@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import json
 import logging
+import select
 from ssl import SSLEOFError
 import time
 from datetime import date
@@ -11,7 +12,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, parse_qs
-from . import course_package, digest, mobile, time_machine
+from . import course_package, digest, manual, mobile, time_machine
 from .lan import Pairing
 from .local_tools import McpCheck
 from . import material_uploads
@@ -79,6 +80,7 @@ class Job:
     paused: bool = False
     progress: dict | None = None
     offset: int = 0
+    listeners: int = 0
 
     def snapshot(self):
         # Bound replay memory while keeping the cursor monotonic for live clients.
@@ -99,14 +101,17 @@ class Job:
 
 
 class Jobs:
-    def __init__(self, data):
+    def __init__(self, data, pool=None):
         self.data = data
+        self.pool = pool
         self.table = {}
         self.lock = Condition()
 
     def check(self, job):
         if job.course:
-            with closing(connect(self.data)) as db:
+            # Recheck exam permissions for every batch without reopening a
+            # SQLite connection per token or holding one across network waits.
+            with self.pool.lease() if self.pool else closing(connect(self.data)) as db:
                 if (
                     job.task == "mock_create"
                     and job.result
@@ -146,7 +151,7 @@ class Jobs:
 
         def publish(chunk):
             with self.lock:
-                if not job.stop.is_set():
+                if not job.stop.is_set() and job.result is None:
                     job.chunks.append(chunk)
                     self.lock.notify_all()
 
@@ -190,7 +195,9 @@ class Jobs:
             finally:
                 job_status.reset(token)
             with self.lock:
-                job.result = result
+                # A provider can finish after stop, even after a replacement
+                # turn started. Never retain that payload for poll or replay.
+                job.result = dict(cancelled=True) if job.stop.is_set() else result
                 self.lock.notify_all()
 
         Thread(target=work, daemon=True).start()
@@ -226,8 +233,13 @@ class Jobs:
 
     def poll(self, key, cancel, action="poll"):
         job = self.table[key]
-        if not cancel or job.result is not None:
-            self.check(job)
+        if cancel:
+            with self.lock:
+                if job.result is None:
+                    self._stop(job)
+                    return job.state()
+        # No database I/O in the cancellation or publication critical section.
+        self.check(job)
         with self.lock:
             if action in ("pause", "resume"):
                 if not job.indexing:
@@ -236,34 +248,56 @@ class Jobs:
                     job.paused = action == "pause"
                     job.snapshot()
                     self.lock.notify_all()
-            if cancel and job.result is None:
-                job.stop.set()
-                self.lock.notify_all()
-            if cancel and job.result is not None:
-                self.check(job)
             return job.state()
 
-    def events(self, job, named=False):
+    def _stop(self, job):
+        job.stop.set()
+        job.chunks.clear()
+        self.lock.notify_all()
+
+    def detach(self, job):
+        with self.lock:
+            job.listeners -= 1
+            if job.indexing or job.listeners or job.result is not None or job.stop.is_set():
+                return
+            # Reload may reconnect to the same turn. Only this departing
+            # request thread waits, releasing the condition while it does.
+            if job.task == "tutor_live" and self.lock.wait_for(
+                lambda: job.listeners or job.result is not None or job.stop.is_set(), 0.5
+            ):
+                return
+            self._stop(job)
+
+    def events(self, job, named=False, disconnected=None):
         pos = 0
         if named:
             yield dict(state="running", stage="start")
+        heartbeat = time.monotonic() + 10
         while True:
             with self.lock:
-                self.lock.wait_for(
+                ready = self.lock.wait_for(
                     lambda pos=pos: job.offset + len(job.chunks) > pos
                     or job.result is not None
                     or job.stop.is_set(),
-                    10,
+                    0.15 if disconnected else 10,
                 )
                 chunks = job.chunks[max(0, pos - job.offset) :]
                 pos = job.offset + len(job.chunks)
                 state = job.state()
+            if state["state"] == "cancelled":
+                yield state
+                return
+            if disconnected and disconnected():
+                return
+            if not ready and time.monotonic() < heartbeat:
+                continue
+            heartbeat = time.monotonic() + 10
             try:
                 self.check(job)
             except sprint.ExamLocked:
                 yield dict(state="cancelled")
                 return
-            if chunks and state["state"] != "cancelled":
+            if chunks:
                 if job.indexing:
                     yield from chunks
                 else:
@@ -272,13 +306,15 @@ class Jobs:
                             if named:
                                 yield chunk
                             continue
-                        width = 32 if named else max(1, len(chunk))
+                        # Preserve actual tutor deltas. Splitting a long CLI
+                        # snapshot into hundreds of events stalls the renderer.
+                        width = 32 if named and job.task != "tutor_live" else max(1, len(chunk))
                         for start in range(0, len(chunk), width):
                             if job.stop.is_set():
                                 yield dict(state="cancelled")
                                 return
                             yield dict(delta=chunk[start : start + width])
-            if state["state"] in ("done", "cancelled"):
+            if state["state"] == "done":
                 yield state
                 return
             if not chunks:
@@ -453,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.send({}, 403)
         path = self.path.split("?")[0]
+        if path == "/api/manual":
+            return self.send(manual.get(self.server.jobs.data, self.server.mcp_check))
         if path in READ_ROUTES:
             return self.send(
                 handle(self.server.jobs.data, READ_ROUTES[path], _pool=self.server.pool)
@@ -609,10 +647,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Connection", "close")
-            self.end_headers()
+            self.close_connection = True
+            with jobs.lock:
+                job.listeners += 1
+                jobs.lock.notify_all()
+
+            def disconnected():
+                # This is a one-way, Connection: close response. EOF is
+                # readable even when the provider hasn't sent a first token.
+                return bool(select.select([self.connection], [], [], 0)[0])
+
             try:
+                self.end_headers()
                 named = self.path.partition("?")[2] == "format=sse"
-                for item in jobs.events(job, named=named):
+                for item in jobs.events(
+                    job, named=named, disconnected=None if job.indexing else disconnected
+                ):
                     prefix = ""
                     if named:
                         error = (item.get("result") or {}).get("error")
@@ -633,9 +683,10 @@ class Handler(BaseHTTPRequestHandler):
                         ).encode()
                     )
                     self.wfile.flush()
-            except (ConnectionError, SSLEOFError, TimeoutError):
-                if not job.indexing and job.task != "tutor_live":
-                    job.stop.set()
+            except OSError:
+                pass
+            finally:
+                jobs.detach(job)
             return
         name = "index.html" if path == "/" else path[1:]
         if not re.fullmatch(
@@ -1001,7 +1052,7 @@ class StudyServer(ThreadingHTTPServer):
             # Run migrations and the daily hot backup before accepting requests.
             with self.pool.lease() as db:
                 mobile.ensure_scopes(db)
-            self.jobs = Jobs(data)
+            self.jobs = Jobs(data, self.pool)
             self.server_activate()
             if tls:
                 self.socket = tls.wrap_socket(self.socket, server_side=True)

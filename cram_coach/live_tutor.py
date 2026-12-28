@@ -36,11 +36,16 @@ GUIDES = (
 )
 VOICE = """你是这位学生的私人老师。以学生当前的问题为先，衔接已有讨论，直接回应，不必重讲整节。
 intake 包含考试日期、剩余天数、可用总小时数、每天时间、学科、基础、目标和关注点。
-根据最新时间和学生的临时要求调整优先级、详略、举例和讲解结构。缺少信息时可自然追问。
+根据最新时间和学生的临时要求调整优先级、详略、举例和讲解结构。
 参考 error_profile、recent_mistakes 和 remediation，针对性补足卡点。学生能独立完成时，逐步撤去提示。可在讲解中穿插理解确认，
 允许学生随时改变方向。正式抽查和独立核验另行进行，不替学生提交、泄露待答题的答案或判分。
 原文事实旁逐字复制 sources 中的 cite。用 🟡 标出模型推断、自拟例子和课外补充。
 区分现行法条更新和本地教材。资料未覆盖时说明缺口，不编造出处。公式用 $...$，按 language 回复。"""
+FOLLOWUPS = {"ask", "simplify", "example"}
+FOLLOWUP_VOICE = """结合最近对话和已有 intake，只回应这次追问，讲清即止。按 language 回复。
+不替学生完成待答抽查，不透露答案。引用原文逐字保留 cite，自拟例子或补充标 🟡，缺少依据时说明。"""
+FIRST_INTAKE = "先直接讲解。如确有必要，结尾可用一句话询问尚缺的基础或时间安排，不要求学生回答。"
+NO_INTAKE = "不要主动询问学习基础、目标或时间安排，缺失信息按现有材料处理。"
 DEPTH = {
     "deep": "起点建议：从基础术语和关键推理入手。",
     "standard": "起点建议：串起已知和结论，解释应用。",
@@ -49,7 +54,7 @@ DEPTH = {
 INTENTS = {
     "ask": "停在本段，直接解答学生刚刚的困惑，引用资料指出是哪一步，别替他完成抽查。",
     "simplify": "从学生卡住的地方换一种易懂的说法，保留准确的学科术语。",
-    "example": "重新设计一道和先前例子不同、也不同于抽查的例题。换数字或条件，完整演示关键词、思路和检验。",
+    "example": "直接给一个不同于抽查和前例的具体例子，点明它如何说明当前知识点。",
     "expand": "按学生要求，展开解释每个关键词、条件和推理步骤，指出依据。",
     "hint": "仅针对学生的卡点给一个小提示，把决定性的一步留给学生，切勿泄露答案。第二次指出具体错因和纠正方法。",
     "feedback": "学生已答对。结合这次作答和此前错因，点明为什么成立和最易混淆的一点，两三句话即可。",
@@ -64,6 +69,8 @@ _PRIVATE = re.compile(
 
 
 def _excerpts(db, node, budget, pool):
+    from . import content_hygiene as hygiene
+
     rows = db.execute(
         """SELECT p.id,p.filename,p.file_id,p.num,p.title,p.anchor,substr(p.body,1,6000) body,
           coalesce(t.tier,'T1') tier,
@@ -123,16 +130,19 @@ def _excerpts(db, node, budget, pool):
             and anchor not in facts
         ):
             facts.insert(0, anchor)
-        facts.extend(prompts)
+        body_evidence = list(hygiene.topic_facts(
+            "\n".join(facts), node["title"], filename=re.split(r"[/\\]", row["filename"])[-1],
+        ))[:5]
+        facts.extend("题干：" + " ".join(prompt.split()) for prompt in prompts)
         if not facts:
             continue
         text = "\n".join(facts)
-        candidates.append((row, text))
+        candidates.append((row, text, body_evidence))
     # A long slide deck must not consume the budget before a statute or note.
     seen, sources, files = set(), [], set()
     clipped = False
     for pass_no in (0, 1):
-        for row, text in candidates:
+        for row, text, body_evidence in candidates:
             if not pass_no and row["file_id"] in files:
                 continue
             if len(sources) == 8 or budget <= 0 or text in seen:
@@ -152,13 +162,14 @@ def _excerpts(db, node, budget, pool):
                     cite=engine.citation(row),
                     tier=row["tier"],
                     quote=quote,
+                    body_evidence=body_evidence,
                 )
             )
             budget -= len(quote)
     return sources, clipped or len(sources) < len(candidates)
 
 
-def _bank(db, node, pool):
+def _bank(db, node, pool, *, used=()):
     from .ingest import OCR_LABEL
 
     rows = db.execute(
@@ -199,8 +210,8 @@ def _bank(db, node, pool):
         if not engine.reference(row)[0].strip():
             continue
         seen.add(key)
-        # At most three occupied steps and one alternative are needed.
-        if len(checks) >= len(SECTIONS) + 1:
+        # Count the whole pool, but materialize only the next unused checks.
+        if row["id"] in used or len(checks) >= len(SECTIONS):
             continue
         checks.append(
             dict(
@@ -247,7 +258,7 @@ def _plan(db, data, course, args):
     if not sources and checks:
         c = checks[0]
         sources.append(
-            dict(page_id=c["page_id"], cite=c["cite"], tier="T1", quote=c["stem"][:600])
+            dict(page_id=c["page_id"], cite=c["cite"], tier="T1", quote=c["stem"][:600], body_evidence=[])
         )
     if not sources:
         # The desktop reader can show the existing, sanitized concept preview
@@ -339,6 +350,12 @@ def _current(lesson, step):
     return lesson["checks"][step - 1]
 
 
+def _used_bank(lesson):
+    return set(lesson.get("retired_question_ids", ())).union(
+        c["question_id"] for c in lesson["checks"] if c.get("question_id")
+    )
+
+
 def _sections(lesson):
     return (scoring_card.SECTION,) if lesson.get("study_mode") == "cram" else SECTIONS
 
@@ -346,14 +363,25 @@ def _sections(lesson):
 def public(db, course, session, lesson, turns, timezone=None):
     _upgrade(db, course, session, lesson, turns)
     node, depth = _context(db, course, session, lesson, {"timezone": timezone})
+    if any("body_evidence" not in src for src in lesson["sources"]):
+        # Old sessions persisted the rendered offline handout. Rebuild it for
+        # display without modifying the transcript or grading state.
+        for turn in turns:
+            if turn["kind"] == "teach" and turn["meta"].get("provider") == "offline":
+                turn["content"] = _handout(node, lesson, turn["step"], "teach", "")
     state = learning_evidence.states(db, course).get(
         node["id"], learning_evidence.EMPTY_STATE
     )
     step = session["current_step"]
     check = _current(lesson, step)
+    remaining = max(0, lesson["bank_size"] - len(_used_bank(lesson)))
     mode = db.execute(
         "SELECT coach_mode FROM courses WHERE name=?", (course,)
     ).fetchone()[0]
+    recall = None
+    if mistake_recall.at_boundary(lesson, turns):
+        recall = mistake_recall.pending(db, course, node["id"], lesson, state)
+    completed = lesson["phase"] == "complete"
     return dict(
         flow="live",
         session=session,
@@ -380,13 +408,16 @@ def public(db, course, session, lesson, turns, timezone=None):
             sections=_sections(lesson)[: len(lesson["checks"])],
             skipped=lesson["skipped"],
             bank_size=lesson["bank_size"],
-            can_draw_bank=lesson["bank_size"] > sum(
-                "question_id" in c for c in lesson["checks"]
-            ),
-            sources=[{**src, "quote": src["quote"][:360]} for src in lesson["sources"]],
+            bank_remaining=remaining,
+            can_draw_bank=remaining > 0,
+            sources=[
+                {k: v if k != "quote" else v[:360] for k, v in src.items() if k != "body_evidence"}
+                for src in lesson["sources"]
+            ],
             check=adaptive.public(check),
             can_generate=lesson["phase"] == "check",
-            recall=mistake_recall.pending(db, course, node["id"], lesson, state),
+            recall=None if completed else recall,
+            **({"exit_recall": recall} if completed and recall else {}),
             pending_teach=bool(lesson.get("pending_teach")),
             can_reveal=lesson["phase"] == "check"
             and (mode == "free" or session["hint_tier"] >= 2)
@@ -423,29 +454,37 @@ def _handout(node, lesson, step, intent, message):
 
 
 def _local_text(node, lesson, step, intent, message):
+    from . import content_hygiene as hygiene
+
     sources = lesson["sources"]
     if lesson.get("study_mode") == "cram" and intent == "teach":
         return scoring_card.handout(node, sources, lang=lesson.get("language", "zh"))
-    second = sources[step % len(sources)]
-    source = sources[(step - 1) % len(sources)]
+    clean_sources = [
+        dict(src, points=points)
+        for src in sources
+        if (points := hygiene.source_facts(src, node["title"]))
+    ]
+    if not clean_sources:
+        return hygiene.source_note(sources, english=lesson.get("language") == "en")
+    second = clean_sources[step % len(clean_sources)]
+    source = clean_sources[(step - 1) % len(clean_sources)]
     if intent == "ask":
         source = max(
-            sources,
+            clean_sources,
             key=lambda s: len(
-                set(retrieval._terms(s["quote"])).intersection(
+                set(retrieval._terms(" ".join(s["points"]))).intersection(
                     retrieval._terms(message)
                 )
             ),
         )
-    text = source["quote"]
-    parts = [p.strip() for p in re.split(r"[；;。→\n]", text) if p.strip()]
-    rule = parts[0] if parts else text
+    parts = source["points"]
+    rule = parts[0]
     lines = [f"**{node['title']}** · {source['cite']}"]
     if intent == "ask":
         lines.append("本机只能定位相关原文，以下是与提问最接近的资料。")
     if intent in ("simplify", "example") and second != source:
         lines.append(
-            f"换一处资料来看这条规则。{second['quote'][:300]} {second['cite']}"
+            f"换一处资料来看这条规则。{second['points'][0]} {second['cite']}"
         )
     product = re.fullmatch(
         r"(.{1,24}?)\s*[=＝]\s*([a-zA-Z])\s*[×*·]\s*([a-zA-Z])", rule
@@ -482,9 +521,9 @@ def _local_text(node, lesson, step, intent, message):
                 f"对照阅读时，把「{parts[0][:70]}」和「{parts[1][:70]}」分开标注，分别找出文中对应的条件。"
             )
     else:
-        lines.append("**原文摘录**\n> " + text)
+        lines.append("**原文摘录**\n> " + rule)
     if second != source and intent not in ("simplify", "example"):
-        lines.append(f"**关联原文**　{second['quote'][:280]} {second['cite']}")
+        lines.append(f"**关联原文**　{second['points'][0]} {second['cite']}")
     return "\n\n".join(lines)
 
 
@@ -524,8 +563,14 @@ def _student_context(db, node, args):
     )
 
 
-def _material(db, node, depth, lesson, step, previous, intent, message, args):
-    misses = [
+def _recent_mistakes(db, node, lesson, intent):
+    if intent in FOLLOWUPS:
+        # The active lesson already contains the student's wrong answers.
+        for miss in reversed(lesson.get("mistakes", [])):
+            if miss.get("response"):
+                return [dict(stem=miss["point"], mistake_tag=miss["tag"], response=miss["response"])]
+        return []
+    return [
         dict(row)
         for row in db.execute(
             """SELECT substr(q.stem,1,300) stem,a.mistake_tag,substr(a.response,1,180) response
@@ -537,41 +582,25 @@ def _material(db, node, depth, lesson, step, previous, intent, message, args):
             (node["id"], node["course"]),
         )
     ]
+
+
+def _material(db, node, depth, lesson, step, previous, intent, message, args):
     check = _current(lesson, step)
-    method = {
-        k: v
-        for k, v in (lesson.get("strategy") or verification.strategy(node)).items()
-        if k != "probe"
-    }
-    cram = lesson.get("study_mode") == "cram"
-    if cram:
-        method["teaching"] = scoring_card.OBJECTIVE
-    return dict(
+    material = dict(
         **_student_context(db, node, args),
-        chapter=node["chapter"],
         topic=node["title"],
         study_mode=lesson.get("study_mode", "deep"),
-        section=_sections(lesson)[step - 1],
-        objective=scoring_card.OBJECTIVE if cram else GUIDES[step - 1],
         depth=depth,
-        assessment=node["assessment"],
-        strategy=method,
-        error_profile=learning_evidence.context(db, node["course"], node["id"]),
         sources=[dict(page_id=s["page_id"], cite=s["cite"], quote=s["quote"],
                       tier=s["tier"], legal_update=bool(s.get("legal_update")))
                  for s in lesson["sources"]],
-        recent_mistakes=misses,
+        recent_mistakes=_recent_mistakes(db, node, lesson, intent),
         check_page_id=check["page_id"],
         current_check=dict(
             check_id=check["check_id"],
             stem=check["stem"],
             options=check["options"],
         ),
-        related_questions=[
-            c["stem"][:300]
-            for c in lesson["checks"]
-            if c.get("question_id") and c != check
-        ],
         previous=[
             dict(role=t["role"], text=t["content"])
             for t in previous
@@ -585,6 +614,44 @@ def _material(db, node, depth, lesson, step, previous, intent, message, args):
         language="English" if args.get("lang") == "en" else "中文",
         request=intent,
     )
+    if intent in FOLLOWUPS:
+        # Select excerpts around the student's question, leaving it intact.
+        terms = retrieval._terms(message or node["title"])
+
+        def relevance(source):
+            text = source["quote"].casefold()
+            matches = sum(term in text for term in terms)
+            return source["legal_update"], matches, source["page_id"] == check["page_id"]
+
+        sources = sorted(material["sources"], key=relevance, reverse=True)[:2]
+        for source in sources:
+            source["quote"] = retrieval.window(source["quote"], terms, 1200)
+        history = material["previous"][-4:]
+        for turn in history:
+            turn["text"] = retrieval.window(turn["text"], terms, 1200, offset=len(turn["text"]))
+        return material | dict(sources=sources, previous=history)
+
+    method = {
+        k: v
+        for k, v in (lesson.get("strategy") or verification.strategy(node)).items()
+        if k != "probe"
+    }
+    cram = lesson.get("study_mode") == "cram"
+    if cram:
+        method["teaching"] = scoring_card.OBJECTIVE
+    return material | dict(
+        chapter=node["chapter"],
+        section=_sections(lesson)[step - 1],
+        objective=scoring_card.OBJECTIVE if cram else GUIDES[step - 1],
+        assessment=node["assessment"],
+        strategy=method,
+        error_profile=learning_evidence.context(db, node["course"], node["id"]),
+        related_questions=[
+            c["stem"][:300]
+            for c in lesson["checks"]
+            if c.get("question_id") and c != check
+        ],
+    )
 
 
 def _fit(material, limit):
@@ -597,8 +664,10 @@ def _fit(material, limit):
         return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
     history = material.pop("previous")
-    related = material.pop("related_questions")
-    material.update(previous=[], related_questions=[])
+    related = material.get("related_questions", [])
+    if related:
+        material["related_questions"] = []
+    material["previous"] = []
     sources = material["sources"]
     # If evidence alone overflows, trim long excerpts before dropping pages.
     excess = size(material) - limit
@@ -642,13 +711,16 @@ def _fit(material, limit):
     return True
 
 
-def _speak(data, material, mode, fallback, cancel, delta, answer, details):
+def _speak(db, data, course, timezone, material, mode, fallback, cancel, delta, answer, details):
     if not _fit(material, providers.context_budget(data, "tutor_live")):
         details["error_code"] = "context_length"
         return fallback, "offline", "字符预算不足以容纳题干和依据，本段使用本地讲义。"
-    instructions = [VOICE, DEPTH[material["depth"]], INTENTS.get(mode, material["objective"])]
-    if material["study_mode"] == "cram":
-        instructions.append(scoring_card.VOICE)
+    if mode in FOLLOWUPS:
+        instructions = [FOLLOWUP_VOICE, INTENTS[mode]]
+    else:
+        instructions = [VOICE, DEPTH[material["depth"]], INTENTS.get(mode, material["objective"])]
+        if material["study_mode"] == "cram":
+            instructions.append(scoring_card.VOICE)
     if mode == "hint":
         instructions.append("根据错因给出下一步的线索，保留关键步骤，不说出答案或选项字母。")
     if any(s.get("legal_update") for s in material["sources"]):
@@ -663,9 +735,19 @@ def _speak(data, material, mode, fallback, cancel, delta, answer, details):
             if delta:
                 delta(chunk)
 
-    response = providers.run(
-        data, "tutor_live", material, cancel, instruction="\n".join(instructions), on_delta=send
-    )
+    day = None
+    if mode == "teach" and not cancel.is_set():
+        day = study_settings.claim_intake(db, course, timezone)
+    instructions.append(FIRST_INTAKE if day else NO_INTAKE)
+    response = {}
+    try:
+        response = providers.run(
+            data, "tutor_live", material, cancel, instruction="\n".join(instructions), on_delta=send
+        )
+    finally:
+        # A stream may already have shown the question, even on cancellation.
+        if day and not emitted and (cancel.is_set() or response.get("provider", "offline") == "offline"):
+            study_settings.release_intake(db, course, day)
     provider = response.get("provider", "offline")
     text = (response.get("text") or "").removeprefix("⚠️ ").strip() if provider != "offline" else ""
     streamed = "".join(emitted).strip()
@@ -801,6 +883,8 @@ def _prepare_check(db, data, course, lesson, node, step, args, cancel, details):
 
 def _replace(lesson, step, candidate):
     current = _current(lesson, step)
+    if current.get("question_id"):
+        lesson.setdefault("retired_question_ids", []).append(current["question_id"])
     if current["stem"]:
         lesson["retired_stems"] = [*lesson.get("retired_stems", []), current["stem"]][-5:]
     lesson["checks"][step - 1] = candidate
@@ -842,6 +926,9 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
         or args.get("last_turn_id") != previous[-1]["id"]
     ):
         raise ValueError("Refresh stale lesson")
+    # A deferred generation may replace the question without adding a turn.
+    # Compare against the stored ID, before upgrading legacy checks in memory.
+    stored_check_id = _current(lesson, session["current_step"]).get("check_id")
     _upgrade(db, course, session, lesson, previous)
     node, depth = _context(db, course, session, lesson, args)
     strict = tutor._mode(db, course) == "strict"
@@ -868,11 +955,9 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
             raise ValueError("Finish or skip recall first")
         lesson.pop("pending_teach")
     if recall_action:
-        done = mistake_recall.respond(db, course, cid, lesson, args)
-        if not done:
-            return tutor.public(db, course, sid, timezone=args.get("timezone")) | dict(
-                recall_miss=True
-            )
+        if not mistake_recall.at_boundary(lesson, previous):
+            raise ValueError("Refresh stale recall")
+        mistake_recall.respond(db, course, cid, lesson, args)
         pending.append(
             (
                 step,
@@ -931,7 +1016,9 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
                 revisiting=intent == "retry" or lesson.get("revisiting", False),
             )
             session.update(current_step=step, hint_tier=0)
-            if mistake_recall.pending(db, course, cid, lesson):
+            if mistake_recall.pending(
+                db, course, cid, lesson, exclude_check=_current(lesson, step)["check_id"]
+            ):
                 lesson["pending_teach"] = True
                 pending.append((step, "followup", "", dict(phase="before_teach")))
             else:
@@ -941,14 +1028,22 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
             raise ValueError("No new check needed")
         if intent == "bank":
             if lesson.get("legal_version"):
-                raise ValueError("本节已按现行条文更新，原题请切换旧版考纲后使用。")
-            bank, size = _bank(db, node, verification.Pool(db, course))
-            used = {c.get("question_id") for c in lesson["checks"]}
-            candidate = next((c for c in bank if c["question_id"] not in used), None)
-            if not candidate:
-                raise ValueError("没有其他完整且可用的题库原题。")
+                bank, size = [], 0
+                warning = "本节已按现行条文更新，原题请切换旧版考纲后使用。"
+            else:
+                bank, size = _bank(db, node, verification.Pool(db, course), used=_used_bank(lesson))
+            if not bank:
+                result = tutor.public(db, course, sid, timezone=args.get("timezone"))
+                result["live"].update(
+                    bank_size=size, bank_remaining=0, can_draw_bank=False
+                )
+                return result | dict(
+                    provider="offline", warning=warning, local_exhausted=True, pool_count=size
+                )
+            candidate = bank[0]
             _replace(lesson, step, adaptive.bind(candidate, cid, step))
             lesson["bank_size"] = size
+            details.update(pool_count=size, local_exhausted=False)
             if candidate["page_id"] not in lesson["pages"]:
                 lesson["pages"].append(candidate["page_id"])
                 lesson["source_digest"] = _source_digest(db, course, node, lesson)
@@ -1074,24 +1169,32 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
         if cancel.is_set():
             return dict(error="Cancelled")
         target = _current(lesson, step)
-        content = fallback or _handout(node, lesson, step, speak, message)
+        content = fallback
         if online and (speak not in ("hint", "feedback") or (q and speak == "hint")):
             material = _material(
                 db, node, depth, lesson, step, previous, speak, message, args
             )
-            material["final_section"] = step == count
+            if speak not in FOLLOWUPS:
+                material["final_section"] = step == count
             if speak == "hint":
                 material["hint_tier"] = session["hint_tier"]
             content, provider, notice = _speak(
-                data, material, speak, content, cancel, on_delta, answer, details
+                db, data, course, args.get("timezone"), material, speak, content,
+                cancel, on_delta, answer, details
             )
+            if cancel.is_set():
+                return dict(error="Cancelled")
             warning = notice or warning
-            if details.get("partial"):
-                # Partial prose stays accessible for this request, never as an
-                # authoritative lesson, a grade or a reusable cached answer.
+            # A resolved recall can advance using the local handout even if
+            # the next explanation was interrupted. Keep partial prose ephemeral.
+            if details.get("partial") and not recall_action:
                 result = tutor.public(db, course, sid, timezone=args.get("timezone"))
                 return result | details | dict(provider=provider, warning=warning, keep_draft=True)
-        if not cancel.is_set() and on_delta and provider == "offline":
+        # Avoid searching the whole lesson for a local handout on successful
+        # online follow-ups. Compute it only if this turn needs the fallback.
+        if not content:
+            content = _handout(node, lesson, step, speak, message)
+        if not cancel.is_set() and on_delta and provider == "offline" and not details.get("partial"):
             on_delta(content)
         pending.append(
             (
@@ -1113,7 +1216,8 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
     if not db.execute(
         """UPDATE tutor_sessions SET status=?,current_step=?,hint_tier=?,updated_at=CURRENT_TIMESTAMP,
            lesson_json=? WHERE id=? AND course=? AND current_step=?
-           AND (SELECT max(id) FROM tutor_turns WHERE session_id=?)=?""",
+           AND (SELECT max(id) FROM tutor_turns WHERE session_id=?)=?
+           AND json_extract(lesson_json, ?) IS ?""",
         (
             session["status"],
             step,
@@ -1124,6 +1228,8 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
             old_step,
             sid,
             previous[-1]["id"],
+            f"$.checks[{old_step - 1}].check_id",
+            stored_check_id,
         ),
     ).rowcount:
         raise ValueError("Refresh stale lesson")
@@ -1206,20 +1312,18 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
         db.rollback()
         return dict(error="Cancelled")
     db.commit()
-    # A new miss belongs before the *next* explanation, never over the retry.
-    if not lesson.get("pending_teach"):
-        if lesson["phase"] == "complete" and result["live"]["recall"]:
-            result["live"]["exit_recall"] = result["live"]["recall"]
-        result["live"]["recall"] = None
     # Clients can defer generation until the student opens a check. For older
     # clients generate now, outside the completed turn's transaction. A failed
     # request, cancellation or intervening turn can never roll the lecture back.
     if (speak == "teach" and online and provider != "offline" and not args.get("defer_check")
+            and not cancel.is_set()
             and not session["hint_tier"] and lesson["phase"] == "check" and not lesson["attempts"]
             and _current(lesson, step)["kind"] != "ai"):
         notice, _ = _prepare_check(db, data, course, lesson, node, step, args, cancel, details)
+        if cancel.is_set():
+            return dict(error="Cancelled")
         warning = notice or warning
-        if not notice and not cancel.is_set():
+        if not notice:
             db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, "tutor_live", args)
             _context(db, course, session, lesson, args)
@@ -1238,5 +1342,8 @@ def dispatch(db, data, course, args, cancel, on_delta, local_only):
                 verification.expose(db, course, [current["stem"]])
             result = tutor.public(db, course, sid, timezone=args.get("timezone"))
             result["live"]["recall"] = None
+            if cancel.is_set():
+                db.rollback()
+                return dict(error="Cancelled")
             db.commit()
     return result | dict(provider=provider, warning=warning) | details

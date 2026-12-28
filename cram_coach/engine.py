@@ -422,36 +422,55 @@ def save_attempt(
     return attempt_id
 
 
-def sheet_lines(db, course, mode, heat, en):
-    from .mock_exam import cheatsheet_lines
+def sheet_lines(db, course, mode, en, structured):
+    from . import content_hygiene as hygiene
     from .verification import Pool
 
     lines = []
     pool = Pool(db, course)
-    if mode == "closed":
-        lines.extend(f"{k} × {n}" for k, n in heat.most_common())
-    lines.extend(cheatsheet_lines(db, course, en))
-    for row in db.execute(
-        f"""select p.filename,p.num,p.anchor,count(*) n
-        from {JOIN} join attempts a on a.course=q.course and a.qid=q.id
-        where q.course=? and a.uncertain=1 group by p.id order by n desc,p.id""",
-        (course,),
-    ):
-        label = "Uncertain" if en else "蒙对/不确定"
-        lines.append(f"{label} × {row['n']} · {row['anchor']} {citation(row)}")
+    entries = set()
+    for item in structured["pitfalls"]:
+        label = item["tag"]
+        if item["kind"] == "mock":
+            label = ("Mock review" if en else "模拟考回炉") + " · " + label
+        detail = " → " + item["correction"] if item["correction"] else ""
+        lines.append(f"{label} × {item['frequency']} · {item['stem']}{detail} {item['cite']}")
+        entries.add((hygiene.key(item["stem"]), hygiene.key(item["cite"])))
+    for item in structured["formulas"]:
+        lines.append(f"{item['formula']} {item['cite']}")
+        entries.add((hygiene.key(item["formula"]), hygiene.key(item["cite"])))
+    for pair in structured["confusion_matrix"]:
+        label = "Confusable pair" if en else "易混对照"
+        lines.append(f"{label} · {pair['left']['title']} ↔ {pair['right']['title']}")
     for p in db.execute(
-        """select p.*,coalesce(miss.n,0) as misses from active_pages p left join
-        (select q.page_id,count(*) n from questions q join attempts a on a.qid=q.id
-        where q.course=? and a.mistake_tag!='' group by q.page_id) miss on miss.page_id=p.id
+        """select p.*,coalesce(miss.n,0) as misses,coalesce(miss.uncertain,0) as uncertain
+        from active_pages p left join
+        (select q.page_id,count(*) filter (where a.mistake_tag!='') n,
+              count(*) filter (where a.uncertain) uncertain
+        from questions q join attempts a on a.qid=q.id and a.course=q.course
+        where q.course=? group by q.page_id) miss on miss.page_id=p.id
         where p.course=? order by case when ?='closed' then coalesce(miss.n,0) end desc,p.filename,p.num""",
         (course, course, mode),
     ):
-        text = p["title"] if mode == "open" or p["id"] in pool.pages else p["anchor"]
-        lines.append(f"{text} {citation(p)}")
+        protected = p["id"] in pool.pages or p["id"] in pool.invalid_pages
+        text = p["title"] if protected or mode == "open" and not p["uncertain"] else p["anchor"]
+        cite = citation(p)
+        text = " ".join(hygiene.without_citations(hygiene.clean(text)).split())
+        if hygiene.empty_page(text) or not hygiene.balanced(text):
+            text = ""
+        fingerprint = (hygiene.key(text), hygiene.key(cite))
+        if fingerprint not in entries:
+            entries.add(fingerprint)
+            if p["uncertain"]:
+                label = "Uncertain" if en else "蒙对/不确定"
+                text = f"{label} × {p['uncertain']} · {text}".rstrip(" ·")
+            lines.append(f"{text} {cite}".strip())
     return lines
 
 
-def sheet(db, course, mode, fmt, heat, en):
+def sheet(db, course, mode, fmt, en):
+    from .exports import print_sheet
+
     if mode not in ("open", "closed") or fmt not in ("html", "md"):
         raise ValueError("Unknown sheet format")
     heading = (
@@ -459,24 +478,27 @@ def sheet(db, course, mode, fmt, heat, en):
         if mode == "open"
         else ("Mistakes & recall" if en else "闭卷速背")
     )
-    lines = sheet_lines(db, course, mode, heat, en)
+    structured = print_sheet(db, course, en=en)
+    lines = sheet_lines(db, course, mode, en, structured)
     if fmt == "html":
-        return (
-            '<!doctype html><meta charset="utf-8"><style>body{font:12pt/1.55 system-ui}li{break-inside:avoid;overflow-wrap:anywhere}@page{margin:14mm}</style><h1>'
+        content = (
+            '<!doctype html><meta charset="utf-8"><style>body{font:12pt/1.55 system-ui}li{break-inside:avoid;overflow-wrap:anywhere}@page{size:A4;margin:8mm}@media print{ol{columns:3;column-gap:5mm}}</style><h1>'
             + escape(heading)
             + "</h1><ol>"
             + "".join("<li>" + escape(x) + "</li>" for x in lines)
             + "</ol>"
         )
-    return (
-        "# "
-        + heading
-        + "\n\n"
-        + "\n".join(
-            "- " + re.sub(r"([\\*_`\[\]])", r"\\\1", escape(" ".join(x.splitlines())))
-            for x in lines
+    else:
+        content = (
+            "# "
+            + heading
+            + "\n\n"
+            + "\n".join(
+                "- " + re.sub(r"([\\*_`\[\]])", r"\\\1", escape(" ".join(x.splitlines())))
+                for x in lines
+            )
         )
-    )
+    return dict(content=content, **structured)
 
 
 def keywords(q, en=False, *, guided=False):
@@ -690,6 +712,8 @@ def study(db, course, action, **kw):
     c = db.execute("select * from courses where name=?", (course,)).fetchone()
     if not c:
         raise LookupError("未覆盖 / No course")
+    if action == "cheatsheet":
+        return sheet(db, course, kw.get("mode") or c["mode"], kw.get("format") or "md", en)
     days = priority.exam_days(c["exam"], kw.get("timezone"))
     sprint = days is not None and 0 <= days <= 1
     current = c["current"]
@@ -711,7 +735,6 @@ def study(db, course, action, **kw):
         current, step, intuition, queue = None, 0, "", []
 
     heat = mistakes(db, course)
-    content = None
     # A direct reveal must refer to the visible question and cannot produce
     # a successful recall, even if the caller also supplies a correct answer.
     direct = action == "practice_reveal"
@@ -893,13 +916,9 @@ def study(db, course, action, **kw):
             if log:
                 memory.review(db, course, log[0])
         heat = mistakes(db, course)
-    elif action == "cheatsheet":
-        content = sheet(
-            db, course, kw.get("mode") or c["mode"], kw.get("format") or "md", heat, en
-        )
     elif action != "status":
         raise ValueError("Unknown study action")
-    if action not in ("status", "cheatsheet"):
+    if action != "status":
         db.execute(
             """update courses set current=?,step=?,intuition=?,
             practice_concept=?,practice_queue=? where name=?""",
@@ -957,8 +976,6 @@ def study(db, course, action, **kw):
         practice_concept=concept,
         practice_remaining=len(queue),
     )
-    if content is not None:
-        out["content"] = content
     if not q:
         return out
     answer, label = reference(q)

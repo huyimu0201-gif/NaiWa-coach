@@ -6,6 +6,7 @@ import { createStore, useStore, useWorkspace } from '@/lib/workspaceStore';
 import { optimisticUpdate } from '@/lib/queryCache';
 import { useAttemptDraft } from '@/lib/useAttemptDraft';
 import { prepareRetest } from '@/lib/antiFakeMastery';
+import { reviewKind, reviewInterval } from '@/lib/reviewCopy';
 import { buildClozeDeck, reviewPresentation } from '@/lib/clozeEngine';
 import { ConfidencePicker, useRecallClock } from '@/components/RecallControls';
 import { ClozeRecall } from '@/components/ClozeRecall';
@@ -129,6 +130,11 @@ export function PracticeView({
   const zh = lang === 'zh';
   const { study, source } = useWorkspace();
   const drillFilters = useStore(study.filters);
+  const filters = [
+    drillFilters.only_mistakes && (zh ? '只看错题' : 'Missed only'),
+    drillFilters.min_stars && (zh ? `至少 ${drillFilters.min_stars} 星` : `${drillFilters.min_stars}+ stars`),
+  ].filter(Boolean).join(' · ');
+  const [unfilteredCount, setUnfilteredCount] = useState<number | null>(null);
   const [subTab, setSubTab] = useState<PracticeTab>(initialSubTab);
   const inputRef = useRef<HTMLInputElement>(null);
   const answerRef = useRef<HTMLTextAreaElement>(null);
@@ -547,6 +553,26 @@ export function PracticeView({
 
 
   const clozeDeck = useMemo(() => subTab === 'cloze' ? buildClozeDeck(cards, '', 40) : [], [cards, subTab]);
+  const filteredEmpty = !!filters && !planId && !lead && !queueLoading && !queueFailed &&
+    ((subTab === 'fsrs' && !cards.length) || (subTab === 'cloze' && !clozeDeck.length));
+  useEffect(() => {
+    setUnfilteredCount(null);
+    if (!filteredEmpty) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { cram_24h_mode } = study.drillOptions();
+    void apiPost<{ cards: SrsCard[]; scope_id?: string }>('review_queue',
+      { course, limit: 100, cram_24h_mode }, undefined, signal).then(result => {
+        if (signal.aborted || (result.scope_id && result.scope_id !== scopeId)) return;
+        setUnfilteredCount(subTab === 'cloze' ? buildClozeDeck(result.cards, '', 40).length : result.cards.length);
+      }).catch(() => { /* Clearing filters still works without a preview count. */ });
+    return () => controller.abort();
+  }, [filteredEmpty, subTab, course, scopeId, study]);
+  const clearFilters = () => {
+    study.filters.set({});
+    setClozeIdx(0);
+    if (subTab === 'fsrs' || subTab === 'cloze') void loadFsrs();
+  };
   const currentCloze = clozeDeck[clozeIdx % Math.max(1, clozeDeck.length)] ?? null;
 
   const handleToggleCardEvergreen = async (card: SrsCard) => {
@@ -577,7 +603,7 @@ export function PracticeView({
     : currentCard?.card_type === 'check' ? zh ? '自检' : 'Check'
     : currentCard?.card_type === 'excerpt' ? zh ? '原文摘录' : 'Excerpt'
     : occlusion ? zh ? '图像遮挡' : 'Occlusion'
-    : isVisionCard ? zh ? '识图' : 'Image' : currentCard?.card_type;
+    : isVisionCard ? zh ? '识图' : 'Image' : zh ? '闪卡' : 'Flashcard';
 
   const planButton = checkpoint?.ready && onPlanNext ? (
     <button type="button" className="study-primary" data-testid="practice-plan-next" aria-keyshortcuts="Space" onClick={onPlanNext} disabled={busy}>
@@ -981,16 +1007,20 @@ export function PracticeView({
         ) : !currentCard || (subTab === 'cloze' && !currentCloze) ? (
           <NaiWaReviewEmpty
             pose={subTab === 'cloze' ? 'thinking' : 'clear'}
-            title={subTab === 'cloze' ? zh ? '暂无适合挖空的到期卡片' : 'No due cards available for cloze'
-                : drillFilters.only_mistakes || drillFilters.min_stars
-                  ? zh ? '当前筛选下没有到期卡片' : 'No due cards match these filters'
-                  : zh ? '到期卡片已清空' : 'All caught up'}
-            detail={subTab === 'cloze'
+            title={filteredEmpty ? (zh ? '当前筛选下没有可复习的卡片' : 'No cards match these filters')
+              : subTab === 'cloze' ? zh ? '暂无适合挖空的到期卡片' : 'No due cards available for cloze'
+              : zh ? '到期卡片已清空' : 'All caught up'}
+            detail={filteredEmpty ? (zh ? '清除筛选后可查看本页的全部待复习卡片。' : 'Clear filters to see all due cards for this mode.')
+              : subTab === 'cloze'
               ? (zh ? '带有答案关键词的到期卡片会出现在这里，也可以先做分步练习。'
                 : 'Due cards with recall keywords appear here. You can practice questions in the meantime.')
               : (zh ? '学通小节后，核心知识、易错点和关联原题会自动加入复习。'
                 : 'Passed lessons add key ideas, pitfalls and linked questions automatically.')}
           >
+            {filteredEmpty && <button type="button" className="study-primary" onClick={clearFilters} disabled={cardBusy}>
+              {unfilteredCount === null ? (zh ? '清除筛选' : 'Clear filters')
+                : zh ? `清除筛选（查看 ${unfilteredCount} 张）` : `Clear filters (show ${unfilteredCount})`}
+            </button>}
             <button type="button" className="study-secondary" onClick={() => setSubTab('drill')}>
               {zh ? '分步刷题' : 'Practice questions'} <ArrowRight size={16} />
             </button>
@@ -1030,12 +1060,13 @@ export function PracticeView({
           <article data-testid="fsrs-card" className="study-stack" key={currentCard.id}>
             <div className="study-between">
               <div className="study-row study-caption">
+                <strong>{reviewKind(currentCard, lang)}</strong>
                 <span>{cardTitle}</span>
-                {currentCard.tier && <span>{currentCard.tier}</span>}
+                {currentCard.tier && <span>{zh ? ({ T0: '核心', T1: '重点', T2: '拓展' })[currentCard.tier] : currentCard.tier}</span>}
                 <span>· {zh ? `已复习 ${currentCard.reps} 次` : `${currentCard.reps} reviews`}</span>
                 {currentCard.post_exam && <span>{zh ? '考后常青' : 'After exam'}</span>}
                 {typeof currentCard.desired_retention === 'number' && (
-                  <span>· {zh ? '目标留存' : 'Target'} {Math.round(currentCard.desired_retention * 100)}%</span>
+                  <span>· {zh ? '复习安排目标记忆率' : 'Target'} {Math.round(currentCard.desired_retention * 100)}%</span>
                 )}
                 {currentCard.dispute_priority && <span className="study-assistance">{zh ? '争议优先' : 'Dispute priority'}</span>}
               </div>
@@ -1141,6 +1172,7 @@ export function PracticeView({
                       : zh ? '本次按参阅记录，选择「不会」或「做错」。' : 'Assisted recall. Choose None or Wrong.'}
                   </span>
                 )}
+                <p className="study-caption">{zh ? '下次复习时间为估计值，会根据历史表现和考试日期调整。' : 'Estimates vary with your history and exam date.'}</p>
                 <div className="study-ratings" role="group" aria-label={zh ? '自评掌握度' : 'Rate your recall'}>
                   {MASTERY_LEVELS.map(row => (
                     <button
@@ -1154,6 +1186,7 @@ export function PracticeView({
                     >
                       <kbd>{row.level}</kbd>
                       <span>{zh ? row.shortZh : row.shortEn}</span>
+                      <small className="basis-full">{reviewInterval(row.level, currentCard.reps, lang)}</small>
                     </button>
                   ))}
                 </div>
@@ -1230,9 +1263,15 @@ export function PracticeView({
             </p>
           )}
         </header>
+        {filters && <aside className="study-plan study-between" data-testid="review-filters">
+          <strong>{zh ? '复习筛选 · ' : 'Review filters · '}{filters}</strong>
+          {!filteredEmpty && <button type="button" className="study-secondary" disabled={cardBusy} onClick={clearFilters}>
+            {zh ? '清除筛选' : 'Clear filters'}
+          </button>}
+        </aside>}
         {planId && cardPlan && !reviewedPlanCard && (
           <aside className="study-plan study-between" data-testid="card-plan">
-            <div className="study-row"><Clock3 size={16} /><strong>{cardPlan.minutes} min</strong>
+            <div className="study-row"><Clock3 size={16} /><strong>{cardPlan.minutes} {zh ? '分钟' : 'min'}</strong>
               {cardPlan.firstStepOnly ? zh ? '先看卡面，回想要点' : 'Read the front and recall key points'
                 : zh ? '按计划复习，可能早于到期日' : 'Planned review, possibly ahead of schedule'}
             </div>

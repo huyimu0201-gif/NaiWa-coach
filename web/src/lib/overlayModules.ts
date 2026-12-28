@@ -4,6 +4,7 @@ import { preloadable } from './preloadable';
 const studioModule = preloadable(() => import('@/components/LensStudioDrawer').then(m => ({ default: m.LensStudioDrawer })));
 
 const modules = {
+  manual: preloadable(() => import('@/components/ManualDrawer').then(m => ({ default: m.ManualDrawer }))),
   memory: preloadable(() => import('@/components/MemoryDrawer').then(m => ({ default: m.MemoryDrawer }))),
   settings: preloadable(() => import('@/components/SettingsDrawer').then(m => ({ default: m.SettingsDrawer }))),
   little: preloadable(() => import('@/components/LittleTutor').then(m => ({ default: m.LittleTutorOverlay }))),
@@ -64,6 +65,7 @@ export function warmLensStudioAssets(): void {
   scheduleNext();
 }
 
+export const ManualDrawer = modules.manual;
 export const MemoryDrawer = modules.memory;
 export const SettingsDrawer = modules.settings;
 export const LittleTutorOverlay = modules.little;

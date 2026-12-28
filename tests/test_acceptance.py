@@ -55,7 +55,7 @@ def test_escape_html(tmp_path):
     (src / "paper.md").write_text("Anchor: <b>Plain text</b>", encoding="utf8")
     handle(tmp_path / "db", "ingest", "Paper", path=src)
     html = handle(tmp_path / "db", "cheatsheet", "Paper", format="html")["content"]
-    assert "<b>" not in html and "&lt;b&gt;" in html
+    assert "Plain text" in html and "<b>" not in html and "&lt;b&gt;" not in html
 
 
 def test_restricted_preview(tmp_path):

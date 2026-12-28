@@ -125,7 +125,7 @@ export const LENS_CONTEXT_LABELS: Record<
   concept: { zh: '考点精讲', en: 'Concept' },
   question: { zh: '真题/例题', en: 'Question' },
   mistake: { zh: '错题剖析', en: 'Mistake' },
-  dashboard: { zh: '冲刺驾驶舱', en: 'Dashboard' },
+  dashboard: { zh: '今天', en: 'Dashboard' },
 };
 
 export const MODEL_ROLE_META: ReadonlyArray<{
@@ -210,9 +210,9 @@ export const MEMORY_LAYER_META: Record<
   MemoryLayer,
   { zh: string; en: string; scopeZh: string; scopeEn: string }
 > = {
-  L1: { zh: 'L1 本课轨迹', en: 'L1 Trace', scopeZh: '仅本课隔离', scopeEn: 'Course-only' },
-  L2: { zh: 'L2 活跃弱点', en: 'L2 Weaknesses', scopeZh: '仅本课隔离', scopeEn: 'Course-only' },
-  L3: { zh: 'L3 共享偏好', en: 'L3 Preferences', scopeZh: '所有课程可见', scopeEn: 'Global' },
+  L1: { zh: '本课学习记录', en: 'L1 Trace', scopeZh: '仅本课隔离', scopeEn: 'Course-only' },
+  L2: { zh: '本课待补弱点', en: 'L2 Weaknesses', scopeZh: '仅本课隔离', scopeEn: 'Course-only' },
+  L3: { zh: '跨课讲解偏好', en: 'L3 Preferences', scopeZh: '所有课程可见', scopeEn: 'Global' },
 };
 
 export const VISION_ERROR_META: Record<string, { zh: string; en: string }> = {

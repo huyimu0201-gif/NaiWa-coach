@@ -19,7 +19,9 @@ export class ApiError extends Error {
   payload: unknown;
 
   constructor(message: string, status: number, payload?: unknown) {
-    super(message);
+    const zh = typeof document !== 'undefined' && document.documentElement.lang.startsWith('zh');
+    super(zh && /^(?:未覆盖\s*\/\s*)?No coverage$/i.test(message)
+      ? '当前资料未覆盖这项内容，请换个考点或补充课程资料。' : message);
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;

@@ -17,6 +17,12 @@ import {
   springAnimate,
   subscribePrismPrefs,
 } from './prismMotion';
+import {
+  createRectCache,
+  isHostOccludedByOverlay,
+  PRISM_IDLE_STOP_MS,
+  PRISM_OVERLAY_SELECTOR,
+} from './prismOptics';
 
 type ThemeKey = 'obsidian' | 'crystal' | 'warm' | 'alabaster';
 type RimStop = readonly [number, string];
@@ -32,20 +38,20 @@ interface ThemeRimPalette {
 const RIM_PALETTES: Record<ThemeKey, ThemeRimPalette> = {
   obsidian: {
     dark: true,
-    lineWidth: 1.65,
-    radius: 250,
+    lineWidth: 1.5,
+    radius: 235,
     rim: [
-      [0, 'rgba(255, 255, 255, 0.96)'],
-      [0.2, 'rgba(126, 212, 192, 0.88)'],
-      [0.48, 'rgba(56, 189, 248, 0.62)'],
-      [0.74, 'rgba(165, 138, 248, 0.36)'],
-      [0.92, 'rgba(245, 206, 147, 0.16)'],
+      [0, 'rgba(255, 255, 255, 0.84)'],
+      [0.2, 'rgba(126, 212, 192, 0.74)'],
+      [0.48, 'rgba(56, 189, 248, 0.50)'],
+      [0.74, 'rgba(165, 138, 248, 0.28)'],
+      [0.92, 'rgba(245, 206, 147, 0.12)'],
       [1, 'rgba(245, 206, 147, 0)'],
     ],
     sheen: [
-      [0, 'rgba(220, 255, 246, 0.105)'],
-      [0.38, 'rgba(126, 212, 192, 0.052)'],
-      [0.75, 'rgba(56, 189, 248, 0.016)'],
+      [0, 'rgba(220, 255, 246, 0.070)'],
+      [0.38, 'rgba(126, 212, 192, 0.034)'],
+      [0.75, 'rgba(56, 189, 248, 0.011)'],
       [1, 'rgba(56, 189, 248, 0)'],
     ],
   },
@@ -69,19 +75,19 @@ const RIM_PALETTES: Record<ThemeKey, ThemeRimPalette> = {
   },
   warm: {
     dark: true,
-    lineWidth: 1.65,
-    radius: 250,
+    lineWidth: 1.5,
+    radius: 235,
     rim: [
-      [0, 'rgba(255, 248, 235, 0.95)'],
-      [0.24, 'rgba(253, 230, 138, 0.86)'],
-      [0.54, 'rgba(241, 193, 125, 0.62)'],
-      [0.8, 'rgba(224, 122, 95, 0.32)'],
+      [0, 'rgba(255, 248, 235, 0.84)'],
+      [0.24, 'rgba(253, 230, 138, 0.72)'],
+      [0.54, 'rgba(241, 193, 125, 0.50)'],
+      [0.8, 'rgba(224, 122, 95, 0.25)'],
       [1, 'rgba(217, 119, 6, 0)'],
     ],
     sheen: [
-      [0, 'rgba(255, 244, 218, 0.10)'],
-      [0.42, 'rgba(241, 193, 125, 0.048)'],
-      [0.8, 'rgba(224, 122, 95, 0.014)'],
+      [0, 'rgba(255, 244, 218, 0.068)'],
+      [0.42, 'rgba(241, 193, 125, 0.032)'],
+      [0.8, 'rgba(224, 122, 95, 0.010)'],
       [1, 'rgba(217, 119, 6, 0)'],
     ],
   },
@@ -177,15 +183,6 @@ function canRunPrismPointer(): boolean {
   return getPrismPrefs().motion !== 'off';
 }
 
-function readBorderRadius(el: HTMLElement): number {
-  try {
-    const raw = parseFloat(getComputedStyle(el).borderTopLeftRadius || '');
-    return Number.isFinite(raw) && raw >= 0 ? raw : 14;
-  } catch {
-    return 14;
-  }
-}
-
 function strokeRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -265,6 +262,7 @@ export function initPrismPointerEngine(): () => void {
 
   const entries = new Map<HTMLElement, SurfaceEntry>();
   const activeSet = new Set<HTMLElement>();
+  const rectCache = createRectCache();
   let raf = 0;
   let idleTimer = 0;
   let ptrX = -9999;
@@ -294,6 +292,7 @@ export function initPrismPointerEngine(): () => void {
     clearEntry(entry, true);
     entry.cv.remove();
     host.removeAttribute('data-prism-rim-host');
+    rectCache.delete(host);
     entries.delete(host);
     activeSet.delete(host);
   };
@@ -353,7 +352,7 @@ export function initPrismPointerEngine(): () => void {
       host,
       cv,
       ctx,
-      radius: readBorderRadius(host),
+      radius: rectCache.get(host).radius,
       clean: true,
       lastX: -9999,
       lastY: -9999,
@@ -366,6 +365,7 @@ export function initPrismPointerEngine(): () => void {
   const paintEntry = (
     entry: SurfaceEntry,
     rect: DOMRect,
+    cachedRadius: number,
     lx: number,
     ly: number,
     theme: ThemeKey,
@@ -383,6 +383,7 @@ export function initPrismPointerEngine(): () => void {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = Math.max(4, Math.round(rect.width * dpr));
     const h = Math.max(4, Math.round(rect.height * dpr));
+    entry.radius = cachedRadius;
     const sig = `${w}|${h}|${theme}|${Math.round(entry.radius)}`;
 
     if (
@@ -400,7 +401,6 @@ export function initPrismPointerEngine(): () => void {
     if (entry.cv.width !== w || entry.cv.height !== h) {
       entry.cv.width = w;
       entry.cv.height = h;
-      entry.radius = readBorderRadius(entry.host);
     }
 
     const ctx = entry.ctx;
@@ -465,13 +465,16 @@ export function initPrismPointerEngine(): () => void {
   const collectCandidates = (target: Element | null): HTMLElement[] => {
     const list: HTMLElement[] = [];
     const seen = new Set<HTMLElement>();
+    const activeOverlay = target?.closest?.(PRISM_OVERLAY_SELECTOR) ?? null;
 
-    // Walk up from pointer target to pick up hovered surface + immediate containing glass shell
+    // Walk up from pointer target to pick up hovered surface + immediate containing glass shell,
+    // stopping at overlay boundaries so occluded cards beneath menus/popovers/drawers stay dark.
     let cur: Element | null = target;
     let depth = 0;
     while (cur && depth < 3) {
       const match = cur.closest?.(RIM_SURFACE_SELECTOR);
       if (!(match instanceof HTMLElement)) break;
+      if (activeOverlay && !activeOverlay.contains(match)) break;
       if (!seen.has(match) && !match.closest('.nw-practice-plan .nw-sheet')) {
         seen.add(match);
         list.push(match);
@@ -488,10 +491,10 @@ export function initPrismPointerEngine(): () => void {
       }
     }
 
-    // Always evaluate the Dynamic Island if pointer is near the top bar (within 180px)
+    // Evaluate the Dynamic Island near the top bar only when not occluded by an open overlay
     if (ptrY >= -20 && ptrY <= 180) {
       const island = document.querySelector<HTMLElement>('.nw-activity');
-      if (island && !seen.has(island)) {
+      if (island && !seen.has(island) && (!activeOverlay || activeOverlay.contains(island))) {
         seen.add(island);
         list.push(island);
       }
@@ -510,29 +513,34 @@ export function initPrismPointerEngine(): () => void {
 
     const theme = getActiveTheme();
     const candidates = collectCandidates(ptrTarget);
-    const measurements: Array<{ host: HTMLElement; rect: DOMRect }> = [];
+    const measurements: Array<{ host: HTMLElement; rect: DOMRect; radius: number }> = [];
 
-    // Phase 1: Batch DOM reads before canvas writes to avoid layout thrashing
+    // Phase 1: Cached DOM reads before canvas writes (0 layout thrashing during pointermove)
     for (const host of candidates) {
       if (!host.isConnected) {
         removeEntry(host);
         continue;
       }
-      const rect = host.getBoundingClientRect();
+      if (isHostOccludedByOverlay(host, ptrTarget)) {
+        const existing = entries.get(host);
+        if (existing) clearEntry(existing, false);
+        continue;
+      }
+      const { rect, radius } = rectCache.get(host);
       if (rect.width < 12 || rect.height < 12) continue;
-      measurements.push({ host, rect });
+      measurements.push({ host, rect, radius });
     }
 
     // Phase 2: Paint active rims & extinguish out-of-range surfaces
     const nextActive = new Set<HTMLElement>();
-    for (const { host, rect } of measurements) {
+    for (const { host, rect, radius } of measurements) {
       const lx = ptrX - rect.left;
       const ly = ptrY - rect.top;
       const dist = distanceToRect(lx, ly, rect.width, rect.height);
       if (dist <= 240) {
         const entry = ensureEntry(host);
         if (entry) {
-          paintEntry(entry, rect, lx, ly, theme);
+          paintEntry(entry, rect, radius, lx, ly, theme);
           if (!entry.clean) nextActive.add(host);
         }
       } else {
@@ -565,11 +573,15 @@ export function initPrismPointerEngine(): () => void {
     if (idleTimer) window.clearTimeout(idleTimer);
     idleTimer = window.setTimeout(() => {
       idleTimer = 0;
+      if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
       // Prune detached hosts after pointer settles (~150ms); zero rAF remains active.
       for (const host of [...entries.keys()]) {
         if (!host.isConnected) removeEntry(host);
       }
-    }, 150);
+    }, PRISM_IDLE_STOP_MS);
   };
 
   const onPointerDown = (ev: PointerEvent) => {
@@ -603,11 +615,17 @@ export function initPrismPointerEngine(): () => void {
     clearAll(true);
   };
 
-  const onScrollOrResize = () => {
+  const onScroll = () => {
+    rectCache.invalidateRects();
     if (!activeSet.size) return;
-    for (const entry of entries.values()) {
-      entry.radius = readBorderRadius(entry.host);
+    if (ptrX >= -1000 && canRunPrismPointer() && !raf) {
+      raf = window.requestAnimationFrame(flushPointer);
     }
+  };
+
+  const onResize = () => {
+    rectCache.invalidateAll();
+    if (!activeSet.size) return;
     if (ptrX >= -1000 && canRunPrismPointer() && !raf) {
       raf = window.requestAnimationFrame(flushPointer);
     }
@@ -625,8 +643,8 @@ export function initPrismPointerEngine(): () => void {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) onHibernate();
   });
-  window.addEventListener('resize', onScrollOrResize, passive);
-  window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
+  window.addEventListener('resize', onResize, passive);
+  window.addEventListener('scroll', onScroll, { passive: true, capture: true });
 
   return () => {
     initialized = false;
@@ -636,8 +654,8 @@ export function initPrismPointerEngine(): () => void {
     document.removeEventListener('pointerdown', onPointerDown);
     document.documentElement.removeEventListener('pointerleave', onPointerLeave);
     window.removeEventListener('blur', onHibernate);
-    window.removeEventListener('resize', onScrollOrResize);
-    window.removeEventListener('scroll', onScrollOrResize, true);
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('scroll', onScroll, true);
     for (const host of [...entries.keys()]) removeEntry(host);
   };
 }

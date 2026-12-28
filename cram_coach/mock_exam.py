@@ -814,10 +814,9 @@ def _disputes(db, course, args):
     )
 
 
-def cheatsheet_lines(db, course, en):
-    label = "Mock review" if en else "模拟考回炉"
+def cheatsheet_entries(db, course):
     for q in db.execute(
-        """SELECT q.stem,q.answer,q.label,p.filename,p.num,m.mistake_tag,m.flagged
+        """SELECT q.stem,q.answer,q.label,p.filename,p.num,q.page_id,m.mistake_tag
         FROM mock_items m JOIN mock_exams e ON e.id=m.exam_id
         JOIN questions q ON q.id=m.question_id AND q.course=e.course
         JOIN pages p ON p.id=q.page_id AND p.course=e.course
@@ -825,9 +824,20 @@ def cheatsheet_lines(db, course, en):
         ORDER BY e.id DESC,m.position""",
         (course,),
     ):
-        answer, source = engine.reference(q)
-        reason = q["mistake_tag"] or ("Flagged" if en else "标疑")
-        yield f"{label} · {reason} · {source} {q['stem']} → {answer} {engine.citation(q)}"
+        answer, _ = engine.reference(q)
+        yield dict(
+            stem=q["stem"], correction=answer, cite=engine.citation(q),
+            page_id=q["page_id"], tag=q["mistake_tag"] or "flagged", frequency=1,
+            kind="mock", media=[],
+        )
+
+
+def cheatsheet_lines(db, course, en):
+    from .exports import sheet_pitfalls
+
+    for item in sheet_pitfalls(cheatsheet_entries(db, course), en):
+        label = "Mock review" if en else "模拟考回炉"
+        yield f"{label} · {item['tag']} · {item['stem']} → {item['correction']} {item['cite']}"
 
 
 def _merge_draft(q):

@@ -1,10 +1,11 @@
-export type Shortcut = 'Mod+K' | 'Mod+/' | 'Space' | '[' | ']' | 'Esc'
+export type Shortcut = 'F1' | 'Mod+K' | 'Mod+/' | 'Space' | '[' | ']' | 'Esc'
   | '0' | '1' | '2' | '3' | '4' | '5' | 'Alt+1' | 'Alt+2' | 'Alt+3' | 'Alt+4' | 'Alt+5' | 'Alt+6';
 export type ShortcutBindings = Partial<Record<Shortcut, (event: KeyboardEvent) => void | boolean>>;
 
 export function shortcutFor(event: KeyboardEvent): Shortcut | undefined {
   if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey ||
       event.keyCode === 229 || (event.ctrlKey && event.metaKey)) return;
+  if (event.key === 'F1' && !event.ctrlKey && !event.metaKey && !event.altKey) return 'F1';
   const path = event.composedPath?.() ?? [];
   for (const item of path.length ? path : [event.target]) {
     const target = item as HTMLElement | null;

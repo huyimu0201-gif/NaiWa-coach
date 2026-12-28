@@ -122,6 +122,7 @@ export function DashboardView(props: DashboardProps) {
   useEffect(() => {
     if (!ready) { setRemediation(null); return; }
     let alive = true;
+    setRemediation(null);
     studyApi.remediationQueue(course)
       .then(res => { if (alive) setRemediation(res); })
       .catch(() => { if (alive) setRemediation(null); });
@@ -194,7 +195,8 @@ export function DashboardView(props: DashboardProps) {
     if (nextLesson && !nextPath?.done) {
       const kMeta = nextLesson.knowledge_type ? KNOWLEDGE_TYPE_META[nextLesson.knowledge_type] : null;
       return {
-        eyebrow: `${budget} ${zh ? '分钟专注学习' : 'min focus'} · ${nextLesson.chapter}`,
+        // Match priority.py's default estimate for a new concept without timing history.
+        eyebrow: zh ? `本节预计约 6 分钟 · ${nextLesson.chapter}` : `About 6 min for this lesson · ${nextLesson.chapter}`,
         title: nextLesson.title,
         detail: kMeta
           ? (zh ? `${kMeta.zh}考点 · ${kMeta.strategyZh}` : `${kMeta.en} · ${kMeta.strategyEn}`)
@@ -292,7 +294,7 @@ export function DashboardView(props: DashboardProps) {
               <div className="nw-actions">
                 {onStartDemo && (
                   <button className="nw-btn primary" disabled={loadingDemo} onClick={onStartDemo} data-testid="today-demo-btn">
-                    <Sparkles />{zh ? '免配置体验示例课 (Atlas)' : 'Try sample course (Atlas)'}
+                    <Sparkles />{zh ? '体验数学示例课（Atlas）' : 'Try sample course (Atlas)'}
                   </button>
                 )}
                 <button className="nw-btn" onClick={refresh}>{zh ? '重试' : 'Retry'}</button>
@@ -304,7 +306,7 @@ export function DashboardView(props: DashboardProps) {
         <div className="nw-today-focus-column">
           {/* Time budget selector: 10 / 30 / 60 / 120 min */}
           <div className="nw-budget-bar" role="group" aria-label={zh ? '当下可用时间' : 'Available time right now'} data-testid="time-budget-picker">
-            <span className="nw-budget-label"><Clock3 size={15} />{zh ? '我现在有' : 'I have'}</span>
+            <span className="nw-budget-label"><Clock3 size={15} />{zh ? '今天可用时间' : 'I have'}</span>
             <div className="nw-segment">
               {TIME_BUDGETS.map(m => (
                 <button
@@ -371,6 +373,12 @@ export function DashboardView(props: DashboardProps) {
             </button>
           )}
 
+          <p className="nw-caption" data-testid="today-review-breakdown" aria-live="polite">
+            {loading || !remediation
+              ? (zh ? '待复习总数暂未更新' : 'Review total pending')
+              : zh ? `${dashboard.due_count + remediation.due_count} 项 = ${dashboard.due_count} 张到期闪卡 + ${remediation.due_count} 个待补救考点`
+                : `${dashboard.due_count + remediation.due_count} reviews = ${dashboard.due_count} due cards + ${remediation.due_count} topics to revisit`}
+          </p>
           <div className="nw-today-tracks">
           <section className="nw-sheet nw-capabilities nw-due-track" data-testid="today-due-track">
             <div className="nw-cap-head">
@@ -411,7 +419,7 @@ export function DashboardView(props: DashboardProps) {
               </ul>
             ) : (
               <p className="nw-caption">
-                {zh ? '独立通过核验或跨章盲测后，掌握的考点会出现在这里。'
+                {zh ? '学完一节 → 不看提示独立答对一道检测题 → 计入掌握。'
                   : 'Topics appear here after you pass an independent check or a blind test.'}
               </p>
             )}
@@ -483,7 +491,7 @@ export function DashboardView(props: DashboardProps) {
             {onStartDemo && !courses.some(c => c.is_demo) && (
               <div className="nw-today-demo-row">
                 <button type="button" className="nw-btn quiet" disabled={loadingDemo} onClick={onStartDemo} data-testid="today-demo-btn">
-                  <Sparkles size={15} />{zh ? '免配置进入内置体验课 (Atlas)' : 'Try built-in demo course (Atlas)'}
+                  <Sparkles size={15} />{zh ? '体验数学示例课（Atlas）' : 'Try built-in demo course (Atlas)'}
                 </button>
               </div>
             )}

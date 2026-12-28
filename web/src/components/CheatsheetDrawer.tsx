@@ -198,16 +198,18 @@ export function CheatsheetDrawer({
       maxWidthClass="max-w-5xl"
       containerClassName="cheatsheet-drawer-overlay"
       dimmerClassName="no-print"
-      panelClassName="cheatsheet-drawer-print pt-20 sm:pt-24"
+      panelClassName="cheatsheet-drawer-print"
     >
             {/* Header */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-5 py-3.5">
-              <div className="flex flex-wrap items-center gap-2.5">
+            <div className="no-print flex items-start justify-between gap-2 border-b border-[var(--line)] px-5 py-3.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                 <h2 className="text-base font-bold text-[var(--ink)]">
                   {lang === 'zh' ? 'A4 考前速查表与导出中心' : 'A4 Cheatsheet & Exports'}
                 </h2>
                 <span className="rounded-full bg-[var(--tint)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                  {sheet?.print_layout
+                  {lang === 'zh'
+                    ? `${sheet?.print_layout?.paper ?? 'A4'} ${(sheet?.print_layout?.columns ?? 3) === 3 ? '三' : sheet?.print_layout?.columns}栏 · ${sheet?.print_layout?.margin_mm ?? 8} 毫米`
+                    : sheet?.print_layout
                     ? `${sheet.print_layout.paper} · ${sheet.print_layout.columns} col · ${sheet.print_layout.margin_mm}mm`
                     : 'A4 · 3 col · 8mm'}
                 </span>
@@ -257,9 +259,9 @@ export function CheatsheetDrawer({
                 data-testid="cheatsheet-close-btn"
                 onClick={onClose}
                 aria-label={lang === 'zh' ? '关闭速查表' : 'Close'}
-                className="inline-flex size-8 items-center justify-center rounded-xl text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
               >
-                <X className="size-4" />
+                <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
               </button>
             </div>
 

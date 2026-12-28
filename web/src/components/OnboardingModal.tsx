@@ -36,17 +36,17 @@ export function OnboardingModal(p: OnboardingModalProps) {
         <h2>{zh ? '从一小节开始' : 'Start with one lesson'}</h2>
         <p>{zh ? '选几份课件，奶蛙会按章节整理好。可以先读讲义，也可以从最想练的一道题开始。'
           : 'Choose some class materials to organize them into lessons. Read the notes or try a question.'}</p>
-        <p>{zh ? '没有资料也没关系。先试试下面的离线示例课，阅读和答题都不用连接 AI。'
+        <p>{zh ? '没有资料也没关系。先试试下面的离线示例课，示例会加入课程列表，阅读和答题都不用连接 AI。'
           : 'No materials? Try an offline lesson. Reading and practice work without AI.'}</p>
         <div className="nw-actions">
           <button className="nw-btn" onClick={p.onStartAtlasDemo} disabled={p.loadingDemo} data-testid="onboarding-atlas-btn">
-            <BookOpen />{zh ? '数学示例课' : 'Math lesson'}
+            <BookOpen />{zh ? '数学示例课（Atlas）' : 'Math lesson'}
           </button>
           {p.onStartSentinelDemo && <button className="nw-btn" disabled={p.loadingDemo} onClick={p.onStartSentinelDemo}>
             {zh ? '信息安全示例课' : 'Security lesson'}
           </button>}
           {p.hasAtlasDemo && <button className="nw-btn quiet" data-testid="onboarding-clear-atlas-btn" onClick={p.onClearAtlasDemo} disabled={p.loadingDemo}>
-            {zh ? '移除数学示例课' : 'Remove math sample'}
+            {zh ? '移除数学示例课（Atlas）' : 'Remove math sample'}
           </button>}
         </div>
       </article>

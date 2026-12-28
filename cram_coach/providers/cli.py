@@ -1,7 +1,7 @@
 """Process-level safeguards for trusted executables. No shell, minimal environment."""
 
 from contextlib import contextmanager
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import codecs
 import errno
@@ -102,7 +102,6 @@ PRESETS = {
         "--mode",
         "plan",
         "--disable-slash-commands",
-        "--no-server",
         "--input-format",
         "stream-json",
         "--output-format",
@@ -492,7 +491,12 @@ def _agy_args(output):
         args.extend(["--mode", "plan"])
     if not args:
         return ()
-    args.extend(f for f in ("--disable-slash-commands", "--no-server") if has(f))
+    if has("--disable-slash-commands"):
+        args.append("--disable-slash-commands")
+    # Sandboxed print turns can attach to an existing AGY server. Keep older
+    # plan-only launchers isolated when they offer an embedded server.
+    if not has("--sandbox") and has("--no-server"):
+        args.append("--no-server")
     return (
         *args,
         "--input-format",
@@ -1147,6 +1151,7 @@ def invoke(
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         ready = bytearray()
         ready_lock = threading.Lock()
+        readable = threading.Event()
         received_at = 0.0
 
         def read(pipe):
@@ -1163,6 +1168,7 @@ def invoke(
                         if not ready:
                             received_at = time.monotonic()
                         ready.extend(chunk)
+                    readable.set()
             return bytes(output)
 
         def flush(final=False):
@@ -1174,7 +1180,7 @@ def invoke(
                 if (
                     not final
                     and ready
-                    and not ready.endswith(b"\n")
+                    and b"\n" not in ready
                     and time.monotonic() - received_at < 0.003
                 ):
                     return
@@ -1200,9 +1206,12 @@ def invoke(
                     terminate()
                     terminate = None
                 if pending:
-                    done, pending = wait(
-                        pending, timeout=0.025, return_when=FIRST_EXCEPTION
-                    )
+                    # Pipe data is available long before a reader future ends.
+                    # Wake on each write, with a bounded wait for stop/exit.
+                    readable.wait(0.025)
+                    readable.clear()
+                    done = {f for f in pending if f.done()}
+                    pending -= done
                     for future in done:
                         future.result()
                 else:
@@ -1773,13 +1782,14 @@ class CliSubprocessProvider:
                         stream = _DoubaoOutput() if doubao else None
                         text = call(plain)
                 # A helper may briefly keep the empty Windows cwd open.
-                if os.name == "nt" and helper:
+                if os.name == "nt" and helper and not cancel.is_set():
                     for _ in range(10):
                         try:
                             cwd.rmdir()
                             break
                         except PermissionError:
-                            time.sleep(0.05)
+                            if cancel.wait(0.05):
+                                break
                 if cancel.is_set():
                     raise Failed("Cancelled")
                 if frames:

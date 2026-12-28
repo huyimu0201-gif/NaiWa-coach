@@ -38,7 +38,7 @@ export function Postponed({ queue, lang, titles }: Props) {
                 month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: queue.timezone,
               })}</span>}</div>
             <div><time dateTime={item.scheduled_for}>{item.scheduled_for}</time> · {item.continuation && (zh ? '续做 ' : 'Continue ')}
-              {item.remaining_minutes} min {item.outside_exam_window && <b>{zh ? '超出考期' : 'Past deadline'}</b>}</div>
+              {item.remaining_minutes} {zh ? '分钟' : 'min'} {item.outside_exam_window && <b>{zh ? '超出考期' : 'Past deadline'}</b>}</div>
           </li>)}
       </ol>
       {limit < queue.postponed.length && <button className="nw-link" onClick={() => setLimit(n => n + 12)}>{zh ? '查看更多顺延项' : 'More deferred work'}</button>}
@@ -76,11 +76,11 @@ function CalendarPage({ queue, titles, lang, cram }: Props) {
     <p>{zh ? '按每天 ' + plan.minutes + ' 分钟推演，可展开查看当天分配。' : 'Based on ' + plan.minutes + ' min per day. Expand any date for details.'}</p>
     {plan.plan.slice(week, week + 7).map(day => <details key={day.date} className="nw-day">
       <summary><time dateTime={day.date}>{day.date}</time>
-        <span>{day.learn + day.sprint + day.reinforce} min</span><ChevronDown /></summary>
-      <p>{zh ? '新学 ' : 'New '}{day.learn} · {zh ? '巩固 ' : 'Review '}{day.reinforce} · {zh ? '冲刺 ' : 'Sprint '}{day.sprint} · {zh ? '留白 ' : 'Free '}{day.reserve} min</p>
+        <span>{day.learn + day.sprint + day.reinforce} {zh ? '分钟' : 'min'}</span><ChevronDown /></summary>
+      <p>{zh ? '新学 ' : 'New '}{day.learn} · {zh ? '巩固 ' : 'Review '}{day.reinforce} · {zh ? '冲刺 ' : 'Sprint '}{day.sprint} · {zh ? '留白 ' : 'Free '}{day.reserve} {zh ? '分钟' : 'min'}</p>
       {day.items?.map((item, i) => <p key={itemKey(item) + '-' + i}>
-        {item.continuation && (zh ? '续做 · ' : 'Resume · ')}{titleOf(item, titles, zh)} · {item.minutes} min
-        {item.first_step_only && (zh ? ' · 余 ' : ' · Remaining ') + item.remaining_minutes + ' min'}</p>)}
+        {item.continuation && (zh ? '续做 · ' : 'Resume · ')}{titleOf(item, titles, zh)} · {item.minutes} {zh ? '分钟' : 'min'}
+        {item.first_step_only && (zh ? ' · 余 ' : ' · Remaining ') + item.remaining_minutes + (zh ? ' 分钟' : ' min')}</p>)}
     </details>)}
     {(plan.plan.length > 7 || offset > 0 || plan.plan_more) && <div className="nw-actions">
       <button className="nw-btn" disabled={cursor === 0} onClick={() => setCursor(n => Math.max(0, n - 7))}>{zh ? '上页' : 'Previous'}</button>

@@ -106,6 +106,18 @@
   background-position: 0 0;
   background-size: 22px 22px;
 }
+.nw-ink [data-ink="0"] { background: #144572; }
+.nw-ink [data-ink="1"] { background: #ad2b49; }
+.nw-ink [data-ink="2"] { background: #086455; }
+.nw-paper .nw-canvas { scroll-margin-top: var(--bar-height); }
+/* Transform the rendered ink only. Saved strokes keep their original colors across themes. */
+:root:is([data-theme="obsidian"], [data-theme="warm"]) .nw-scratch:has(.nw-paper[data-trace="false"]) {
+  .nw-paper {
+    background-color: #17232e;
+    background-image: radial-gradient(circle, #354756 1px, transparent 1.25px);
+  }
+  .nw-canvas canvas, .nw-ink span { filter: invert(1) hue-rotate(180deg) brightness(1.15); }
+}
 .nw-paper img { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: contain; pointer-events: none; }
 .nw-paper .nw-canvas { position: relative; }
 .nw-figure { padding: 0; background: transparent; border: none; }

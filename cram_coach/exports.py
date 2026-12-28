@@ -7,12 +7,24 @@ import json
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from . import content_hygiene as hygiene
 from . import media, memory, outline, papers, sprint
 from .db import connect
 from .engine import citation
 
 _FORMULA = re.compile(r"[=≈≠≤≥∑∫]|公式|定理|\\(?:frac|sum|int)\b")
 _SYMBOL = re.compile(r"[a-zA-Z]+|[\u3400-\u9fff]{2,5}")
+_MISTAKE_LABELS = {
+    "no_idea": ("无从下手", "No idea"),
+    "forgot_formula": ("公式遗忘", "Forgot formula"),
+    "wrong_method": ("方法选错", "Wrong method"),
+    "calc_error": ("计算粗心", "Calculation error"),
+    "misread": ("审题漏条件", "Misread"),
+    "guessed": ("蒙对回炉", "Guessed"),
+    "too_slow": ("会做但太慢", "Too slow"),
+    "flagged": ("标疑", "Flagged"),
+}
+_TAG_ALIASES = {"calculation": "calc_error", "omission": "misread", "uncertain": "guessed"}
 
 
 def _refs(db, course, page_id, qid=None):
@@ -61,16 +73,43 @@ def _mistakes(db, course):
         images = media.for_card(db, course, r["card_id"])
         result.append(dict(r, media=images))
     for item in result:
-        key = {
-            "calculation": "calc_error",
-            "omission": "misread",
-            "uncertain": "guessed",
-        }.get(item["tag"], item["tag"])
+        key = _TAG_ALIASES.get(item["tag"], item["tag"])
         item["tip"] = memory.ADVICE.get(key, "圈出错因对应的条件，再对照原题核验。")
     return sorted(result, key=lambda x: -x["frequency"])
 
 
-def print_sheet(db, course, *, reindex=True):
+def sheet_pitfalls(items, en=False):
+    result = {}
+    for item in items:
+        cite = item["cite"]
+        stem = " ".join(hygiene.without_citations(hygiene.clean(item["stem"])).split())
+        if hygiene.empty_page(stem) or not hygiene.balanced(stem):
+            stem = hygiene.LOW_CONFIDENCE if not en else "Check the source page"
+        fingerprint = (hygiene.key(stem), hygiene.key(cite))
+        if fingerprint in result:
+            previous = result[fingerprint]
+            previous["frequency"] = max(previous["frequency"], item["frequency"])
+            if item.get("kind") == "mock":
+                previous["kind"] = "mock"
+            previous["media"] = list({
+                image["id"]: image for image in previous["media"] + item["media"]
+            }.values())
+            continue
+        tag = _TAG_ALIASES.get(item["tag"], item["tag"])
+        correction = hygiene.without_citations(hygiene.clean(item["correction"]))
+        if hygiene.empty_page(correction) or not hygiene.balanced(correction):
+            correction = ""
+        result[fingerprint] = dict(
+            stem=stem, correction=correction, cite=cite, page_id=item.get("page_id"),
+            tag=_MISTAKE_LABELS.get(tag, _MISTAKE_LABELS["flagged"])[en],
+            frequency=item["frequency"], media=item["media"], kind=item.get("kind", "mistake"),
+            tip="" if en else memory.ADVICE.get(tag, "圈出错因对应的条件，再对照原题核验。"),
+        )
+    return list(result.values())
+
+
+def print_sheet(db, course, *, reindex=True, en=False):
+    from .mock_exam import cheatsheet_entries
     from .verification import Pool
 
     if reindex:
@@ -87,28 +126,36 @@ def print_sheet(db, course, *, reindex=True):
     ):
         cid, pid = row["concept_id"], row["page_id"]
         row = pool.sanitize(db, [dict(row, id=pid)])[0]
+        cite = citation(row)
+        anchor = hygiene.without_citations(hygiene.clean(row["anchor"]))
+        if hygiene.empty_page(anchor) or not hygiene.balanced(anchor):
+            anchor = ""
         base = dict(
             concept_id=cid,
-            chapter=row["chapter"],
-            title=row["title"],
+            chapter=hygiene.clean(row["chapter"]),
+            title=hygiene.without_citations(hygiene.clean(row["title"])),
             page_id=pid,
-            cite=citation(row),
-            anchor=row["anchor"],
+            cite=cite,
+            anchor=anchor,
             media=[] if pid in pool.pages else media.for_page(db, course, pid),
         )
         topics.setdefault(cid, base)
         if papers.sealed(db, pid):
             continue
-        for line in [row["anchor"] or "", *(row["body"] or "").splitlines()]:
+        for line in [anchor, *hygiene.clean(row["body"]).splitlines()]:
+            line = hygiene.without_citations(line)
             text = re.sub(r"^(?:Anchor|公式)\s*[:：]\s*", "", line.strip(), flags=re.I)
+            fingerprint = (hygiene.key(text), hygiene.key(cite))
             if (
                 not 2 <= len(text) <= 240
                 or not _FORMULA.search(text)
-                or re.search(r"\?|？|参考答案|解析|^(?:Q|Answer|Analysis):", text, re.I)
-                or (cid, text) in seen
+                or not hygiene.balanced(text)
+                or hygiene.kind(text) != "body"
+                or re.search(r"参考答案|解析", text)
+                or fingerprint in seen
             ):
                 continue
-            seen.add((cid, text))
+            seen.add(fingerprint)
             formulas.append(dict(base, formula=text))
     # Prefer pairs sharing notation, backed by different chapters. Bound the
     # candidate pool so the work stays linear for very large courses.
@@ -144,7 +191,7 @@ def print_sheet(db, course, *, reindex=True):
         print_layout=dict(paper="A4", columns=3, margin_mm=8),
         formulas=formulas,
         confusion_matrix=matrix,
-        pitfalls=_mistakes(db, course)[:50],
+        pitfalls=sheet_pitfalls([*_mistakes(db, course), *cheatsheet_entries(db, course)], en)[:50],
     )
 
 

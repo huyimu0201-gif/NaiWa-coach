@@ -356,7 +356,7 @@ export function LittleTutorOverlay({
       {/* Independent Slide-Over Drawer (z-65 — SourcePane modal sits above at z-78, fixing P1-16!) */}
       <AnimatePresence>
         {drawerOpen ? (
-          <div className={cn('fixed inset-0 flex justify-end pointer-events-none', zClass)}>
+          <div className={cn('fixed inset-0 flex justify-end pointer-events-none nw-drawer-frame', zClass)}>
             <div
               className="pointer-events-auto fixed inset-0 bg-black/25"
               onClick={() => setDrawerOpen(false)}
@@ -367,7 +367,7 @@ export function LittleTutorOverlay({
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="glass-panel pointer-events-auto relative z-10 flex h-full w-full max-w-md flex-col pt-20 sm:pt-24"
+              className="glass-panel pointer-events-auto relative z-10 flex h-full w-full max-w-md flex-col"
             >
               <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
                 <div className="min-w-0">
@@ -385,9 +385,9 @@ export function LittleTutorOverlay({
                   type="button"
                   onClick={() => setDrawerOpen(false)}
                   aria-label={lang === 'zh' ? '关闭小助教' : 'Close Little Tutor'}
-                  className="rounded-lg p-1.5 text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
                 >
-                  <X className="size-4" />
+                  <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
                 </button>
               </div>
 

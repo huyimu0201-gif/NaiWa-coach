@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiPost } from '@/lib/api';
-import { MEMORY_LAYER_META } from '@/lib/i18n';
+import { MEMORY_LAYER_META, MISTAKE_TAGS, mistakeTagLabel } from '@/lib/i18n';
 import { matchesMemoryFilter } from '@/lib/v5Helpers';
 import type {
   Lang,
@@ -31,6 +31,24 @@ import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
 import { playSound } from '@/lib/prismSound';
 import { DirectionAwareTabs } from '@/components/ui/MagicPrimitives';
 import { toast } from '@/components/ui/sonner';
+
+const kindLabels: Record<string, string> = {
+  student_reply: '课堂回答', followup: '课堂追问', review: '复习记录', attempt: '答题记录', ungraded: '未评分作答', manual: '手动添加',
+  style: '讲解风格', analogy: '类比偏好', live_miss: '课堂抽查未通过', feynman_miss: '复述有遗漏',
+  ...Object.fromEntries(MISTAKE_TAGS.map(({ tag, zh }) => [tag, zh])),
+};
+
+function memoryText(item: MemoryItem, lang: Lang) {
+  if (lang !== 'zh' || item.kind !== 'review') return item.text;
+  return item.text.replace(/^(复习卡 \d+ · 掌握度 \d+ · )(\w+)/,
+    (_, prefix, tag) => prefix + mistakeTagLabel(tag, lang));
+}
+
+function localTime(value: string, lang: Lang) {
+  // SQLite CURRENT_TIMESTAMP is UTC without an offset.
+  const date = new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value) ? value.replace(' ', 'T') + 'Z' : value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en');
+}
 
 export function MemoryDrawer({
   open,
@@ -72,7 +90,7 @@ export function MemoryDrawer({
 
   const conceptTitle = (cid: number | null) => {
     if (cid === null) return null;
-    return outline?.concepts.find((c) => c.id === cid)?.title ?? `#${cid}`;
+    return outline?.concepts.find((c) => c.id === cid)?.title ?? (lang === 'zh' ? `考点 ${cid}` : `#${cid}`);
   };
 
   const fetchMemories = useCallback(
@@ -117,7 +135,7 @@ export function MemoryDrawer({
     if (layer === 'L3' && !l3Ack) {
       toast.warning(
         lang === 'zh'
-          ? '请先确认 L3 偏好将对所有课程可见'
+          ? '请先确认跨课偏好将对所有课程可见'
           : 'Please acknowledge L3 preferences are visible across all courses',
       );
       return;
@@ -150,7 +168,7 @@ export function MemoryDrawer({
     if (!clean) return;
     if (item.layer === 'L3' && !editL3Ack) {
       toast.warning(
-        lang === 'zh' ? '请确认修改后的 L3 偏好对所有课程可见' : 'Please confirm global L3 visibility',
+        lang === 'zh' ? '请确认修改后的跨课偏好对所有课程可见' : 'Please confirm global L3 visibility',
       );
       return;
     }
@@ -194,7 +212,7 @@ export function MemoryDrawer({
       playSound(updated.mastered ? 'crystal' : 'pebble');
       toast.success(
         updated.mastered
-          ? lang === 'zh' ? '已标记攻克（退出提示上下文）' : 'Marked mastered'
+          ? lang === 'zh' ? '已攻克，之后讲解时不再提醒' : 'Marked mastered'
           : lang === 'zh' ? '已恢复至活跃弱点' : 'Restored to active',
       );
     } catch (err) {
@@ -247,19 +265,18 @@ export function MemoryDrawer({
       overlayId="memory-drawer"
       testId="memory-drawer"
       maxWidthClass="max-w-2xl"
-      panelClassName="pt-20 sm:pt-24"
     >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-3.5">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2 break-all">
                 <Brain className="size-4 text-[var(--accent)]" />
                 <div>
                   <h2 className="text-base font-bold text-[var(--ink)]">
-                    {lang === 'zh' ? '三层分域学情记忆档案' : '3-Layer Learning Memory'}
+                    {lang === 'zh' ? '学情记忆' : '3-Layer Learning Memory'}
                   </h2>
                   <div className="text-[11px] text-[var(--mute)]">
                     {lang === 'zh'
-                      ? `当前课程：${course} · L1/L2 严格本课隔离 · L3 显式跨课共享`
+                      ? `${course} · 只有你主动添加的讲解偏好会在其他课程中使用`
                       : `Course: ${course} · L1/L2 isolated · L3 shared globally`}
                   </div>
                 </div>
@@ -268,9 +285,9 @@ export function MemoryDrawer({
                 type="button"
                 onClick={onClose}
                 aria-label={lang === 'zh' ? '关闭记忆档案' : 'Close memory drawer'}
-                className="rounded-lg p-1.5 text-[var(--mute)] hover:bg-[var(--side)] cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
               >
-                <X className="size-4" />
+                <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
               </button>
             </div>
 
@@ -279,7 +296,7 @@ export function MemoryDrawer({
               <DirectionAwareTabs
                 layoutGroupId="memory-layer-tabs"
                 value={layer}
-                onValueChange={setLayer}
+                onValueChange={value => { setLayer(value); setKindFilter(''); }}
                 tabs={(['L1', 'L2', 'L3'] as MemoryLayer[]).map((l) => ({
                   id: l,
                   label: lang === 'zh' ? MEMORY_LAYER_META[l].zh : MEMORY_LAYER_META[l].en,
@@ -304,13 +321,18 @@ export function MemoryDrawer({
                     ))}
                   </select>
                 ) : null}
-                <input
-                  type="text"
+                <select
+                  aria-label={lang === 'zh' ? '按分类筛选' : 'Filter by type'}
                   value={kindFilter}
                   onChange={(e) => setKindFilter(e.target.value)}
-                  placeholder={lang === 'zh' ? '分类 kind...' : 'kind...'}
-                  className="w-24 rounded-xl border border-[var(--line)] bg-[var(--card)] px-2 py-1 text-[11px] text-[var(--ink)]"
-                />
+                  className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-2 py-1 text-[11px] text-[var(--ink)]"
+                >
+                  <option value="">{lang === 'zh' ? '全部分类' : 'All types'}</option>
+                  {(layer === 'L3' ? ['style', 'analogy'] : layer === 'L2'
+                    ? ['manual', 'live_miss', 'feynman_miss', ...MISTAKE_TAGS.map(m => m.tag)]
+                    : ['manual', 'review', 'attempt', 'ungraded', 'student_reply', 'followup', 'live_miss', 'feynman_miss']).map(kind =>
+                    <option key={kind} value={kind}>{lang === 'zh' ? kindLabels[kind] : kind}</option>)}
+                </select>
                 <select
                   aria-label={lang === 'zh' ? '状态筛选' : 'Filter status'}
                   value={masteredFilter}
@@ -335,11 +357,11 @@ export function MemoryDrawer({
                   <AlertTriangle className="size-4 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-bold">
-                      {lang === 'zh' ? '全局共享作用域：该偏好对所有课程可见' : 'Global Scope: Visible to ALL Courses'}
+                      {lang === 'zh' ? '所有课程都能使用这些偏好' : 'Global Scope: Visible to ALL Courses'}
                     </div>
                     <p className="text-[11px] text-[var(--ink)]/85">
                       {lang === 'zh'
-                        ? 'L3 仅保存你主动填写的讲解风格（style）或类比偏好（analogy）。切勿在此处写入单科题目或隐私内容。'
+                        ? '这里只保存你主动填写的讲解风格或类比偏好。切勿在此处写入单科题目或隐私内容。'
                         : 'L3 stores only explicit explanation style or analogy preferences shared across all courses.'}
                     </p>
                   </div>
@@ -350,10 +372,10 @@ export function MemoryDrawer({
                   <span>
                     {layer === 'L1'
                       ? lang === 'zh'
-                        ? `本课隔离 · 记录「${course}」的复习、作答与导师互动证据轨迹。`
+                        ? `这里只记录「${course}」的复习、答题和课堂互动。`
                         : `Course-isolated trace of reviews, attempts, and tutor events for ${course}.`
                       : lang === 'zh'
-                        ? `本课隔离 · 按考点与错因自动聚合「${course}」的活跃弱点（已攻克条目退出提示上下文）。`
+                        ? `按考点和错因汇总「${course}」的薄弱处。标为已攻克后，讲解时不再提醒。`
                         : `Course-isolated aggregated weaknesses for ${course}.`}
                   </span>
                 </div>
@@ -366,8 +388,8 @@ export function MemoryDrawer({
                     <Plus className="size-3.5 text-[var(--accent)]" />
                     <span>
                       {layer === 'L3'
-                        ? lang === 'zh' ? '新增跨课共享偏好 (L3)' : 'Add Global Preference (L3)'
-                        : lang === 'zh' ? `新增 ${layer} 记忆条目` : `Add ${layer} Entry`}
+                        ? lang === 'zh' ? '新增跨课偏好' : 'Add Global Preference (L3)'
+                        : lang === 'zh' ? `新增${MEMORY_LAYER_META[layer].zh}` : `Add ${layer} Entry`}
                     </span>
                   </span>
                   {layer === 'L3' ? (
@@ -376,8 +398,8 @@ export function MemoryDrawer({
                       onChange={(e) => setNewL3Kind(e.target.value as 'style' | 'analogy')}
                       className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-1 text-[11px] text-[var(--ink)]"
                     >
-                      <option value="style">{lang === 'zh' ? '讲解风格 (style)' : 'Style'}</option>
-                      <option value="analogy">{lang === 'zh' ? '类比偏好 (analogy)' : 'Analogy'}</option>
+                      <option value="style">{lang === 'zh' ? '讲解风格' : 'Style'}</option>
+                      <option value="analogy">{lang === 'zh' ? '类比偏好' : 'Analogy'}</option>
                     </select>
                   ) : (
                     <select
@@ -451,7 +473,7 @@ export function MemoryDrawer({
                 </div>
               ) : items.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[var(--line)] p-8 text-center text-[var(--mute)]">
-                  {lang === 'zh' ? `当前 ${layer} 层暂无记忆条目` : `No entries in ${layer}`}
+                  {lang === 'zh' ? `暂无${MEMORY_LAYER_META[layer].zh}` : `No entries in ${layer}`}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -484,11 +506,11 @@ export function MemoryDrawer({
                                   : 'bg-[var(--tint)] text-[var(--accent)]',
                               )}
                             >
-                              {item.layer} · {item.kind}
+                              {lang === 'zh' ? kindLabels[item.kind] ?? '课堂互动' : item.kind}
                             </span>
                             {item.layer === 'L2' ? (
                               <span className="rounded-full bg-[var(--danger-tint)] px-2 py-0.5 font-mono font-semibold text-[var(--danger)]">
-                                ×{item.count}
+                                {lang === 'zh' ? `出现 ${item.count} 次` : `×${item.count}`}
                               </span>
                             ) : null}
                             {cTitle ? (
@@ -497,7 +519,7 @@ export function MemoryDrawer({
                               </span>
                             ) : null}
                             <span className="font-mono text-[10px] text-[var(--mute)]">
-                              rev {item.revision}
+                              {lang === 'zh' ? '版本' : 'rev'} {item.revision}
                             </span>
                           </div>
 
@@ -524,7 +546,7 @@ export function MemoryDrawer({
                               type="button"
                               onClick={() => {
                                 setEditingId(item.id);
-                                setEditText(item.text);
+                                setEditText(memoryText(item, lang));
                                 setEditL3Ack(false);
                               }}
                               aria-label={lang === 'zh' ? '编辑记忆' : 'Edit'}
@@ -583,18 +605,18 @@ export function MemoryDrawer({
                           </div>
                         ) : (
                           <div className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--ink)]">
-                            {item.text}
+                            {memoryText(item, lang)}
                           </div>
                         )}
 
                         <div className="text-[10px] font-mono text-[var(--mute)]">
-                          {item.updated_at} UTC
+                          {localTime(item.updated_at, lang)}
                         </div>
 
                         {histOpen ? (
                           <div className="rounded-xl border border-[var(--line)] bg-[var(--paper)]/75 p-2.5 space-y-1.5">
                             <div className="text-[10px] font-semibold text-[var(--mute)]">
-                              {lang === 'zh' ? '版本修订历史 (memory_history)' : 'Revision History'}
+                              {lang === 'zh' ? '历史版本' : 'Revision History'}
                             </div>
                             {hist?.loading && hist.items.length === 0 ? (
                               <Loader2 className="size-3.5 animate-spin text-[var(--mute)]" />
@@ -610,10 +632,10 @@ export function MemoryDrawer({
                                     className="rounded-lg border border-[var(--line)]/70 bg-[var(--card)] px-2.5 py-1.5 text-[11px] space-y-0.5"
                                   >
                                     <div className="flex justify-between font-mono text-[10px] text-[var(--mute)]">
-                                      <span>rev {h.revision} · {h.mastered ? 'mastered' : 'active'}</span>
-                                      <span>{h.updated_at}</span>
+                                      <span>{lang === 'zh' ? `版本 ${h.revision} · ${h.mastered ? '已攻克' : '待巩固'}` : `rev ${h.revision} · ${h.mastered ? 'mastered' : 'active'}`}</span>
+                                      <span>{localTime(h.updated_at, lang)}</span>
                                     </div>
-                                    <div className="text-[var(--ink)]">{h.text}</div>
+                                    <div className="text-[var(--ink)]">{memoryText(h, lang)}</div>
                                   </div>
                                 ))}
                                 {hist?.next ? (

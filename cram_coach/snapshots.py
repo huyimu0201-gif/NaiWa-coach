@@ -413,7 +413,7 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
             # Keep defaults for known extensions missing from old archives,
             # while rejecting every unexpected column.
             optional = {
-                "courses": ("study_mode", "old_syllabus", "remaining_hours", "baseline", "goal", "focus"),
+                "courses": ("study_mode", "old_syllabus", "remaining_hours", "baseline", "goal", "focus", "intake_prompt_day"),
                 "questions": ("pending_hint",),
                 "attempts": ("assisted",),
                 "concepts": ("assessed", "lesson_passed"),

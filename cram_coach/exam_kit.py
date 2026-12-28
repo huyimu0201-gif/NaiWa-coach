@@ -28,25 +28,7 @@ CSP = (
 
 
 def _sheet(db, course, mode):
-    structured = exports.print_sheet(db, course)
-    lines = engine.sheet_lines(db, course, mode, engine.mistakes(db, course), False)
-    seen = set(lines)
-    for item in structured["formulas"]:
-        line = f"{item['formula']} {item['cite']}"
-        if line not in seen:
-            lines.append(line)
-            seen.add(line)
-    for pair in structured["confusion_matrix"]:
-        sides = [pair["left"], pair["right"]]
-        lines.append(
-            "易混对照 · "
-            + " ↔ ".join(f"{s['anchor'] or s['title']} {s['cite']}" for s in sides)
-        )
-    for item in structured["pitfalls"]:
-        lines.append(
-            f"易错 × {item['frequency']} · {item['stem']} {item['cite']}\n{item['tip']}"
-        )
-    return lines
+    return engine.sheet_lines(db, course, mode, False, exports.print_sheet(db, course))
 
 
 def _weaknesses(db, course):

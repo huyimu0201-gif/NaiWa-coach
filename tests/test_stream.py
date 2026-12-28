@@ -89,3 +89,56 @@ def test_write_only(web, monkeypatch):
     assert saved["has_api_key"] and value not in str(saved)
     assert value not in str(api("settings"))
     assert not api("save", values={}, api_key="")["has_api_key"]
+
+
+def test_live_disconnect_while_waiting_for_first_token_and_reconnect(web, monkeypatch):
+    url, api = web
+    stopped = Event()
+
+    def slow(data, cancel, on_delta, **params):
+        if cancel.wait(5):
+            stopped.set()
+        on_delta("late")
+        return {"text": "late"}
+
+    monkeypatch.setattr("cram_coach.web.model", slow)
+    key = api("start", task="tutor_live")["job"]
+    endpoint = url + "/events/" + key + "?format=sse"
+    with urlopen(endpoint, timeout=3) as stream:
+        assert stream.readline() == b"event: status\n"
+        assert event(stream)["state"] == "running"
+    # A page refresh may immediately reclaim the same still-running turn.
+    with urlopen(endpoint, timeout=3) as stream:
+        assert stream.readline() == b"event: status\n"
+        assert event(stream)["state"] == "running"
+        assert not stopped.wait(0.8)
+        assert api("poll", job=key)["state"] == "running"
+    assert stopped.wait(2)
+    assert api("poll", job=key) == {"state": "cancelled"}
+
+
+def test_stop_interrupts_idle_live_subprocess(web, monkeypatch):
+    import sys
+    from cram_coach.providers import cli
+
+    url, api = web
+    reaped = Event()
+
+    def slow(data, cancel, on_delta, **params):
+        try:
+            cli.invoke(
+                [sys.executable, "-u", "-c", "import time; print('ready'); time.sleep(20)"],
+                b"", data, cli.environment([]), 10, cancel, on_delta=on_delta,
+            )
+        except cli.Failed as error:
+            if error.code == "cancelled":
+                reaped.set()
+        return {"text": "late"}
+
+    monkeypatch.setattr("cram_coach.web.model", slow)
+    key = api("start", task="tutor_live")["job"]
+    with urlopen(url + "/events/" + key, timeout=3) as stream:
+        assert event(stream)["delta"].strip() == "ready"
+        assert api("cancel", job=key) == {"state": "cancelled"}
+        assert event(stream) == {"state": "cancelled"}
+        assert reaped.wait(2)

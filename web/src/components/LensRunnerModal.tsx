@@ -210,7 +210,7 @@ export function LensRunnerModal({
           res = await onRunAsyncJob<LensRunResponse>(
             'lens_run',
             payload,
-            `${activeLens?.title ?? idToRun} · ${course}`,
+            `${activeLens?.title ?? (lang === 'zh' ? '认知透镜' : idToRun)} · ${course}`,
           );
         } else {
           res = await apiPost<LensRunResponse>('lens_run', { ...payload, offline: true });
@@ -340,7 +340,7 @@ export function LensRunnerModal({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h2 className="truncate text-sm sm:text-base font-bold text-[var(--ink)]">
-                      {activeLens?.title ?? lensId}
+                      {activeLens?.title ?? (lang === 'zh' ? '认知透镜' : lensId)}
                     </h2>
                     {isSocratic && probeRound > 0 ? (
                       <span
@@ -355,8 +355,8 @@ export function LensRunnerModal({
                   </div>
                   <div className="truncate text-[11px] text-[var(--mute)]">
                     {latest?.topic || activeLens?.summary || course}
-                    {target?.conceptId ? ` · #C${target.conceptId}` : ''}
-                    {target?.questionId ? ` · #Q${target.questionId}` : ''}
+                    {target?.conceptId ? ` · ${lang === 'zh' ? '考点 ' : '#C'}${target.conceptId}` : ''}
+                    {target?.questionId ? ` · ${lang === 'zh' ? '题目 ' : '#Q'}${target.questionId}` : ''}
                   </div>
                 </div>
               </div>
@@ -501,7 +501,7 @@ export function LensRunnerModal({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--mute)]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-[var(--accent)]">
-                            {activeLens?.title ?? entry.res.lens_id}
+                            {lenses.find(lens => lens.id === entry.res.lens_id)?.title ?? (lang === 'zh' ? '认知透镜' : entry.res.lens_id)}
                           </span>
                           {entry.res.compare_target ? (
                             <span className="rounded-full bg-[var(--tint)] px-2 py-0.5 font-medium text-[var(--accent)]">

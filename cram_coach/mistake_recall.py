@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from . import adaptive_checks, engine, learning_evidence
+from . import engine, learning_evidence
 
 
 def record(
@@ -42,7 +42,16 @@ def record(
     )
 
 
-def _card(db, course, cid, lesson, state=None):
+def at_boundary(lesson, turns):
+    """Reloading a live question must not turn a new miss into a prerequisite."""
+    return (
+        lesson.get("pending_teach")
+        or lesson["phase"] == "complete"
+        or (len(turns) == 1 and turns[0]["meta"].get("phase") == "handout")
+    )
+
+
+def _card(db, course, cid, lesson, state=None, *, exclude_check=None):
     if (state or learning_evidence.states(db, course).get(cid, {})).get(
         "verified_mastery"
     ):
@@ -64,6 +73,8 @@ def _card(db, course, cid, lesson, state=None):
         None,
     )
     if missed:
+        if missed["check_id"] == exclude_check:
+            return
         item = next(
             (c for c in lesson["checks"] if c["check_id"] == missed["check_id"]), None
         )
@@ -97,7 +108,7 @@ def _card(db, course, cid, lesson, state=None):
     if not options and (len(answer) > 22 or len(engine.points(answer)) > 1):
         point = engine.points(answer)[0]
         stem = f"{stem[:120]}\n「{point[:160]}」是否属于本题的得分要点？"
-        options, answer = "A. 是\nB. 否", "A"
+        options = "A. 是\nB. 否"
     return dict(
         id=row["id"],
         tag=row["tag"],
@@ -106,14 +117,13 @@ def _card(db, course, cid, lesson, state=None):
         cue=cue,
         label=learning_evidence.TAGS.get(row["tag"], ("", ""))[0],
         occurred_at=row["occurred_at"],
-        answer=answer,
     )
 
 
-def pending(db, course, cid, lesson, state=None):
-    card = _card(db, course, cid, lesson, state)
+def pending(db, course, cid, lesson, state=None, *, exclude_check=None):
+    card = _card(db, course, cid, lesson, state, exclude_check=exclude_check)
     if card:
-        return {k: v for k, v in card.items() if k not in ("answer", "occurred_at")}
+        return {k: v for k, v in card.items() if k != "occurred_at"}
 
 
 def respond(db, course, cid, lesson, args):
@@ -124,10 +134,9 @@ def respond(db, course, cid, lesson, args):
         or args["recall_id"] != card["id"]
     ):
         raise ValueError("Refresh stale recall")
-    skipped = args["intent"] == "recall_skip"
-    if not skipped and not adaptive_checks.matches(
-        dict(format="term", answer=card["answer"]), engine.required(args.get("message"))
-    ):
-        return False
+    # One ungraded reflection per miss. Never require an exact answer to
+    # continue, or promote the learner's choice to a mastery event.
+    if args["intent"] == "recall_answer":
+        engine.required(args.get("message"))
     lesson["recalled_at"] = card["occurred_at"]
     return True

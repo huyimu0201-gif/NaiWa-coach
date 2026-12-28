@@ -126,6 +126,7 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
   const [order, setOrder] = useState<Record<string, number[]>>({});
   const [offset, setOffset] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const lastScrolledSelected = useRef<number | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -182,9 +183,32 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
     if (query || !rows.selected) return;
     for (const group of groups.all) for (const section of group.sections) {
       const i = section.concepts.findIndex(c => c.id === rows.selected);
-      if (i >= 0) { setOffset(Math.floor((section.start + i) / PAGE_SIZE) * PAGE_SIZE); return; }
+      if (i >= 0) {
+        setOffset(Math.floor((section.start + i) / PAGE_SIZE) * PAGE_SIZE);
+        const chapterKey = `chapter:${group.title}`;
+        setClosed(current => {
+          if (!current[chapterKey] && !current[section.key]) return current;
+          return { ...current, [chapterKey]: false, [section.key]: false };
+        });
+        return;
+      }
     }
   }, [rows.selected, query, groups]);
+
+  useEffect(() => {
+    if (query || !rows.selected || lastScrolledSelected.current === rows.selected) return;
+    const container = list.current;
+    if (!container || typeof requestAnimationFrame !== 'function') return;
+    const targetId = rows.selected;
+    const raf = requestAnimationFrame(() => {
+      const el = container.querySelector<HTMLElement>(`[data-testid="outline-concept-${targetId}"]`);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        lastScrolledSelected.current = targetId;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [rows.selected, offset, closed, query]);
   const visible = useMemo(() => groups.all.map(chapter => ({
     ...chapter, sections: chapter.sections.filter(s => s.start < offset + PAGE_SIZE && s.start + s.concepts.length > offset),
   })).filter(c => c.sections.length), [groups, offset]);
@@ -274,11 +298,11 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
         })}
       </div>
       <div className="study-tree-tools">
-        <button type="button" className="study-quiet" onClick={onIndex}>
-          <RefreshCw size={14} aria-hidden />{zh ? '重新分章' : 'Re-index'}
+        <button type="button" className="study-quiet" data-testid="outline-reindex-local" onClick={onIndex}>
+          <RefreshCw size={14} aria-hidden />{zh ? '在本机重新分章' : 'Re-index locally'}
         </button>
-        <button type="button" className="study-quiet" onClick={onMerge}>
-          <Wand2 size={14} aria-hidden />{zh ? 'AI 整理章节' : 'Organize with AI'}
+        <button type="button" className="study-quiet" data-testid="outline-reindex-ai" onClick={onMerge}>
+          <Wand2 size={14} aria-hidden />{zh ? '用 AI 建议章节' : 'Suggest with AI'}
         </button>
       </div>
     </div>

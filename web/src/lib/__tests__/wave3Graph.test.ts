@@ -1,7 +1,13 @@
 import { expect, test } from 'bun:test';
 import { defaultStep, formulaMarkup, tracePrompt, traceQuestions, traceTopics } from '../graphTrace';
 import type { TraceQuestion, TraceStep } from '../graphTrace';
-import type { GraphNodeData } from '../types';
+import type { GraphNodeData, GraphResponse } from '../types';
+import {
+  buildFocusedSubgraph,
+  buildMindMapTree,
+  defaultExpandedChapters,
+  pickDefaultFocusId,
+} from '../../components/PrerequisiteMap';
 
 function question(kind: TraceQuestion['kind'], id: number, missed = false): TraceQuestion {
   return {
@@ -56,4 +62,69 @@ test('prompts are local, multilingual and safe with old mistake tags', () => {
   expect(tracePrompt('forgot_formula', 'en')).toContain('formula');
   expect(tracePrompt('misread', 'zh')).toContain('范围');
   expect(tracePrompt('__proto__', 'zh')).toBe(tracePrompt(null, 'zh'));
+});
+
+function makeGraph(count: number): GraphResponse {
+  const nodes: GraphNodeData[] = Array.from({ length: count }, (_, idx) => {
+    const id = idx + 1;
+    const ch = `第 ${Math.floor(idx / 7) + 1} 章`;
+    return {
+      id,
+      chapter: ch,
+      title: `考点 ${id}`,
+      stars: (id % 3) + 1,
+      mastery_level: id % 5,
+      tutor_step: 0,
+      tutor_completed: id % 4 === 0,
+      fsrs_due_count: id === 10 ? 2 : 0,
+      status: id === 10 ? 'weak' : id % 4 === 0 ? 'mastered' : id % 3 === 0 ? 'learning' : 'unstarted',
+    };
+  });
+  const edges = [
+    { source: 1, target: 10 },
+    { source: 2, target: 10 },
+    { source: 10, target: 11 },
+    { source: 10, target: 12 },
+    { source: 11, target: 20 },
+  ];
+  return { nodes, edges, mermaid: 'flowchart TD\nn1["考点 1"]', markmap_md: '# 课程' };
+}
+
+test('focused prerequisite graph defaults to active weak node and 1-hop neighborhood on 53-node courses', () => {
+  const graph = makeGraph(53);
+  const defaultFocus = pickDefaultFocusId(graph);
+  expect(defaultFocus).toBe(10);
+  expect(pickDefaultFocusId(graph, 20)).toBe(20);
+
+  const sub = buildFocusedSubgraph(graph, defaultFocus);
+  expect(sub.focus?.id).toBe(10);
+  expect(sub.prereqs.map((n) => n.id)).toEqual([1, 2]);
+  expect(sub.dependents.map((n) => n.id)).toEqual([11, 12]);
+  expect(sub.nodes.map((n) => n.id)).toEqual([1, 2, 10, 11, 12]);
+  expect(sub.edges).toHaveLength(4);
+  expect(sub.edges.some((e) => e.source === 11 && e.target === 20)).toBe(false);
+});
+
+test('horizontal mind map builds left-to-right tree with collapsible chapters and mastery leaves', () => {
+  const graph = makeGraph(53);
+  const initialExpanded = defaultExpandedChapters(graph);
+  expect(initialExpanded.length).toBeGreaterThanOrEqual(2);
+  expect(initialExpanded.length).toBeLessThanOrEqual(3);
+  expect(initialExpanded).toContain('第 2 章');
+
+  const tree = buildMindMapTree(graph, '网络安全监管', new Set(initialExpanded), true);
+  const root = tree.nodes.find((n) => n.type === 'mindRoot')!;
+  const chapters = tree.nodes.filter((n) => n.type === 'mindChapter');
+  const leaves = tree.nodes.filter((n) => n.type === 'mindLeaf');
+
+  expect(root.position.x).toBe(0);
+  expect(chapters.length).toBe(8);
+  expect(chapters.every((c) => c.position.x > root.position.x)).toBe(true);
+  expect(leaves.length).toBeGreaterThan(0);
+  expect(leaves.every((l) => l.position.x > chapters[0].position.x)).toBe(true);
+  expect(tree.edges.every((e) => e.type === 'default')).toBe(true);
+
+  const collapsed = buildMindMapTree(graph, '网络安全监管', new Set(), true);
+  expect(collapsed.nodes.filter((n) => n.type === 'mindLeaf')).toHaveLength(0);
+  expect(collapsed.expandedCount).toBe(0);
 });

@@ -46,8 +46,7 @@ export function VaulDrawerShell({
   const reduced = Boolean(useReducedMotion());
   const [prefs] = usePrismPrefs();
   const instant = reduced || prefs.motion === 'off';
-  const floating = side === 'right' && (overlayId === 'settings-drawer' ||
-    overlayId === 'import-drawer' || overlayId === 'offline-bridge-modal');
+  const floating = side === 'right';
   const quiet = prefs.motion !== 'standard';
 
   const alignClass =

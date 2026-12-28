@@ -952,6 +952,7 @@ export interface TutorResponse extends ModelOutcome {
     can_generate?: boolean;
     can_reveal: boolean;
     bank_size: number;
+    bank_remaining?: number;
     can_draw_bank?: boolean;
     strategy?: LiveStrategy;
     verified_mastery?: boolean;
@@ -961,6 +962,8 @@ export interface TutorResponse extends ModelOutcome {
     study_state?: StudyState;
     holdout_remaining?: number;
   };
+  local_exhausted?: boolean;
+  pool_count?: number;
   phase?: 'intuition' | 'variant' | 'graded' | string;
   step_name: string;
   pages: number[];

@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, BookOpen, Brain, CalendarCheck2, Camera, ChevronDown, CircleHelp,
   ClipboardCheck, FileSpreadsheet, FolderPlus, GraduationCap, LibraryBig, Menu,
-  MoreHorizontal, Network, Palette, PanelLeftOpen, Search, Settings2, Smartphone,
+  BookOpenText, MoreHorizontal, Network, Palette, PanelLeftOpen, Search, Settings2, Smartphone,
   Sparkles, Wrench,
 } from 'lucide-react';
+import { DemoReturn } from './DemoReturn';
 import { DynamicIsland } from './DynamicIsland';
 import { StudyModeSwitch } from './StudyControls';
 import { FocusControl, TopUtilities } from './TopUtilities';
@@ -35,6 +36,7 @@ type Props = {
   onChangeStudyMode?: (mode: NonNullable<CourseInfo['study_mode']>) => Promise<void>;
   onNavigate: (v: MainView, tab?: 'courses' | 'backups' | 'trash') => void;
   onBack?: () => void;
+  backLabel?: string;
   onPocket?: () => void;
   jobs: ReturnType<typeof useJobController>;
   children: ReactNode;
@@ -57,7 +59,7 @@ const RAIL_LANES = [
 export function WorkspaceFrame(props: Props) {
   const {
     lang, course, courses, zen, inWorkspace, theme, onToggleLang, onTheme, archived,
-    onHome, onNavigate, onBack, view, courseLocked, dueCount, remediationCount = 0,
+    onHome, onNavigate, onBack, backLabel, view, courseLocked, dueCount, remediationCount = 0,
     onSelectCourse, jobs, liveActivity, modelStatus, modelReady, onOpenReview,
   } = props;
   const ui = useWorkspace();
@@ -100,6 +102,14 @@ export function WorkspaceFrame(props: Props) {
   }, [menu, ui]);
   useEffect(() => { setMenu(null); }, [view, course, inWorkspace]);
 
+  useEffect(() => ui.focusRequested.subscribe(() => {
+    if (ui.focusRequested.get()) {
+      ui.focusRequested.set(false);
+      setMenu('focus');
+    }
+  }), [ui]);
+  const courseLabel = zh && course === 'Atlas' && courses.some(c => c.name === course && c.is_demo)
+    ? '数学示例课（Atlas）' : course;
   const enabled = !!course && !courseLocked;
   const search = () => ui.panel.set({ kind: 'command' });
   const newImport = () => ui.panel.set({ kind: 'importer', tab: 'import' });
@@ -145,7 +155,9 @@ export function WorkspaceFrame(props: Props) {
               type="button"
               key={lane.id}
               aria-current={current ? 'page' : undefined}
-              title={lane.shortcut ? `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}` : (zh ? lane.hintZh : lane.hintEn)}
+              title={lane.id === 'practice' && zh && !archived
+                ? `${reviewBadge} 项 = ${dueCount} 张到期闪卡 + ${remediationCount} 个待补救考点 · Alt+3`
+                : lane.shortcut ? `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}` : (zh ? lane.hintZh : lane.hintEn)}
               aria-keyshortcuts={lane.shortcut}
               data-testid={`nav-${lane.id}`}
               aria-label={label}
@@ -175,7 +187,7 @@ export function WorkspaceFrame(props: Props) {
             data-testid="rail-more-tools"
             aria-expanded={toolsOpen}
             disabled={courseLocked}
-            title={zh ? '更多工具 (速查表、图谱、识图、记忆、透镜、手机配对)' : 'More tools'}
+            title={zh ? '更多工具 (速查表、图谱、识图、记忆、透镜、手机配对、使用手册)' : 'More tools'}
             onClick={() => setToolsOpen((v) => !v)}
           >
             <Wrench />
@@ -212,6 +224,10 @@ export function WorkspaceFrame(props: Props) {
               )}
               <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('lanPairing')} onClick={() => ui.panel.set({ kind: 'lanPairing' })}>
                 <Smartphone /><span>{zh ? '手机配对' : 'Phone sync'}</span>
+              </button>
+              <button type="button" className="nw-rail-tool-btn" aria-keyshortcuts="F1" title={zh ? '使用手册 · F1' : 'Manual · F1'}
+                onMouseEnter={() => warmOverlay('manual')} onClick={() => { setMenu(null); ui.manualOpen.set(true); }}>
+                <BookOpenText /><span>{zh ? '使用手册' : 'Manual'}</span>
               </button>
             </div>
           )}
@@ -280,7 +296,9 @@ export function WorkspaceFrame(props: Props) {
                 type="button"
                 className="nw-btn quiet nw-back-btn"
                 data-testid="topbar-back"
-                onClick={() => onBack ? onBack() : nav(primaryActive)}
+                title={backLabel || (zh ? '返回上一页' : 'Back')}
+                aria-label={backLabel || (zh ? '返回' : 'Back')}
+                onClick={() => onBack ? onBack() : nav(primaryActive === view ? 'dashboard' : primaryActive)}
               >
                 <ArrowLeft />
                 <span>{zh ? '返回' : 'Back'}</span>
@@ -291,13 +309,13 @@ export function WorkspaceFrame(props: Props) {
                 <button
                   type="button"
                   aria-expanded={menu === 'course'}
-                  data-testid="course-switcher"
+                  data-testid="course-switcher" title={courseLabel} aria-label={courseLabel}
                   className="nw-course-trigger"
                   onClick={() => toggle('course')}
                   disabled={courseLocked}
                 >
                   <GraduationCap />
-                  <span>{course}</span>
+                  <span>{courseLabel}</span>
                   <ChevronDown />
                 </button>
                 {menu === 'course' && (
@@ -312,7 +330,7 @@ export function WorkspaceFrame(props: Props) {
                           aria-pressed={c.name === course}
                           onClick={() => { setMenu(null); void onSelectCourse(c.name); }}
                         >
-                          <span>{c.name}</span>
+                          <span title={c.name}>{zh && c.is_demo && c.name === 'Atlas' ? '数学示例课（Atlas）' : c.name}</span>
                           <small>{c.status === 'archived' ? (zh ? '已归档' : 'Archived') : c.exam}</small>
                         </button>
                       ))}
@@ -327,6 +345,7 @@ export function WorkspaceFrame(props: Props) {
                 )}
               </div>
             )}
+            {!courseLocked && <DemoReturn course={course} courses={courses} lang={lang} onSelectCourse={onSelectCourse} />}
             {course && !archived && !courseLocked && props.onChangeStudyMode &&
               <StudyModeSwitch key={course} lang={lang} disabled={liveActivity}
                 mode={courses.find(c => c.name === course)?.study_mode ?? 'cram'}
@@ -345,7 +364,7 @@ export function WorkspaceFrame(props: Props) {
           model={modelStatus}
           modelReady={modelReady}
           hasCourse={enabled && !archived}
-          courseName={course || undefined}
+          courseName={courseLabel || undefined}
           due={enabled && !archived ? dueCount : 0}
           remediation={enabled && !archived ? remediationCount : 0}
           onExam={() => nav('mock')}

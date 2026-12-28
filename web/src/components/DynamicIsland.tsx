@@ -92,11 +92,11 @@ function useActivityFlash(due: number, model?: string) {
 }
 
 function conciseModelLabel(model?: string, ready?: boolean, zh = true): string {
-  if (!model) return ready ? (zh ? '模型就绪' : 'Ready') : (zh ? '本地讲义就绪' : 'Local notes ready');
+  if (!model) return ready ? (zh ? '模型就绪' : 'Ready') : (zh ? 'AI 尚未连接' : 'AI not connected');
   const trimmed = model.trim();
   const tail = trimmed.split(' · ').at(-1)?.trim() || trimmed;
   if (!ready && /未连接|离线|仅使用本地|not connected|offline/i.test(trimmed)) {
-    return zh ? '本地讲义就绪' : 'Local notes';
+    return zh ? 'AI 尚未连接' : 'AI not connected';
   }
   return tail;
 }
@@ -123,7 +123,7 @@ export function DynamicIsland({
           : mood === 'done' || mood === 'model' ? 'done'
             : 'idle';
   const beamState = mood === 'active' ? 'running' : mood === 'paused' ? 'paused' : 'idle';
-  const isModelOnline = modelReady ?? Boolean(model && !/未连接|离线|仅使用本地|not connected|offline/i.test(model));
+  const isModelOnline = modelReady === true;
   const shortModel = conciseModelLabel(model, isModelOnline, zh);
 
   const idleLabel = zh ? '奶蛙引擎' : 'NaiWa Engine';
@@ -149,18 +149,19 @@ export function DynamicIsland({
     : mood === 'idle' ? (
       isModelOnline
         ? shortModel
-        : hasCourse ? (zh ? '本地讲义就绪' : 'Local notes ready') : shortModel
+        : hasCourse ? (zh ? '离线讲义可用' : 'Local notes ready') : shortModel
     )
     : undefined;
 
   const statusTag = locked ? (zh ? '闭卷锁屏中' : 'Closed exam')
-    : mood === 'active' ? (zh ? 'AI 运行中' : 'Active')
+    : live ? (zh ? 'AI 讲解中' : 'Teaching live')
     : mood === 'paused' ? (zh ? '任务已暂停' : 'Paused')
     : isModelOnline ? (zh ? 'AI 已就绪' : 'AI ready')
-    : (zh ? '本地离线模式' : 'Offline mode');
+    : model?.startsWith('AI ') ? model.replace(/^AI 老师 · /, 'AI ')
+    : (zh ? 'AI 尚未连接' : 'AI not connected');
 
   const courseCue = hasCourse
-    ? (zh ? '本地讲义就绪' : 'Courseware ready')
+    ? (zh ? '离线讲义可用' : 'Courseware ready')
     : (zh ? '待导入课程' : 'No course open');
 
   return (
@@ -218,7 +219,7 @@ export function DynamicIsland({
         >
           <div className="nw-island-status-bar">
             <span className="nw-island-status-pill">
-              <span className="nw-island-status-dot" data-ready={isModelOnline || mood === 'active'} aria-hidden="true" />
+              <span className="nw-island-status-dot" data-ready={isModelOnline || live} aria-hidden="true" />
               {statusTag}
             </span>
             <span className="nw-island-course-cue" title={courseName || courseCue}>
@@ -303,7 +304,7 @@ export function DynamicIsland({
                 <Layers /><span>{zh ? '到期复习' : 'Due cards'}</span><b>{due}</b><ArrowRight />
               </button>}
               {remediation > 0 && <button type="button" onClick={() => onReview('remediation')}>
-                <ShieldAlert /><span>{zh ? '错题攻坚' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
+                <ShieldAlert /><span>{zh ? '卡壳补救' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
               </button>}
             </div>
           )}

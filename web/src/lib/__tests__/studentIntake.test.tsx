@@ -94,6 +94,9 @@ it('defaults to local organization, shows no upfront plan, and locks an explicit
     expect(html).toContain('用 AI 编排课程');
     expect(html).not.toContain('import-exam-date');
     expect(html).not.toContain('import-daily-hours');
+    expect(html.indexOf('导入目标')).toBeGreaterThan(-1);
+    expect(html.indexOf('导入目标')).toBeLessThan(html.indexOf('data-testid="drawer-dropzone"'));
+    expect(html).toContain(appendTo ? '追加资料' : '新建课程并导入');
     if (appendTo) {
       expect(html).toContain('追加到「B」');
       expect(html).not.toContain('data-testid="import-name"');

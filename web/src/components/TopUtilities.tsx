@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Check, CircleHelp, Headphones, Languages, Maximize2, Minimize2, Moon, Palette,
+  Check, CircleHelp, Timer, Languages, Maximize2, Minimize2, Moon, Palette,
   Pause, Play, RotateCcw, Sun, Volume2, VolumeX,
 } from 'lucide-react';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -94,10 +94,11 @@ export function FocusControl({ lang, open, toggle }: { lang: Lang; open: boolean
   };
   return <div className="nw-pop-anchor" data-menu="focus">
     <button type="button" data-testid="island-focus-toggle" className="nw-btn quiet nw-focus-trigger"
-      aria-expanded={open} onClick={toggle} title={zh ? '专注计时与环境音' : 'Focus timer and sounds'}
-      aria-label={zh ? '专注计时' : 'Focus timer'}>
-      <Headphones />
-      {timer.status !== 'idle' ? <span>{formatClock(timer.remaining)}</span> : <span className="nw-wide">{zh ? '专注' : 'Focus'}</span>}
+      aria-expanded={open} onClick={toggle} title={zh ? '专注计时与环境声' : 'Focus timer and sounds'}
+      aria-label={zh ? '专注计时与环境声' : 'Focus timer'}>
+      <Timer />
+      <span className="nw-focus-label">{zh ? '专注计时与环境声' : 'Focus timer and sounds'}</span>
+      {timer.status !== 'idle' && <span>{formatClock(timer.remaining)}</span>}
       {noise !== 'off' && <Volume2 />}
     </button>
     {open && <section className="nw-popover nw-focus" data-testid="island-focus-panel">
@@ -105,7 +106,7 @@ export function FocusControl({ lang, open, toggle }: { lang: Lang; open: boolean
       <div className="nw-pref-line">
         <strong>{formatClock(timer.remaining)}</strong>
         <div className="nw-segment">
-          {([25, 50] as const).map(m => <button key={m} aria-pressed={timer.minutes === m} onClick={() => focusTimer.start(m)}>{m} min</button>)}
+          {([25, 50] as const).map(m => <button key={m} aria-pressed={timer.minutes === m} onClick={() => focusTimer.start(m)}>{m} {zh ? '分钟' : 'min'}</button>)}
         </div>
       </div>
       <div className="nw-actions">

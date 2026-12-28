@@ -93,7 +93,8 @@ def test_rubric_and_sheets(session):
     opened = run("cheatsheet", mode="open", format="md")["content"]
     closed = run("cheatsheet", mode="closed", format="html")["content"]
     assert "(atlas.md p.17)" in opened and "omission" not in opened
-    assert "omission" in closed and "&lt;i&gt;" in closed and "<i>" not in closed
+    assert "取样" in closed and "omission" not in closed
+    assert "&lt;i&gt;" not in closed and "<i>" not in closed
     assert run("variant")["label"] == ADAPTED
 
 

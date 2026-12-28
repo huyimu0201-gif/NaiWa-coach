@@ -100,24 +100,30 @@
 }
 .nw-sheet {
   position: relative;
+  isolation: isolate;
+  z-index: 0;
   min-width: 0;
   background:
-    linear-gradient(170deg, color-mix(in srgb, var(--specular-rim) 22%, transparent), transparent 34%),
+    linear-gradient(170deg, color-mix(in srgb, var(--specular-rim) 20%, transparent), transparent 34%),
     var(--desk-glass);
-  backdrop-filter: blur(18px) saturate(1.32);
-  -webkit-backdrop-filter: blur(18px) saturate(1.32);
+  backdrop-filter: blur(12px) saturate(1.24);
+  -webkit-backdrop-filter: blur(12px) saturate(1.24);
   border-radius: 18px;
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-card);
   transition: border-color 180ms var(--ease-out), box-shadow 200ms var(--ease-out);
 }
-/* Avoid double backdrop-filter inside nested glass panels for 60fps on Windows iGPUs */
-:is(.nw-sheet, .nw-popover, .glass-drawer) .nw-sheet {
+/* Confine card rims strictly inside their isolated card stacking context below menus/popovers/drawers */
+.nw-card, .nw-focus-hero { isolation: isolate; z-index: 0; }
+.nw-prism-rim-cv, .prism-rim-cv { z-index: 2; }
+/* Avoid double/redundant backdrop-filter inside nested glass panels & heavy scroll/canvas sheets for 60fps */
+:is(.nw-sheet, .nw-popover, .glass-drawer, .nw-drawer-frame, .nw-graph, .study-space, .nw-catalog-rows, .nw-course-pop) .nw-sheet,
+.nw-sheet:is(.nw-graph-map, .nw-graph-index, .nw-mindmap, .nw-paths, .nw-trace, .nw-mermaid) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   background:
     linear-gradient(170deg, color-mix(in srgb, var(--specular-rim) 14%, transparent), transparent 38%),
-    color-mix(in srgb, var(--card) 86%, transparent);
+    color-mix(in srgb, var(--card) 90%, transparent);
 }
 :where(.nw-btn, .nw-icon, .nw-pill, .nw-tabs button, .nw-segment button, .nw-nav button,
     .nw-search, .nw-brand, .nw-course-trigger, .nw-course-option) {
@@ -303,7 +309,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-more-pop { width: min(252px, 88vw); padding: 8px; gap: 2px; }
 .nw-more-actions { display: grid; gap: 2px; }
 .nw-more-actions .nw-btn { width: 100%; justify-content: start; padding-inline: 10px; color: var(--ink); }
-.nw-more-focus .nw-focus-trigger { width: 100%; justify-content: start; padding-inline: 10px; color: var(--ink); }
+.nw-more-focus .nw-focus-trigger { flex-wrap: wrap; width: 100%; justify-content: start; padding-inline: 10px; color: var(--ink); }
 .nw-bar .nw-small-nav, .nw-bar .nw-mobile-search { display: none; }
 [data-zen=true] .nw-bar :is(.nw-small-nav,.nw-mobile-search) { display: flex; }
 .nw-course { min-width: 0; }
@@ -350,13 +356,14 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-pop-anchor, .nw-activity { position: relative; display: flex; align-items: center; }
 .nw-popover {
   position: absolute; top: calc(100% + 8px); right: 0; width: min(332px, 92vw); max-height: calc(100dvh - var(--bar-height) - 16px);
+  z-index: 44; isolation: isolate;
   display: grid; gap: 14px;
   background:
-    linear-gradient(172deg, color-mix(in srgb, var(--specular-rim) 22%, transparent), transparent 36%),
+    linear-gradient(172deg, color-mix(in srgb, var(--specular-rim) 20%, transparent), transparent 36%),
     var(--desk-glass-raised);
   color: var(--ink);
-  backdrop-filter: blur(28px) saturate(1.50);
-  -webkit-backdrop-filter: blur(28px) saturate(1.50);
+  backdrop-filter: blur(18px) saturate(1.36);
+  -webkit-backdrop-filter: blur(18px) saturate(1.36);
   border-radius: 18px; padding: 16px; border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-popover, var(--shadow-island));
   overflow: auto; overscroll-behavior: contain; font-size: 14px; transform-origin: top right;
@@ -498,8 +505,8 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   z-index: -1; left: 50%; top: -1px; right: auto; translate: -50% 0; transform-origin: top center;
   border-radius: 24px; padding: 58px 14px 14px; gap: 10px;
   background: var(--island-face);
-  backdrop-filter: blur(30px) saturate(1.52);
-  -webkit-backdrop-filter: blur(30px) saturate(1.52);
+  backdrop-filter: blur(20px) saturate(1.38);
+  -webkit-backdrop-filter: blur(20px) saturate(1.38);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--glass-border));
   box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-popover, var(--shadow-island));
 }
@@ -615,22 +622,24 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
    clicks outside the sheet. No interactive controls float above the dialog. */
 .nw-drawer-frame {
   --frame-gap: clamp(10px, 1.35vw, 22px);
+  isolation: isolate;
   padding: calc(var(--bar-height) + 4px) var(--frame-gap) var(--frame-gap);
 }
 .nw-drawer-frame .nw-drawer-scrim {
-  background: color-mix(in srgb, #071712 26%, transparent);
-  backdrop-filter: blur(7px) saturate(.8);
+  background: color-mix(in srgb, #071712 28%, transparent);
+  backdrop-filter: blur(6px) saturate(.84);
   mask-image: linear-gradient(transparent calc(var(--bar-height) - 6px), #000 calc(var(--bar-height) + 12px));
 }
 .nw-drawer-frame .glass-drawer {
   overflow: clip;
+  isolation: isolate;
   border-radius: 24px;
   background:
-    radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--desk-amber) 20%, transparent), transparent 48%),
-    radial-gradient(ellipse at 100% 25%, color-mix(in srgb, var(--desk-mint) 28%, transparent), transparent 62%),
-    color-mix(in srgb, var(--side) 84%, transparent);
-  backdrop-filter: blur(30px) saturate(1.42);
-  -webkit-backdrop-filter: blur(30px) saturate(1.42);
+    radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--desk-amber) 18%, transparent), transparent 48%),
+    radial-gradient(ellipse at 100% 25%, color-mix(in srgb, var(--desk-mint) 24%, transparent), transparent 62%),
+    color-mix(in srgb, var(--side) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(1.32);
+  -webkit-backdrop-filter: blur(20px) saturate(1.32);
   border: 1px solid color-mix(in srgb, var(--specular-rim) 48%, var(--glass-border));
   box-shadow: inset 0 1px 0 var(--specular-rim), 0 22px 84px -22px #0615135e, var(--shadow-island);
   transform-origin: right 28%;
@@ -777,7 +786,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   .nw-bar :is(.nw-nav-pop,.nw-course-pop) { left: 10px; right: auto; }
   .nw-course-trigger svg:first-child, .nw-tabs svg { display: none; }
   .nw-activity .nw-jobs { position: absolute; top: -1px; right: auto; left: 50%; }
-  .nw-focus-trigger > span { display: none; }
+  .nw-focus-trigger > span:not(.nw-focus-label) { display: none; }
   .nw-pill { padding-inline: 8px; }
   .nw-page { padding-top: 18px; }
   .nw-tabs { gap: 14px; }
@@ -810,4 +819,18 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   .nw-shell, .nw-rail, .nw-bar, .nw-activity, .nw-sheet, .nw-popover, .nw-drawer-frame .glass-drawer { background: Canvas; }
   .nw-drawer-frame .glass-drawer { border-color: CanvasText; }
   .nw-coach-avatar { display: none; }
+}
+
+/* Gentle dark-theme secondary-text contrast boost (P3-02) while preserving smoked-glass depth */
+:root[data-theme="obsidian"] {
+  --mute: #b6cbd0;
+  --line: #2e4146;
+}
+:root[data-theme="warm"] {
+  --mute: #ddd0be;
+  --line: #493f35;
+}
+:root:is([data-theme="obsidian"], [data-theme="warm"]) .nw-shell :is(button, .nw-btn):disabled { opacity: .64; }
+:root:is([data-theme="obsidian"], [data-theme="warm"]) :is(.nw-nav-heading, .nw-theme-list button small, .nw-island-label small, .nw-island-footnote) {
+  color: color-mix(in srgb, var(--ink) 74%, var(--mute));
 }
