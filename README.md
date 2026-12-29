@@ -2,6 +2,8 @@
 
 [简体中文](README_CN.md) · [使用手册](使用手册.md) · [Agent guide](AGENT_GUIDE.md) · [GitHub](https://github.com/huyimu0201-gif/NaiWa-coach) · [MIT](LICENSE)
 
+https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
+
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
 [**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0-py3-none-any.whl) · [Source distribution](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0.tar.gz) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v6.3.0) · [中文升级指南](docs/V6_3_RELEASE.md)
