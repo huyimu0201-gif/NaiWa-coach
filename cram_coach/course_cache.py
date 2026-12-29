@@ -40,8 +40,8 @@ def ensure_schema(db):
         (
             "files pages questions concepts file_tiers source_roots attempts "
             "t0_mastery t0_events memories tutor_sessions srs_cards srs_parameters "
-            "study_resume mock_exams learning_state question_views verification_trials "
-            "study_feedback legal_cache"
+            "study_resume mock_exams learning_state learning_events question_views verification_trials "
+            "study_feedback legal_cache outline_positions tutor_drafts"
         ).split(),
         "{row}.course",
     )

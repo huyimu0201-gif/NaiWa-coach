@@ -2,11 +2,12 @@
 
 from collections import defaultdict
 from hashlib import sha256
+import json
 from pathlib import PurePosixPath
 import re
 from unicodedata import normalize
 
-from . import engine, ingest, material_tier, sprint, verification, vision
+from . import content_hygiene, engine, ingest, material_tier, sprint, verification, vision
 
 
 def ensure_schema(db):
@@ -30,7 +31,10 @@ _GENERIC = re.compile(
     r"步骤|先修|前置知识|锚点|第?\d+页|anchor|title|definition|example|answer|question|page|q",
     re.I,
 )
-_ISSUES = {"scan", "conflict", "duplicate", "version", "pending_review", "unverified"}
+_ISSUES = {
+    "scan", "conflict", "duplicate", "version", "pending_review", "unverified",
+    "stale_draft", "empty", "low_density", "erratum",
+}
 _EMPHASIS = re.compile(r"重点|必考|必背|必会|考点|key point|must[ -]know", re.I)
 
 
@@ -47,15 +51,23 @@ def _edition(name):
 
 def _compact(text):
     # Keep signs, decimal points and the case of symbols in scientific claims.
-    return "".join(normalize("NFKC", text or "").split()).rstrip("。；;")
+    return "".join(normalize("NFC", text or "").split()).rstrip("。；;")
 
 
 def _rows(db, course, pid=None):
     # Limit heuristic text analysis per page. Use only active, public folios.
     return db.execute(
-        """SELECT p.id,p.file_id,p.filename,p.num,p.ocr,substr(p.body,1,16384) body,
-           f.hash,t.tier,d.page_id IS NOT NULL AS draft,s.page_id IS NOT NULL AS sealed,
-           EXISTS(SELECT 1 FROM transcriptions v WHERE v.page_id=p.id) AS transcribed,
+        """SELECT p.id,p.file_id,p.filename,p.num,p.ocr,
+           CASE WHEN d.page_id IS NOT NULL OR ? IS NOT NULL THEN p.body
+                ELSE substr(p.body,1,16384) END AS body,
+           f.hash,t.tier,d.digest AS draft,d.provider AS draft_provider,d.text AS draft_text,
+           s.page_id IS NOT NULL AS sealed,
+           CASE WHEN d.page_id IS NOT NULL OR ? IS NOT NULL THEN (
+              SELECT group_concat(digest) FROM (
+                 SELECT i.digest FROM page_media m JOIN media i ON i.id=m.media_id
+                 WHERE m.page_id=p.id AND i.course=p.course ORDER BY i.digest
+              )) END AS images,
+           instr(p.body,?)>0 AS transcribed,
            (SELECT q.stem FROM questions q WHERE q.page_id=p.id AND q.parent IS NULL
                AND q.label='' ORDER BY q.id LIMIT 1) AS first_stem,
            x.file_id IS NULL AND s.page_id IS NULL
@@ -71,24 +83,47 @@ def _rows(db, course, pid=None):
         WHERE p.course=?"""
         + (" AND p.id=?" if pid is not None else "")
         + " ORDER BY p.id",
-        (course, pid) if pid is not None else (course,),
+        (pid, pid, ingest.OCR_LABEL, course) + ((pid,) if pid is not None else ()),
+    )
+
+
+def _digest(*parts):
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def _source(row):
+    # No database IDs here. A course restore may legitimately remap every ID.
+    return _digest(row["hash"], row["num"], row["body"], row["images"])
+
+
+def _current_draft(row):
+    return bool(
+        row["draft"] and row["draft"].startswith(_source(row) + ":")
+        and re.fullmatch(r"[\da-f]{64}:[\da-f]{64}", row["draft"])
     )
 
 
 def _page(row):
     name = _name(row["filename"])
-    body = (row["body"] or "").partition(ingest.OCR_LABEL)[0]
-    sparse = name.lower().endswith(".pdf") and sum(c.isalnum() for c in body) < 40
-    scan = not row["sealed"] and bool(row["ocr"] or sparse or row["transcribed"])
+    current = _current_draft(row)
+    state = content_hygiene.page_state(
+        row["body"], ocr=row["ocr"], sealed=row["sealed"], pending=current or row["transcribed"]
+    )
+    scan = state in ("scan", "pending_review")
     flags = ["scan", "unverified"] if scan else []
-    if row["draft"] or row["transcribed"]:
+    if state == "pending_review":
         flags.append("pending_review")
+    if state == "empty":
+        flags.extend(["empty", "unverified"])
+    if row["draft"] and not current:
+        flags.append("stale_draft")
     return dict(
         page_id=row["id"],
         file_id=row["file_id"],
         filename=name,
         num=row["num"],
         tier=row["tier"],
+        page_state=state,
         flags=flags,
         emphasized=False,
         can_transcribe=scan and bool(row["image_allowed"]),
@@ -98,7 +133,7 @@ def _page(row):
 def _claims(body):
     """Compare explicit key/value statements only. Never return their values."""
     for line in body.splitlines():
-        line = normalize("NFKC", line.strip(" \t#*-。"))
+        line = normalize("NFC", line.strip(" \t#*。"))
         if match := _CLAIM.fullmatch(line):
             key, value = map(_compact, match.groups())
             if key and value and not _GENERIC.fullmatch(key):
@@ -129,7 +164,7 @@ def _sources(db, course, assertions):
         source = files[fid]
         source["pages"] += 1
         source["scan_pages"] += int("scan" in page["flags"])
-        if row["sealed"] or row["ocr"]:
+        if page["page_state"] not in ("text", "low_density"):
             continue
         body = material_tier.public_text(row["body"])
         text = _compact(body)
@@ -192,7 +227,7 @@ def _audit(db, course, concept_id=None):
         answer = engine.reference(question)[0].strip()
         if answer:
             values = assertions["answer", key]
-            values.append((pid, (question["options"], normalize("NFKC", answer))))
+            values.append((pid, (question["options"], normalize("NFC", answer))))
             calc = engine.arithmetic(question["stem"])
             if calc and not engine.matches(answer, calc[1]):
                 values.append((pid, (question["options"], calc[1])))
@@ -225,6 +260,10 @@ def _audit(db, course, concept_id=None):
         version_files=sum(bool(f["related_file_ids"]) for f in files.values()),
         pending_review=sum("pending_review" in p["flags"] for p in pages.values()),
         unverified_pages=sum("unverified" in p["flags"] for p in pages.values()),
+        readable_pages=sum(p["page_state"] in ("text", "low_density") for p in pages.values()),
+        empty_pages=sum(p["page_state"] == "empty" for p in pages.values()),
+        low_density_pages=sum(p["page_state"] == "low_density" for p in pages.values()),
+        stale_drafts=sum("stale_draft" in p["flags"] for p in pages.values()),
     )
     return counts, pages, files, originals
 
@@ -294,7 +333,18 @@ def report(db, course, args):
         )
         pages = {pid: pages[pid] for (pid,) in ids if pid in pages}
         concept = _evidence(pages, node, originals)
-    matches = [p for p in pages.values() if not issue or issue in p["flags"]]
+    from .course_package import erratum_candidates
+
+    matches = [p for p in pages.values() if not issue or issue in p["flags"] or issue == p["page_state"]]
+    targets = pages if issue == "erratum" else [p["page_id"] for p in matches[offset : offset + limit]]
+    if targets:
+        for question in erratum_candidates(db, course, targets):
+            page = pages[question["page_id"]]
+            page.setdefault("errata", []).append(dict(
+                question_id=question["id"], stem=question["stem"][:240]
+            ))
+    if issue == "erratum":
+        matches = [p for p in pages.values() if p.get("errata")]
     selection = matches[offset : offset + limit]
     return dict(
         summary=counts,
@@ -320,12 +370,13 @@ def _scan(db, course, pid, args):
     return row
 
 
-def _draft(row, provider, text):
+def _draft(row, provider, text, revision):
     return dict(
         id=row["id"],
         num=row["num"],
         filename=_name(row["filename"]),
         status="pending_review",
+        draft_revision=revision,
         verified=False,
         label=ingest.OCR_LABEL,
         provider=provider,
@@ -334,48 +385,109 @@ def _draft(row, provider, text):
     )
 
 
+def _review(db, course, row, draft, args, cancel):
+    """A correction contributes public text only, never an automatic answer key."""
+    pid, revision = row["id"], args.get("draft_revision")
+    if not draft or revision != draft["draft_revision"]:
+        raise ValueError("Scan draft changed")
+    confirm = args["review"] == "confirm"
+    text = ""
+    if confirm:
+        value = args.get("text", draft["text"])
+        if not isinstance(value, str) or "\0" in value or len(value) > 100_000:
+            raise ValueError("Invalid transcript")
+        text, _ = ingest.transcript(value)
+        if content_hygiene.empty_page(content_hygiene.clean(text)) or ingest.OCR_LABEL in text:
+            raise ValueError("Invalid transcript")
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    current = _scan(db, course, pid, args)
+    if current != row:
+        raise ValueError("Page changed")
+    db.execute("DELETE FROM scan_drafts WHERE page_id=?", (pid,))
+    if confirm or row["transcribed"]:
+        # Legacy page_recognize appended its draft behind a visible delimiter.
+        # Keep the original text layer, even when the new transcript is rejected.
+        original = (row["body"] or "").partition(ingest.OCR_LABEL)[0].rstrip()
+        body = "\n".join(filter(None, (original, text if text != original else "")))
+        db.execute(
+            "UPDATE pages SET body=?,ocr=? WHERE id=? AND course=?",
+            (body, int(not confirm), pid, course),
+        )
+        db.execute("DELETE FROM page_maps WHERE page_id=?", (pid,))
+    if cancel.is_set():
+        db.rollback()
+        return dict(error="Cancelled")
+    return dict(
+        id=pid, num=row["num"], filename=_name(row["filename"]),
+        provider=draft["provider"], text=text, draft_revision=revision,
+        status="confirmed" if confirm else "rejected", verified=confirm,
+    )
+
+
 def transcribe(db, data, course, args, cancel):
     """Explicit single-page request. Recheck the source after unlocked model I/O."""
     pid = vision._id(args.get("id"))
+    review = args.get("review", "read")
+    if review not in ("read", "retry", "confirm", "reject"):
+        raise ValueError("Invalid scan review action")
     if type(args.get("offline", False)) is not bool:
         raise ValueError("Expected boolean offline")
     db.execute("BEGIN")
     row = _scan(db, course, pid, args)
-    cached = db.execute(
-        "SELECT provider,text FROM scan_drafts WHERE page_id=?", (pid,)
-    ).fetchone()
     if cancel.is_set():
         return dict(error="Cancelled")
-    if cached:
-        return _draft(row, *cached)
-    if not vision.scan_enabled(data, dict(args, recognize_scans=True)):
-        return vision._unavailable()
     image = vision._page_image(db, data, course, pid, None)
     if not image:
         return vision._unavailable("image_unavailable")
+    fingerprint = vision.image_digest(image)
+    digest = _source(row) + ":" + fingerprint
+    cached = db.execute(
+        """SELECT provider,text FROM scan_drafts
+           WHERE page_id=? AND digest IN (?,?)""",
+        (pid, digest, fingerprint),
+    ).fetchone()
+    if not cached and row["transcribed"] and not row["draft"]:
+        cached = db.execute(
+            "SELECT provider,text FROM transcriptions WHERE page_id=? AND digest=?",
+            (pid, fingerprint),
+        ).fetchone()
+    draft = _draft(row, *cached, _digest(digest, *cached)) if cached else None
+    if review in ("confirm", "reject"):
+        return _review(db, course, row, draft, args, cancel)
+    if draft and review == "read":
+        if row["draft"] == fingerprint:
+            # An image-only digest from older versions was verified against
+            # the real image above. Bind it to the full current source now.
+            db.execute(
+                "UPDATE scan_drafts SET digest=? WHERE page_id=? AND digest=?",
+                (digest, pid, fingerprint),
+            )
+        return draft
+    if not vision.scan_enabled(data, dict(args, recognize_scans=True)):
+        return vision._unavailable()
     db.commit()
-    result = vision._transcribe(data, "page_recognize", image, cancel)
+    result = vision._transcribe(
+        data, "page_recognize", image, cancel, bypass_cache=review == "retry"
+    )
     if cancel.is_set():
         return dict(error="Cancelled")
     if not result.get("text"):
         return result
     text, _ = ingest.transcript(result["text"])
-    if not text:
+    if content_hygiene.empty_page(content_hygiene.clean(text)):
         return vision._unavailable("invalid_vision_result")
     db.execute("BEGIN IMMEDIATE")
     current = _scan(db, course, pid, args)
-    if any(current[key] != row[key] for key in row.keys() if key != "draft"):
+    if current != row:
         raise ValueError("Page changed")
-    if current["draft"]:
-        existing = db.execute(
-            "SELECT provider,text FROM scan_drafts WHERE page_id=?", (pid,)
-        ).fetchone()
-        return _draft(current, *existing)
     db.execute(
-        "INSERT INTO scan_drafts(page_id,digest,provider,text) VALUES(?,?,?,?)",
-        (pid, vision.image_digest(image), result["provider"], text),
+        """INSERT INTO scan_drafts(page_id,digest,provider,text) VALUES(?,?,?,?)
+           ON CONFLICT(page_id) DO UPDATE SET digest=excluded.digest,
+             provider=excluded.provider,text=excluded.text""",
+        (pid, digest, result["provider"], text),
     )
     if cancel.is_set():
         db.rollback()
         return dict(error="Cancelled")
-    return _draft(row, result["provider"], text)
+    return _draft(row, result["provider"], text, _digest(digest, result["provider"], text))

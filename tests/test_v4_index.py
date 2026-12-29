@@ -266,7 +266,7 @@ def test_sse_pause_and_resume_without_writer_lock(tmp_path, monkeypatch):
         try:
             job = post("ingest", path=str(a))["job"]
             assert reached.wait(5)
-            assert post("pause", job=job)["state"] == "paused"
+            assert post("pause", job=job)["state"] == "pause_requested"
             release.set()
             assert post("note", id=1, note="during pause")["note"] == "during pause"
             assert post("poll", job=job)["state"] == "paused"

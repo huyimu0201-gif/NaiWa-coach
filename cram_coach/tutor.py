@@ -17,6 +17,7 @@ from . import (
     lens_context,
     mastery,
     memory,
+    teacher_context,
     priority,
     problem_first,
     providers,
@@ -485,6 +486,9 @@ def public(db, course, sid, visual=None, compare_id=None, *, timezone=None):
 
         return live_tutor.public(db, course, session, lesson, turns, timezone)
     teaching_blocks.visible_turns(db, course, session, lesson, turns)
+    for turn in turns:
+        if turn["role"] == "assistant":
+            turn["context_manifest"] = turn["meta"].pop("context_manifest", None)
     trace = []
     for turn in reversed(turns):
         if turn["role"] == "user":
@@ -847,7 +851,9 @@ def dispatch(
         from . import live_tutor
 
         return live_tutor.dispatch(db, data, course, args, cancel, on_delta, local_only)
-    route = dict(provider="offline", warning="")
+    route = dict(provider="offline", warning="", context_manifest=dict(
+        sent=False, requests=[], shared_preferences=False
+    ))
     memory_trace = []
     if action == "lesson_start":
         if args.get("resume_lab"):
@@ -877,23 +883,25 @@ def dispatch(
         if speedrun:
             # The checked source and local derivation are immediately available.
             return None
-        context = memory.context(db, course)
+        target = args["id"] if action == "tutor_start" else session["concept_id"]
+        context = memory.context(db, course, target)
         from . import verification
 
         support = {}
         if instruction != rubric.INSTRUCTION and "response" not in material:
-            target = args["id"] if action == "tutor_start" else session["concept_id"]
             support = verification.teaching_context(db, learn.topic(db, course, target))
+            support["error_profile"] = memory.error_profile(db, course, target)
             method = support["strategy"]
             instruction += "\n" + method["teaching"] + method["probe"] + "参考 error_profile 针对性讲解。"
-        result = providers.run(
-            data,
-            action,
-            material | dict(memory=context) | support,
-            cancel,
-            instruction=instruction,
-            offline=local_only or bool(args.get("offline")),
-        )
+        with teacher_context.capture():
+            result = teacher_context.request(
+                data, action, material | dict(memory=context) | support,
+                cancel, instruction=instruction, offline=local_only or bool(args.get("offline")),
+            )
+            receipt = teacher_context.manifest()
+            route["context_manifest"]["requests"].extend(receipt["requests"])
+            route["context_manifest"]["sent"] |= receipt["sent"]
+            route["context_manifest"]["shared_preferences"] |= receipt["shared_preferences"]
         route.update(provider=result["provider"], warning=result.get("warning", ""))
         if result.get("error_code"):
             route["error_code"] = result["error_code"]
@@ -924,8 +932,7 @@ def dispatch(
             if not latest:
                 raise LookupError("No interactive session")
             sid = latest[0]
-        return (
-            public(
+        result = public(
                 db,
                 course,
                 sid,
@@ -933,8 +940,10 @@ def dispatch(
                 args.get("compare_id"),
                 timezone=args.get("timezone"),
             )
-            | route
-        )
+        if result["turns"]:
+            last = result["turns"][-1]
+            route["context_manifest"] = last.get("context_manifest", last["meta"].get("context_manifest"))
+        return result | route
     if action == "tutor_start":
         if args.get("flow", "concept") not in ("concept", "problem_first"):
             raise ValueError("Unknown lesson flow")
@@ -1058,6 +1067,9 @@ def dispatch(
                 break
     if not using_lens:
         teaching_blocks.annotate(db, course, session, lesson, turns, memory_trace)
+        for turn in turns:
+            if turn["role"] == "assistant":
+                turn["meta"]["context_manifest"] = route["context_manifest"]
     if action == "tutor_start":
         sid = db.execute(
             """INSERT INTO tutor_sessions(course,concept_id,mode,current_step,status,lesson_json)
@@ -1169,6 +1181,8 @@ def dispatch(
     if cancel.is_set():
         db.rollback()
         return dict(error="Cancelled")
+    from .operations import begin_commit
+    begin_commit()
     db.commit()
     if on_delta:
         for t in turns:

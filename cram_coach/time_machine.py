@@ -14,7 +14,7 @@ from time import monotonic
 
 RETENTION = timedelta(days=7)
 _NAME = re.compile(
-    r"study-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-(manual|undo)-([0-9a-f]{16}))?\.sqlite"
+    r"study-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-(manual|undo|retry)-([0-9a-f]{16}))?\.sqlite"
 )
 _states = {}
 _locks = tuple(Lock() for _ in range(32))
@@ -44,7 +44,32 @@ def _entries(folder):
             day = date.fromisoformat(match[1])
         except ValueError:
             continue
-        yield path, day, match[2] or "daily"
+        yield path, day, "daily" if match[2] in (None, "retry") else match[2]
+
+
+def _daily_target(folder, today):
+    # A repaired snapshot gets a fresh id. Never redirect an old restore
+    # request to different data, including after a process restart.
+    return max(
+        (p for p, day, kind in _entries(folder) if kind == "daily" and day == today),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        default=folder / f"study-{today}.sqlite",
+    )
+
+
+def _quarantine(path, signature, reason):
+    folder = path.parent / "quarantine"
+    if folder.is_symlink() or folder.resolve() != folder:
+        raise ValueError("Invalid recovery directory")
+    # Store only a redacted failure class alongside the original bytes.
+    # No recovery file participates in rotation or in snapshot_restore.
+    destination = folder / f"{reason}-{secrets.token_hex(8)}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    destination.mkdir(mode=0o700)
+    if path.is_symlink() or path.resolve() != path or _signature(path) != signature:
+        raise ValueError("Checkpoint changed during verification")
+    path.rename(destination / path.name)
+    _log.warning("Damaged backup preserved in backups/quarantine (%s)", reason)
 
 
 def _describe(path, day, kind):
@@ -109,6 +134,8 @@ def _publish(db, target):
             # Another process published the same day's snapshot first.
             if not target.is_file() or target.is_symlink():
                 raise
+        # Verify the actual published path, including the concurrent winner.
+        _verify(target)
     finally:
         staging.unlink(missing_ok=True)
 
@@ -129,11 +156,22 @@ def daily_backup(db, data, today, *, force=False):
             if db.in_transaction:
                 raise ValueError("Backup requires a free connection")
             folder = _folder(data)
-            target = folder / f"study-{today}.sqlite"
-            if not target.exists():
-                _publish(db, target)
+            target = _daily_target(folder, today)
+            if target.exists():
+                before = _signature(target)
+                try:
+                    _verify(target)
+                except (ValueError, sqlite3.DatabaseError) as exc:
+                    # An automatic check must not move user files. Reserve
+                    # quarantine for an explicit retry and a damaged archive.
+                    if not force or isinstance(exc, sqlite3.OperationalError):
+                        raise
+                    _quarantine(target, before, type(exc).__name__)
+                if force:
+                    target = folder / f"study-{today}-retry-{secrets.token_hex(8)}.sqlite"
+                    _publish(db, target)
             else:
-                _verify(target)
+                _publish(db, target)
             signature = _signature(target)
             for path, day, _ in _entries(folder):
                 if day <= today - RETENTION:
@@ -191,7 +229,7 @@ def health(data, today=None):
     daily = [row for row in items if row["kind"] == "daily" and row["bytes"] > 0]
     if not error:
         try:
-            target = data / "backups" / f"study-{today}.sqlite"
+            target = _daily_target(data / "backups", today)
             if not any(row["day"] == today.isoformat() for row in daily):
                 error = "missing_daily"
             elif state.get("signature") != _signature(target):

@@ -6,7 +6,7 @@ import { pocketEvidence } from '../recallAnswer';
 import {
   appendEvent, clearOfflineLibrary, flushOutbox, heldEvents, listOfflineCourses, pendingEvents,
   pocketCourses, pocketQueueInfo, pullSnapshot, readPocketProgress, readSnapshot, recordPocketRating, removeOfflineCourse,
-  renameOfflineCourse, savePocketDraft, saveSnapshot, storageStatus, undoPocketRating,
+  renameOfflineCourse, restartPocketRound, savePocketDraft, saveSnapshot, storageStatus, undoPocketRating,
 } from '../offlinePwa';
 import { createStudyStore } from '../workspaceStore';
 
@@ -179,6 +179,17 @@ const rating = {
   occurred_at: draft.evidence.occurred_at, confidence: 0.75, duration_ms: 900, recall_score: 1,
 };
 
+it('#80 a draft started offline remains open-book when rated after a reconnect', async () => {
+  memoryDB();
+  await saveSnapshot({ ...snapshot, scope_id: scopeA });
+  await savePocketDraft(course, date, key, { response: 'offline', confidence: null, openBook: true }, scopeA);
+  await savePocketDraft(course, date, key, draft, scopeA);
+  const event = await recordPocketRating({ ...postA, closed_book: true }, key, date);
+  expect(event.closed_book).toBe(false);
+  expect(await pendingEvents()).toEqual([event]);
+  expect(event).not.toHaveProperty('response');
+});
+
 it('commits rating and progress together, then restores only locked evidence on undo', async () => {
   memoryDB();
   await saveSnapshot({ ...snapshot, scope_id: scopeA });
@@ -303,6 +314,47 @@ const scopedA = { name: course, locked: false, scope_id: scopeA };
 const scopedB = { name: 'Atlas', locked: false, scope_id: scopeB };
 const postA = { ...rating, scope_id: scopeA };
 const postB = { ...rating, course: 'Atlas', scope_id: scopeB };
+it('#81 counts course and device separately and retracts an earlier round without replacing a new draft', async () => {
+  memoryDB();
+  await saveSnapshot({ ...snapshot, scope_id: scopeA });
+  await savePocketDraft(course, date, key, draft, scopeA);
+  const first = await recordPocketRating(postA, key, date);
+  const other = await appendEvent(postB);
+  await restartPocketRound(course, date, [key], scopeA);
+  const newer = { response: 'round two', confidence: null };
+  await savePocketDraft(course, date, key, newer, scopeA);
+  expect(await pocketQueueInfo(course, date, scopeA)).toMatchObject({
+    courseCount: 1, count: 2, undo: { id: first.event_id, key },
+  });
+  expect(await pocketQueueInfo(course, date, scopeB)).toMatchObject({ courseCount: 0, count: 2, undo: null });
+  expect(await undoPocketRating(first.event_id)).toBe(true);
+  expect((await readPocketProgress(course, date)).drafts[key]).toEqual(newer);
+  expect(await pendingEvents()).toEqual([other]);
+  expect(await pocketQueueInfo(course, date, scopeA)).toMatchObject({ courseCount: 0, count: 1, undo: null });
+});
+
+it('#81 a locked course stays queued while allowed courses sync, with no undo after send', async () => {
+  memoryDB();
+  await saveSnapshot({ ...snapshot, scope_id: scopeA });
+  await savePocketDraft(course, date, key, draft, scopeA);
+  const unsent = await recordPocketRating(postA, key, date);
+  const allowed = await appendEvent(postB);
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/mobile/courses') return Response.json({ courses: [{ ...scopedA, locked: true }, scopedB] });
+    expect(JSON.parse(init.body).events).toEqual([allowed]);
+    return Response.json({ accepted: [allowed.event_id], duplicates: [] });
+  };
+  const directory = await pocketCourses();
+  await flushOutbox({ courses: new Set(directory.filter(r => !r.locked).map(r => r.name)) });
+  expect(await pendingEvents()).toEqual([unsent]);
+  expect(await readSnapshot(course)).toBeUndefined();
+  expect(await undoPocketRating(allowed.event_id)).toBe(false);
+  expect(await undoPocketRating(unsent.event_id)).toBe(false);
+  await saveSnapshot({ ...snapshot, scope_id: scopeA });
+  expect(await undoPocketRating(unsent.event_id)).toBe(true);
+  expect(await pendingEvents()).toEqual([]);
+});
+
 const rollback = (status: number) => Response.json({
   error: status === 404 ? '未覆盖 / No coverage' : '请检查输入和学习步骤 / Check input and study step',
 }, { status });

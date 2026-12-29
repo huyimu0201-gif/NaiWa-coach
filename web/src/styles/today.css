@@ -106,11 +106,25 @@
 .nw-cram { display: flex; justify-content: space-between; align-items: center; padding-block: 16px 12px; gap: 12px; }
 .nw-cram h3 { font-size: 14px; font-weight: 580; }
 .nw-cram p { margin-top: 4px; }
-.nw-cram button { display: grid; place-items: center; min-height: 44px; min-width: 44px; border-radius: 12px; }
-.nw-cram button > span { display: block; padding: 3px; width: 44px; border-radius: 50px; background: var(--mute); }
-.nw-cram button > span::before { display: block; content: ''; border-radius: 50px; width: 19px; height: 19px; background: var(--paper); transition: transform .22s var(--ease-out); }
-.nw-cram button[aria-checked=true] > span { background: var(--solid); }
-.nw-cram button[aria-checked=true] > span::before { background: var(--solid-ink); transform: translateX(19px); }
+.nw-cram button { display: inline-grid; place-items: center; min-height: 44px; min-width: 46px; border-radius: 14px; }
+.nw-cram button > span {
+  display: inline-flex; align-items: center; padding: 2px; width: 46px; height: 26px;
+  border-radius: 999px; background: color-mix(in srgb, var(--mute) 42%, var(--side));
+  border: 1.5px solid var(--control-border);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 12%, transparent);
+  transition: background-color 170ms var(--ease-out), border-color 170ms var(--ease-out);
+}
+.nw-cram button > span::before {
+  display: block; content: ''; border-radius: 999px; width: 19px; height: 19px;
+  background: var(--elevated);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 1px 0 var(--glass-rim-highlight);
+  transition: transform 220ms cubic-bezier(0.34, 1.4, 0.64, 1), width 140ms var(--ease-out), background-color 150ms ease;
+}
+.nw-cram button:enabled:active > span::before { width: 22px; }
+.nw-cram button[aria-checked=true] > span { background: var(--solid); border-color: var(--solid); }
+.nw-cram button[aria-checked=true] > span::before { background: var(--solid-ink); transform: translateX(20px); }
+.nw-cram button[aria-checked=true]:enabled:active > span::before { transform: translateX(17px); }
+.nw-cram button:focus-visible { outline: 3px solid var(--focus) !important; outline-offset: 2px; box-shadow: 0 0 0 4px var(--focus-glow); }
 
 .nw-forecast-top { display: flex; align-items: center; gap: clamp(14px, 1.7vw, 24px); margin-block: 20px 14px; }
 .nw-forecast-top > :last-child { flex: 1; display: grid; gap: 7px; }

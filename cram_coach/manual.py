@@ -1,4 +1,4 @@
-"""Simplified Chinese in-app guide and read-only runtime metadata."""
+"""Bilingual in-app guide and read-only runtime metadata."""
 
 from pathlib import Path
 
@@ -22,17 +22,17 @@ SECTIONS = (
         "getting-started",
         "快速上手与日常学习流",
         "导入一门课程，从今天的计划开始，学完一节就复习对应内容。",
-        "导入 今天 分步课堂 复习 课程 期末冲刺 深度学习",
+        "导入 今天 问老师 分步课堂 复习 课程 期末冲刺 深度学习",
         "dashboard",
         (
             "今天",
             "选择课程，设置考试日期和可用时间。打开今日计划，按顺序先处理到期复习，再学新小节。首次使用可以先试示例课程。",
         ),
         (
-            "分步课堂",
-            "选一个考点，先看这段要解决的问题，再分段读讲解、做随堂抽查。遇到引用时点开原页核对。时间紧可选期末冲刺，需要系统推导时选深度学习。",
+            "问老师",
+            "选一个考点，在同一条对话里提问、看提示或请老师出一道题。可以折叠旧讲解，保留未交答案。遇到引用时点开原页核对。时间紧可选期末冲刺，需要系统推导时选深度学习。",
         ),
-        ("复习", "从到期卡片开始，先独立回忆，再翻面比对、自评。错题可在做题台重做。"),
+        ("复习", "从到期卡片开始，先独立回忆，再翻面比对、自评。错题可按错因重练。"),
         (
             "课程",
             "在课程中导入课件或题库，确认导入台账、章节和原页。扫描件可在识图解题中处理。可在课程管理中导出、归档或恢复课程。",
@@ -41,7 +41,7 @@ SECTIONS = (
     _section(
         "ai-teacher",
         "AI 奶蛙引擎与灵动岛",
-        "按任务查看实际使用的提供方，在课堂和灵动岛按需切换讲解方式。",
+        "按任务查看实际使用的提供方，在输入框旁确认下一条消息的去向。灵动岛显示长任务进度。",
         "AI 奶蛙 灵动岛 本地讲义 在线服务 CLI 自由追问 停止",
         "tutor",
         (
@@ -50,7 +50,7 @@ SECTIONS = (
         ),
         (
             "自由追问与快捷操作",
-            "在讲解或原页中划选看不懂的内容，打开奶蛙小助手。可以让它换个说法、举例、解释条件，也可以继续输入自己的问题。点引用回到原页。",
+            "在讲解或原页中划选看不懂的内容，将选区引用带入提问框。可以让它换个说法、举例、解释条件，也可以继续输入自己的问题。点引用回到原页。",
         ),
         (
             "停止与切换",
@@ -59,12 +59,12 @@ SECTIONS = (
     ),
     _section(
         "recall",
-        "随堂抽查、做题台与记忆巩固",
+        "随堂练习与记忆巩固",
         "用随堂抽查查漏，用六档自评安排间隔复习，再针对错因练习。",
         "随堂抽查 做题台 FSRS 间隔重复 错题攻坚 薄弱路径 速查表",
         "practice",
         (
-            "随堂抽查与做题台",
+            "随堂练习与独立核验",
             "先作答，再核对依据。卡住时可以逐级看提示或回看原页。想验证独立作答能力时，隔一段时间回做原题。",
         ),
         (
@@ -77,7 +77,7 @@ SECTIONS = (
         ),
         (
             "速查表",
-            "从更多工具打开速查表。开卷时按页找资料，闭卷时查错题和关键内容，可下载 A4 HTML 或 Markdown。",
+            "从课程分享或搜索打开速查表。开卷时按页找资料，闭卷时查错题和关键内容，可下载 A4 HTML 或 Markdown。",
         ),
     ),
     _section(
@@ -96,7 +96,7 @@ SECTIONS = (
         ),
         (
             "横向章节导图与导出",
-            "切到章节思维导图后展开章节，横向查看同一章的考点，可复制章节 Markdown 留存。",
+            "切到章节思维导图后展开章节，横向查看同一章的考点，可复制章节 Markdown 留存。导出 PNG 时请在流程图中切回图形视图。",
         ),
     ),
     _section(
@@ -119,7 +119,7 @@ SECTIONS = (
         ),
         (
             "手机口袋版与局域网配对",
-            "电脑和手机加入同一个可信局域网，开启设备配对，用手机扫描二维码并输入配对码。等待快照缓存完成后再尝试离线复习，回到同一电脑地址后同步。",
+            "先确认电脑以局域网模式启动。电脑和手机加入同一个可信局域网，用手机扫描二维码并输入配对码。等待快照缓存完成后再尝试离线复习，回到同一电脑地址后同步。设备页分列本课和全部待发，只有未发送的记录可以撤销。",
         ),
     ),
     _section(
@@ -153,7 +153,7 @@ SECTIONS = (
         "dashboard",
         (
             "工作区导航和搜索",
-            "Ctrl+K 或 Ctrl+/ 打开搜索与命令，macOS 可用 Command。Alt+1 到今天，Alt+2 到课程，Alt+3 到复习。Esc 关闭最上层弹窗或退出专注显示。",
+            "Ctrl+K 或 Ctrl+/ 打开搜索与命令，macOS 可用 Command。Alt+1 到今天，Alt+2 到问老师，Alt+3 到复习，Alt+4 到课程。F1 打开手册。Esc 关闭最上层弹窗或退出专注显示。",
         ),
         (
             "练习、模考和闪卡",
@@ -171,6 +171,65 @@ SECTIONS = (
             "常见排障",
             "像是打开了空库时，先核对数据目录。提示没有题目时，检查导入台账及扫描页。AI 无响应时检查任务覆盖、密钥或 CLI 登录，再做连接测试。手机不同步时核对配对地址、电脑所用学习库和网络。备份失败时检查磁盘空间和目录权限。",
         ),
+    ),
+)
+
+
+EN_SECTIONS = (
+    _section(
+        "getting-started", "Getting started", "Import a course, choose a goal and start with Today.",
+        "plan import courses notes schedule OCR", "dashboard",
+        ("Today", "Set the exam date and available time. Start with due reviews or try the sample course."),
+        ("Ask the teacher", "Choose a topic. Ask a question, request a hint or try one problem in the same thread. Collapse a long explanation without losing your answer. Open citations to check the page."),
+        ("Review", "Recall before revealing the answer. Rate what you remembered and retry missed questions."),
+        ("Courses", "Import slides or questions and check the outline. Compare OCR drafts with the original before confirming. Archive, export or restore a course here."),
+    ),
+    _section(
+        "ai-teacher", "Teacher and NaiWa engine", "Check the destination beside the input. The island shows long-running tasks.",
+        "AI local online CLI selection follow-up cancel", "tutor",
+        ("Choose a route", "Local notes use imported material. AI requests follow the selected provider. A local CLI may still send data online."),
+        ("Ask a follow-up", "Select text in an explanation or on a source page to quote it in your question. Ask for another example or check a condition."),
+        ("Stop or switch", "Stop the current request and wait for confirmation before continuing. Check task overrides in Settings or switch to local notes for this course."),
+    ),
+    _section(
+        "recall", "Recall and spaced review", "Practice with hints and verify later without assistance.",
+        "FSRS review recall weak links study sheet", "practice",
+        ("Practice", "Answer before checking hints or the source. Return to a new problem later for an independent check."),
+        ("Self-rating", "Use 0 for no recall, 1 for incorrect, 2 for a guess, 3 for unsure, 4 for mostly correct or 5 for fluent. FSRS schedules the next review."),
+        ("Weak links", "Review the cause of an error and trace its prerequisites in the knowledge map."),
+        ("Study sheet", "Open from course sharing or search. Choose open or closed book and download A4 HTML or Markdown."),
+    ),
+    _section(
+        "knowledge-map", "Knowledge map and chapter map", "Follow prerequisites and export a diagram.",
+        "Mermaid Markdown PNG graph source", "graph",
+        ("Prerequisites", "Choose a node to inspect the key idea and its sources."),
+        ("Trace mistakes", "Check the formula and its conditions at each step. Open the cited page and retry the earliest weak topic."),
+        ("Export", "Expand chapters to copy Markdown. In Mermaid, switch from Source to Diagram before exporting a PNG."),
+    ),
+    _section(
+        "tools-and-pocket", "Tools and pocket review", "Use course tools or take a review queue offline.",
+        "mock exam image memory lens audio timer phone LAN", "library",
+        ("Exams and images", "Choose the scope and book policy before starting a timed exam. For a photographed problem, check the recognized text before saving a mistake."),
+        ("Memory and lenses", "Check recurring mistakes in memory. Use a lens to approach a topic from a different angle."),
+        ("Audio and focus", "Select a course or today's reviews, check skipped items and play with a system voice or download the script. Start a timer from workspace tools."),
+        ("Pair a phone", "Check that LAN mode is enabled first. On a trusted network, scan the code and enter the pairing code. Cache a snapshot before going offline. Reconnect to the same address to sync. Check pending counts for this course and device. Only unsent events can be undone."),
+    ),
+    _section(
+        "settings-and-backup", "Settings, MCP and backups", "Check routing, permissions and the local data folder.",
+        "privacy model settings snapshot restore MCP stdio", "settings",
+        ("AI routes", "Task overrides take priority. Check the active provider and the sharing permissions before sending material."),
+        ("Connect MCP", "Copy setup instructions from Developer and automation to a trusted client and test the local connection."),
+        ("Developer mode", "Copy the stdio configuration or run naiwa-coach mcp. Call list_courses to check the library. Use the current scope_id and card_version for versioned reviews."),
+        ("Backup", "Save a course or library snapshot to another location. Check the target before restoring. A retry preserves damaged archives in quarantine."),
+    ),
+    _section(
+        "shortcuts-and-help", "Keyboard shortcuts and troubleshooting", "Shortcuts depend on the active view and focus.",
+        "F1 Ctrl+/ Ctrl+K Alt+1 Alt+2 Alt+3 Alt+4 Esc Tab [ ]", "dashboard",
+        ("Navigation", "Use F1 for help, Ctrl+K or Ctrl+/ for search. Alt+1 opens Today, Alt+2 Ask the teacher, Alt+3 Review and Alt+4 Courses. Esc closes the top layer."),
+        ("Practice", "Space reveals a card. Rate with 0 to 5. In exams use [ and ] for previous and next."),
+        ("Editing", "Ctrl+V opens capture outside an editor. Use Ctrl+Enter in supported forms. In chat use Enter to send and Shift+Enter for a new line. Undo with Ctrl+Z and redo with Ctrl+Shift+Z or Ctrl+Y on the scratchpad. On macOS use Command."),
+        ("Keyboard and pocket", "Tab and Shift+Tab move focus. Use arrow keys in lists and to move an occlusion. In pocket review, Enter checks the answer and Ctrl+Z undoes a pending rating."),
+        ("Troubleshooting", "For missing data check the library path and import log. Check the active model and CLI sign-in if AI is unavailable. Check pairing and connectivity before syncing, and free space and permissions before retrying a backup."),
     ),
 )
 
@@ -267,9 +326,18 @@ def runtime_summary(data, mcp_check):
     )
 
 
-def get(data, mcp_check):
+def get(data, mcp_check, language="zh"):
+    english = language == "en"
+    summary = runtime_summary(data, mcp_check)
+    if english:
+        modes = {"完全离线": "Offline", "在线服务": "Online service", "本机工具": "Local tool"}
+        for route in summary["ai_routing"].values():
+            route["mode"] = modes[route["mode"]]
+            if route["provider_id"] == "offline":
+                route["provider"] = "Offline engine"
+        summary["local_data_directory"]["purpose"] = "Courses, study history, preferences and local backups."
     return dict(
-        language="zh-CN",
-        sections=SECTIONS,
-        runtime_summary=runtime_summary(data, mcp_check),
+        language="en" if english else "zh-CN",
+        sections=EN_SECTIONS if english else SECTIONS,
+        runtime_summary=summary,
     )

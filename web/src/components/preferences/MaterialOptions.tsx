@@ -1,5 +1,6 @@
 import { FileScan, ListTree, Loader2 } from 'lucide-react';
 import type { IngestStats, Lang, PaperSplitResult, SettingsConfig } from '@/lib/types';
+import type { OutlineMap } from '@/lib/outlinePublication';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
 import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -23,7 +24,7 @@ export interface MaterialProps {
     label: string,
     onDone?: (result: IngestStats & PaperSplitResult) => void,
   ) => Promise<(IngestStats & PaperSplitResult) | null>;
-  onImported: (course: string, stats?: IngestStats) => Promise<void>;
+  onImported: (course: string, stats?: IngestStats, restored?: OutlineMap) => Promise<void>;
   runTask: (work: () => Promise<void>) => Promise<void>;
   notify: (course: string, result: IngestStats & PaperSplitResult, batch?: boolean) => void;
 }
@@ -98,14 +99,15 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
             data-testid={`${task}-index-${value}`} onClick={() => {
               if (value === 'ai' && !teacher.request('indexing')) return;
               setMode(value);
-              if (value === 'auto') setRecognize(false);
+              if (value === 'auto' || task === 'index') setRecognize(false);
             }}>
             {zh ? cn : en}
           </button>
         ))}
       </div>
       {mode === 'ai' ? (
-        index.configured
+        task === 'index' ? <p className="nw-form-help">{zh ? '若需识图，请先在「在本机整理」中单独识别，再预览 AI 分章范围。'
+          : 'For scans, recognize them separately under On this computer before previewing the AI request.'}</p> : index.configured
           ? <p className="nw-form-note warn">
             {zh ? '按真题与先修关系编排课程。相对路径、文件名、资料分类、抽样内容、题干、页面摘要和大纲会发送至 '
               : 'Build a prerequisite-based course. Relative paths, filenames, classifications, samples, question text, summaries and outline go to '}
@@ -119,7 +121,7 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
           : (zh ? '用文件夹结构快速建立目录。' : 'Create a quick outline from folders.')}
         {!recognize && (zh ? '无需连接 AI。' : ' No AI needed.')}
       </p>}
-      {!safe && (task !== 'ingest' || canReadScans(settings)) && <ScanConsent task={task} lang={lang} settings={settings} permitted={recognize}
+      {!safe && !(task === 'index' && mode === 'ai') && (task !== 'ingest' || canReadScans(settings)) && <ScanConsent task={task} lang={lang} settings={settings} permitted={recognize}
         onChange={setRecognize} marked={marked} />}
     </section>
   );
@@ -159,6 +161,10 @@ export function announceResult(stats: Stats, lang: Lang) {
   if (paper) summary.push(zh ? `试卷识别 ${paper.recognized_pages ?? 0} 页，缓存 ${paper.cached_scans ?? 0}，未读 ${paper.unreadable_pages ?? 0}`
     : `Paper scans ${paper.recognized_pages ?? 0}, cached ${paper.cached_scans ?? 0}, unreadable ${paper.unreadable_pages ?? 0}`);
   if (stats.missing_folders) summary.push(zh ? `${stats.missing_folders} 个目录离线，保留原内容` : `${stats.missing_folders} folders offline, contents kept`);
+  if (stats.index?.published === false) {
+    toast.warning([zh ? '本次未发布新目录' : 'No new outline was published', stats.warning || stats.index.warning].filter(Boolean).join('\n'));
+    return;
+  }
   const message = [stats.index?.paused ? zh ? '分章进度已保存' : 'Progress saved' : zh ? '处理完成' : 'Completed', ...summary].join(' · ');
   if (scans?.code || scans?.failed || paper?.unreadable_pages || stats.missing_folders || stats.warning) {
     toast.warning([message, stats.warning].filter(Boolean).join('\n'));
@@ -180,7 +186,8 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
     [zh ? '题目' : 'Questions', stats.questions], [zh ? '考点' : 'Topics', stats.index?.concepts],
     [zh ? '已更新' : 'Updated', stats.updated], [zh ? '无变化' : 'Unchanged', stats.unchanged],
     [zh ? '图像页' : 'Scans', stats.ocr || undefined], [zh ? '已跳过' : 'Skipped', stats.skipped_noise || undefined],
-    [zh ? '复用批次' : 'Reused', stats.index?.reused_batches || undefined],
+    [zh ? '复用批次' : 'Reused', stats.index?.reused_batches],
+    [zh ? '待核验考点' : 'Topics to verify', stats.index?.pending_ids?.length],
     [zh ? '去重页' : 'Duplicates', stats.index?.duplicates || undefined],
     [zh ? '补齐页' : 'Repaired', stats.index?.repaired_pages || undefined],
     [zh ? '局部兜底' : 'Local fallback', stats.index?.isolated_pages || undefined],
@@ -188,6 +195,7 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
   return (
     <section className="nw-form-card" role="status" data-testid="material-result">
       <SectionTitle icon={FileScan}>{course} · {zh ? '处理结果' : 'Results'}</SectionTitle>
+      {stats.index?.published === false && <p className="nw-form-note warn">{zh ? '本次未发布新目录' : 'No new outline was published'}</p>}
       <dl className="nw-form-kpis">
         {counters.map(([label, value]) => value != null && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>

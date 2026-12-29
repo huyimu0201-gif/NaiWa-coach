@@ -91,6 +91,13 @@ export function isNearBottom(m: ScrollMetrics, threshold = 48): boolean {
   return m.scrollHeight - m.scrollTop - m.clientHeight <= threshold;
 }
 
+// Only newly painted lines below the visible reading area can move the page.
+// A late scroll event must not overrule a reader who just scrolled upwards.
+export function streamFollowDelta(state: StreamScrollState, previousEnd: number, m: ScrollMetrics): number {
+  if (!state.autoFollow || m.scrollTop < state.lastScrollTop - 2 || m.scrollHeight <= previousEnd) return 0;
+  return Math.max(0, Math.ceil(m.scrollHeight - m.scrollTop - m.clientHeight));
+}
+
 export function onStreamUserScroll(
   prev: StreamScrollState,
   metrics: ScrollMetrics,

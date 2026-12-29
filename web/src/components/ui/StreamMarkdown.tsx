@@ -6,9 +6,8 @@ import { pendingStreamLabel, stabilizeStreamingMarkdown } from '@/lib/streamStab
 import remend from '@/lib/remend';
 import type { Lang, PageRecord } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { Check, Copy } from 'lucide-react';
 import { CitationContext, type OpenSource } from '@/lib/citationScope';
-import { toast } from '@/components/ui/sonner';
+import { CopyButton } from '@/components/ui/CopyButton';
 
 // Pure React virtual DOM Markdown + KaTeX renderer.
 // Never uses innerHTML or dangerouslySetInnerHTML. KaTeX runs with trust: false.
@@ -68,32 +67,19 @@ const CodeBlock = React.memo(function CodeBlock({
   source: string;
   lang: Lang;
 }) {
-  const [copied, setCopied] = React.useState(false);
-
   const lines = useMemo(() => code.read(`${language}\n${source}`, () => highlightCode(source, language)), [source, language]);
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(source);
-      setCopied(true);
-      toast.success(lang === 'zh' ? '已复制代码' : 'Code copied');
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      toast.error(lang === 'zh' ? '复制失败，请手动选中' : 'Copy failed');
-    }
-  };
 
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--side)]">
       <div className="flex items-center justify-between border-b border-[var(--line)] px-3 py-1.5 text-xs text-[var(--mute)]">
         <span className="font-mono">{language || (lang === 'zh' ? '代码' : 'Code')}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-[var(--mute)] hover:bg-[var(--card)] hover:text-[var(--ink)] transition-colors cursor-pointer"
-        >
-          {copied ? <Check className="size-3.5 text-[var(--good)]" /> : <Copy className="size-3.5" />}
-          <span>{copied ? (lang === 'zh' ? '已复制' : 'Copied') : lang === 'zh' ? '复制' : 'Copy'}</span>
-        </button>
+        <CopyButton
+          text={source}
+          lang={lang}
+          iconSize={13}
+          successMessage={lang === 'zh' ? '已复制代码' : 'Code copied'}
+          className="rounded-md px-2 py-0.5 text-xs text-[var(--mute)] hover:bg-[var(--card)] hover:text-[var(--ink)] transition-colors"
+        />
       </div>
       <pre className="!m-0 !border-0 !rounded-none !bg-transparent px-3.5 py-3 text-[13px] leading-relaxed overflow-x-auto">
         <code>{lines.map(({ lineNumber, tokens, suspicious }, index) => (
@@ -150,11 +136,13 @@ export const StreamMarkdown = React.memo(function StreamMarkdown({
   content, streaming = false, pages = noPages, onOpenPage, lang = 'zh', className,
 }: StreamMarkdownProps) {
   const [split] = React.useState(() => createBlockStream());
-  const { stable, pendingKind } = useMemo(
-    () => stabilizeStreamingMarkdown(String(content ?? ''), streaming),
-    [content, streaming],
+  // A completed blank-line boundary is outside code and display math.
+  // Only inspect the current open paragraph for unfinished markup.
+  const { completed, tail: rawTail } = useMemo(() => split(String(content ?? '').replace(/\r\n?/g, '\n')), [split, content]);
+  const { stable: tail, pendingKind } = useMemo(
+    () => stabilizeStreamingMarkdown(rawTail, streaming),
+    [rawTail, streaming],
   );
-  const { completed, tail } = useMemo(() => split(stable), [split, stable]);
   const props = { pages, onOpenPage, lang };
   return (
     <div className={cn('cc-md', className)} data-streaming={streaming || undefined}>

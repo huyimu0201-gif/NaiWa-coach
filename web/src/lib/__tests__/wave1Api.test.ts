@@ -31,7 +31,7 @@ it('forwards the device zone without overriding an explicit study zone', async (
     { action: 'panorama', course: 'Orbit', minutes: 30, offset: 7, timezone },
     { action: 'drill', course: 'Orbit', question_id: 7, concept_id: null, timezone },
     { action: 'exam_readiness', course: 'Orbit', timezone: 'America/New_York' },
-    { action: 'start', task: 'mock_create', course: 'Orbit', timezone },
+    { action: 'start', operation_id: expect.stringMatching(/^[a-f0-9]{32}$/), task: 'mock_create', course: 'Orbit', timezone },
     { action: 'flashcards', course: 'Orbit', timezone },
     { action: 'srs_optimize', course: 'Orbit' },
   ]);

@@ -23,14 +23,46 @@ sealed partial class CoachWindow
             form.Show();
             Application.DoEvents();
             var hwnd = form.Handle;
+            var click = new System.Drawing.Point(50, 20);
+            Check(form.CaptionMessage(click, 0) == WmNcLeftDown, "caption press");
+            Check(form.CaptionMessage(click, 20) == WmNcLeftDouble, "caption double click");
+            Check(form.CaptionMessage(click, 30) == WmNcLeftDown, "reset after maximize");
+            click.X += SystemInformation.DoubleClickSize.Width + 1;
+            Check(form.CaptionMessage(click, 40) == WmNcLeftDown, "moved outside caption click range");
+            Check(form.CaptionMessage(click, 50 + SystemInformation.DoubleClickTime) == WmNcLeftDown, "late click");
             var tray = form.tray;
             var menu = form.trayMenu;
             var signal = form.activation;
             Check(tray.Visible && tray.Icon != null && tray.Text == Title, "tray registration");
+            Check(menu.Items.Count == 4 && menu.Items[0] == form.openItem && menu.Items[1] == form.stayInTray
+                && menu.Items[2] is ToolStripSeparator && menu.Items[3] == form.quitItem, "tray order");
+            Check(menu.Renderer is PrismTrayRenderer && !menu.ShowImageMargin && menu.ShowCheckMargin,
+                "custom tray and check layout");
             form.SetMenuLanguage(true);
-            Check(menu.Items[0].Text == "Open NaiWa Coach" && menu.Items[1].Text == "Quit NaiWa Coach", "English");
+            Check(form.openItem.Text == "Open NaiWa Coach" && form.quitItem.Text == "Quit NaiWa Coach"
+                && form.stayInTray.Text == "Keep running in tray on close", "English");
             form.SetMenuLanguage(false);
-            Check(menu.Items[0].Text == "打开 NaiWa Coach" && menu.Items[1].Text == "退出程序", "Chinese");
+            Check(form.openItem.Text == "打开 NaiWa Coach" && form.quitItem.Text == "退出程序"
+                && form.stayInTray.Text == "关闭窗口后继续在托盘运行", "Chinese");
+            menu.Show(new System.Drawing.Point(24, 24));
+            Application.DoEvents();
+            form.openItem.Select();
+            using (var pixels = new System.Drawing.Bitmap(menu.Width, menu.Height)) {
+                menu.DrawToBitmap(pixels, menu.ClientRectangle);
+                int mint = 0, ink = 0, hover = 0, surface = 0;
+                for (int y = 0; y < pixels.Height; y++) {
+                    for (int x = 0; x < pixels.Width; x++) {
+                        int color = pixels.GetPixel(x, y).ToArgb() & 0xffffff;
+                        if (color == 0x64e2c4 && form.stayInTray.Bounds.Contains(x, y)) mint++;
+                        if (color == 0xedf4f3) ink++;
+                        if (color == 0x23333b && form.openItem.Bounds.Contains(x, y)) hover++;
+                        if (color == 0x161f24) surface++;
+                    }
+                }
+                Check(mint > 0 && ink > 0 && hover > 100 && surface > 100,
+                    String.Format("tray check/text/hover/surface pixels: {0}/{1}/{2}/{3}", mint, ink, hover, surface));
+            }
+            menu.Close();
 
             foreach (int clicks in new[] { 1, 2 }) {
                 form.Close();
@@ -43,7 +75,8 @@ sealed partial class CoachWindow
             // Hiding while the DWM restore timer is still pending must cancel it.
             form.Close();
             Check(!form.restoreView.Enabled, "stale restore cancelled");
-            menu.Items[0].PerformClick();
+            form.openItem.PerformClick();
+            Check(!form.Visible, "open is deferred");
             Application.DoEvents();
             Check(form.Visible && form.Handle == hwnd, "open command");
             form.Close();
@@ -53,7 +86,8 @@ sealed partial class CoachWindow
             Application.DoEvents();
             Check(form.view.Visible && !form.restoreView.Enabled, "child surface restored");
             form.Close();
-            menu.Items[1].PerformClick();
+            form.quitItem.PerformClick();
+            Check(!form.IsDisposed, "quit is deferred");
             Application.DoEvents();
             Check(form.IsDisposed && !tray.Visible && menu.IsDisposed && signal.Handle == IntPtr.Zero, "quit");
         }

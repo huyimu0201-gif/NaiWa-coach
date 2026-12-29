@@ -54,9 +54,13 @@ TOOLS = {
     ),
     "log_mistake_or_srs": (
         "review",
-        "Record a review for a visible card. mastery_level is 0–5.",
+        "Record a visible card review (mastery_level 0–5). Copy both scope_id and "
+        "card_version from get_exam_plan.due_cards for excerpt and occlusion cards. "
+        "For labelled occlusions include the checked recall_score (0–1).",
         COURSE | {"card_id": "integer", "mastery_level": "integer"},
         {
+            "scope_id": "string",
+            "card_version": "string",
             "mistake_tag": "string",
             "note": "string",
             "duration_ms": "integer",
@@ -66,11 +70,12 @@ TOOLS = {
             "closed_book": "boolean",
             "peeked_answer": "boolean",
             "used_hint": "boolean",
+            "uncertain": "boolean",
         },
     ),
     "get_exam_plan": (
         "dashboard",
-        "Read due reviews, sprint priorities and T0 recommendations.",
+        "Read due_cards, including versioned review references, sprint priorities and T0 recommendations.",
         COURSE,
         MODE,
     ),
@@ -123,8 +128,16 @@ def call(data, params):
         )
     except service.sprint.ExamLocked:
         message = "exam_locked"
-    except LookupError:
-        message = "No matching course or material"
+    except LookupError as exc:
+        if action == "review" and str(exc) in {
+            "Study card changed", "Course replaced", "Unknown card",
+        }:
+            message = (
+                "stale_card: refresh get_exam_plan.due_cards and recheck this card "
+                "before submitting its current scope_id and card_version"
+            )
+        else:
+            message = "No matching course or material"
     except (ValueError, TypeError, OverflowError):
         message = "Check parameters and current study step"
     except Exception:

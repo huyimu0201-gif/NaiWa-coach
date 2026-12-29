@@ -1,10 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 export type OverlayKind =
   | 'drawer'
   | 'modal'
   | 'little-tutor'
   | 'island-hub'
+  | 'logic-fullscreen'
   | 'popover'
   | 'concept-edit'
   | 'source-page'
@@ -26,6 +27,7 @@ export const OVERLAY_Z_ORDER = {
   island: 70,
   'island-hub': 70,
   popover: 70,
+  'logic-fullscreen': 72,
   'lens-runner': 75,
   'concept-edit': 75,
   'source-page': 78,
@@ -41,6 +43,7 @@ const Z_CLASS_MAP: Record<OverlayKind, string> = {
   'little-tutor': 'cc-z-little',
   'island-hub': 'cc-z-island',
   popover: 'cc-z-island',
+  'logic-fullscreen': 'cc-z-logic-canvas',
   'lens-runner': 'cc-z-modal-top',
   'concept-edit': 'cc-z-modal-top',
   'source-page': 'cc-z-source-top',
@@ -48,6 +51,10 @@ const Z_CLASS_MAP: Record<OverlayKind, string> = {
   onboarding: 'cc-z-onboarding',
   lightbox: 'cc-z-lightbox',
 };
+
+export function isImeComposing(e: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
 
 export function getOverlayZClass(kind: OverlayKind): string {
   return Z_CLASS_MAP[kind];
@@ -73,6 +80,25 @@ interface OverlayStackContextValue {
 
 const OverlayStackContext = createContext<OverlayStackContextValue | null>(null);
 
+// The fullscreen canvas replaces the title bar. Only a scrim above that
+// surface should dim the native caption buttons, including nested readers.
+export function masksNativeCaption(stack: readonly Pick<OverlayEntry, 'kind'>[]): boolean {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const { kind } = stack[i];
+    if (kind === 'logic-fullscreen') return false;
+    if (kind !== 'popover' && kind !== 'island-hub' && kind !== 'little-tutor') return true;
+  }
+  return false;
+}
+
+// Window.cs observes this single state transition, never individual DOM changes.
+function syncNativeOverlay(stack: OverlayEntry[]) {
+  const root = document.documentElement;
+  const masked = masksNativeCaption(stack);
+  if (masked && !root.dataset.nativeOverlay) root.dataset.nativeOverlay = 'true';
+  if (!masked) delete root.dataset.nativeOverlay;
+}
+
 export function OverlayStackProvider({ children }: { children: React.ReactNode }) {
   // Store stack and listeners exclusively in refs so context value identity NEVER changes,
   // preventing React #185 render loops when multiple overlays register/unregister.
@@ -91,12 +117,14 @@ export function OverlayStackProvider({ children }: { children: React.ReactNode }
       return;
     }
     stackRef.current = [...filtered, entry];
+    syncNativeOverlay(stackRef.current);
   }, []);
 
   const remove = useCallback((id: string) => {
     const cur = stackRef.current;
     if (!cur.some((x) => x.id === id)) return;
     stackRef.current = cur.filter((x) => x.id !== id);
+    syncNativeOverlay(stackRef.current);
   }, []);
 
   const isTop = useCallback((id: string) => {
@@ -130,18 +158,29 @@ export function OverlayStackProvider({ children }: { children: React.ReactNode }
     emitLightboxOpen();
   }, []);
 
-  // Global Escape handler closes ONLY the top-most overlay
+  // Global Escape handler closes ONLY the top-most overlay and never fires during IME composition (#51)
   useEffect(() => {
+    // Leave default IME candidate selection to the browser. Stop events before
+    // they can reach a form, cmdk or a nested control's shortcut handler.
+    const guardComposition = (e: KeyboardEvent) => {
+      if (isImeComposing(e) && (e.key === 'Enter' || e.key === 'Escape' || e.key === 'Tab')) {
+        e.stopImmediatePropagation();
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented || isImeComposing(e)) return;
       if (stackRef.current.length > 0) {
         e.preventDefault();
         e.stopPropagation();
-        closeTop();
+        if (!e.repeat) closeTop();
       }
     };
+    window.addEventListener('keydown', guardComposition, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', guardComposition, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [closeTop]);
 
   const value = useMemo(
@@ -175,7 +214,7 @@ export function useOverlayLayer(
   const remove = ctx?.remove;
   const isTopFn = ctx?.isTop;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!push || !remove || !open) return;
     push({ id, kind, close: () => closeRef.current() });
     return () => remove(id);

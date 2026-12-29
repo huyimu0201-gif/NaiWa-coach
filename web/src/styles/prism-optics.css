@@ -487,6 +487,7 @@
 .cc-z-modal       { z-index: 60; }
 .cc-z-little      { z-index: 65; }
 .cc-z-island      { z-index: 70; }
+.cc-z-logic-canvas { z-index: 72; }
 .cc-z-modal-top   { z-index: 75; }
 .cc-z-source-top  { z-index: 78; }
 .cc-z-command     { z-index: 82; }

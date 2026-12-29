@@ -2,10 +2,32 @@
 
 import heapq
 import json
+import re
 from collections import defaultdict
 from pathlib import PurePosixPath
 
 from . import course_cache, material_tier, priority
+
+
+def ensure_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS concept_lineage(
+        course TEXT NOT NULL, concept_id INTEGER NOT NULL, source_concept_id INTEGER NOT NULL,
+        kind TEXT NOT NULL, PRIMARY KEY(course,concept_id,source_concept_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS outline_undo(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, course TEXT UNIQUE NOT NULL,
+        token BLOB NOT NULL, payload TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_outline_undo AFTER DELETE ON courses
+        BEGIN DELETE FROM outline_undo WHERE course=old.name; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS expire_outline_undo AFTER UPDATE OF name ON courses
+        WHEN old.name != new.name BEGIN DELETE FROM outline_undo WHERE course=old.name; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_lineage AFTER DELETE ON concepts
+        BEGIN DELETE FROM concept_lineage WHERE course=old.course
+            AND (concept_id=old.id OR source_concept_id=old.id); END""")
+    # Older cache schemas do not include concept_messages in their revision.
+    for action, row in (("insert", "new"), ("update", "new"), ("delete", "old")):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS expire_message_undo_{action}
+            AFTER {action} ON concept_messages BEGIN DELETE FROM outline_undo
+            WHERE course=(SELECT course FROM concepts WHERE id={row}.concept_id); END""")
 
 
 def subject_labels(db, nodes):
@@ -124,6 +146,55 @@ def index(db, course):
         course_cache.snapshot(db, course, "needs_index", (), lambda: False)
 
 
+STUDY_STAGES = {
+    "foundation": "基础概念",
+    "core": "核心考点",
+    "synthesis": "综合应用",
+    "unclassified": "待核对",
+}
+_STAGE_RANK = {key: i for i, key in enumerate(STUDY_STAGES)}
+_FOUNDATION = re.compile(
+    r"绪论|导论|导读|入门|基础|基本概念|概述|概论|定义|前置|初识|"
+    r"\b(?:intro(?:duction)?|foundations?|basics?|overview|definitions?)\b", re.I
+)
+_SYNTHESIS = re.compile(
+    r"案例|综合|应用|实战|实例|实务|真题解析|论述|拓展|"
+    r"\b(?:cases?|applications?|synthesis|projects?|examples?)\b", re.I
+)
+
+
+def study_stage(title, chapter, *, prerequisite=False):
+    """A navigation hint only. Never manufacture an edge or a mastery signal."""
+    if chapter == "待核对" or title == "待核对的原页":
+        return "unclassified"
+    for text in (title, chapter):
+        if _SYNTHESIS.search(text):
+            return "synthesis"
+        if _FOUNDATION.search(text):
+            return "foundation"
+    return "foundation" if prerequisite else "core"
+
+
+def _importance(node, pages, focus_pages):
+    hints = []
+    if pages:
+        hints.append(f"关联 {pages} 页")
+    if focus_pages:
+        hints.append(f"重点资料 {focus_pages} 页")
+    if node["exam_count"]:
+        hints.append(f"原题 {node['exam_count']} 道")
+        if (node["exam_frequency"] or 0) > 1:
+            hints.append(f"最高频次 {node['exam_frequency']}")
+    if node["exam_points"]:
+        hints.append(f"最高 {node['exam_points']:g} 分")
+    if node["study_stage"] == "unclassified":
+        hints.append("需核对原页")
+    else:
+        source = "AI 建议" if node["origin"] == "model" else "本机评估"
+        hints.append(f"{source} {node['stars'] or 1} 星")
+    return " · ".join(hints)
+
+
 def schedule(nodes, emergency, study_mode="cram"):
     by_id = {n["id"]: n for n in nodes}
     highest = max((n["stars"] or 1 for n in nodes), default=3)
@@ -150,6 +221,7 @@ def schedule(nodes, emergency, study_mode="cram"):
             ready,
             (
                 emergency and not n["core"],
+                _STAGE_RANK.get(n.get("study_stage"), 1),
                 -roi if study_mode == "cram" else 0,
                 n.get("priority_rank", float("inf")),
                 -((n["stars"] or 1) * 3 + weakness),
@@ -199,6 +271,28 @@ def _nodes(db, course):
     )
     nodes = [{**r, "prereqs": json.loads(r["prereqs"])} for r in rows]
     subject_labels(db, nodes)
+    parents = {p for n in nodes for p in n["prereqs"]}
+    generated = [n for n in nodes if n["origin"] in ("model", "auto") and not n["locked"]]
+    if generated:
+        # Report the evidence behind a recommendation without reading bodies,
+        # exposing sealed material, or counting a page once per question.
+        coverage = {
+            cid: (pages, focus)
+            for cid, pages, focus in db.execute(
+                """SELECT cp.concept_id, count(*), count(t.file_id)
+                   FROM json_each(?) j JOIN concept_pages cp ON cp.concept_id=j.value
+                   JOIN active_pages p ON p.id=cp.page_id AND p.course=?
+                   LEFT JOIN file_tiers t ON t.file_id=p.file_id AND t.course=p.course AND t.tier='T0'
+                   GROUP BY cp.concept_id""",
+                (json.dumps([n["id"] for n in generated]), course),
+            )
+        }
+        for node in generated:
+            node["study_stage"] = study_stage(
+                node["title"], node["chapter"],
+                prerequisite=node["id"] in parents and not node["prereqs"],
+            )
+            node["importance_hint"] = _importance(node, *coverage.get(node["id"], (0, 0)))
     return nodes
 
 
@@ -217,6 +311,7 @@ def overview(db, course, plan=False, offset=0, *, args=None):
 
 
 def _overview(db, course, settings, days, options, *, plan):
+    from .classroom import ordered
     emergency = days is not None and 0 <= days <= 3
     nodes = _nodes(db, course)
     allocation = priority.build(db, course, options, calendar=True) if plan else {}
@@ -229,7 +324,7 @@ def _overview(db, course, settings, days, options, *, plan):
                 node["priority_rank"] = ranks[node["id"]]
     result = (
         dict(
-            concepts=schedule(nodes, emergency, settings["study_mode"]),
+            concepts=ordered(db, course, schedule(nodes, emergency, settings["study_mode"])),
             study_mode=settings["study_mode"],
             daily_hours=settings["daily_hours"],
             days=days,
@@ -262,37 +357,149 @@ def _sources(db, course):
     return {cid: frozenset(ids) for cid, ids in pages.items()}
 
 
-def _relink(db, course, previous):
-    """Carry progress across renames only when the entire page set matches uniquely."""
+def _move_evidence(db, course, renamed):
+    """A bijective rename preserves authority and replay IDs in both directions."""
+    if not renamed:
+        return
+    changes = [(new, course, old) for old, new in renamed.items()]
+    for table in (
+        "srs_cards", "learning_state", "learning_events", "error_causes",
+        "verification_trials", "study_feedback", "lens_probes", "little_threads",
+        "memories", "vision_solutions", "package_links", "outline_positions",
+    ):
+        db.executemany(
+            f"UPDATE {table} SET concept_id=? WHERE course=? AND concept_id=?", changes
+        )
+    db.executemany(
+        """UPDATE mock_items SET concept_id=? WHERE exam_id IN
+           (SELECT id FROM mock_exams WHERE course=?) AND concept_id=?""",
+        changes,
+    )
+
+
+def _move_sessions(db, course, renames):
+    """Rebind only bijective renames, after the final question owners are known."""
+    from . import legal_freshness, live_tutor, source_refs, verification
+
+    pool = None
+    for old, new in renames:
+        rows = db.execute(
+            """SELECT s.id,s.lesson_json,src.title,dst.title FROM tutor_sessions s
+               JOIN concepts src ON src.id=s.concept_id AND src.course=s.course
+               JOIN concepts dst ON dst.id=? AND dst.course=s.course
+               WHERE s.course=? AND s.concept_id=?""", (new, course, old)
+        ).fetchall()
+        for sid, encoded, old_title, new_title in rows:
+            lesson = json.loads(encoded)
+            if lesson.get("flow") == "live":
+                # The source digest includes the title. Never bless a changed
+                # page or question just because the outline was republished.
+                # Unusable sessions remain readable via the original lineage.
+                if (
+                    not lesson.get("source_digest")
+                    or lesson["source_digest"] != live_tutor._source_digest(db, course, {"title": old_title}, lesson)
+                    or lesson.get("legal_version", "") != legal_freshness.fingerprint(db, course, new)
+                ):
+                    continue
+                try:
+                    for check in lesson["checks"]:
+                        live_tutor._reference(db, course, new, check)
+                    for source in lesson["sources"]:
+                        for ref in source.get("references") or [source]:
+                            if ref.get("verified"):
+                                pool = pool or verification.teaching_pool(db, course)
+                                source_refs.resolve(db, course, ref, pool=pool)
+                except (LookupError, ValueError):
+                    continue
+                for check in lesson["checks"]:
+                    check["concept_id"] = new
+                lesson["source_digest"] = live_tutor._source_digest(db, course, {"title": new_title}, lesson)
+                encoded = json.dumps(lesson, ensure_ascii=False)
+            db.execute(
+                "UPDATE tutor_sessions SET concept_id=?,lesson_json=? WHERE id=? AND course=?",
+                (new, encoded, sid, course),
+            )
+
+
+def _relink(db, course, previous, backup):
+    """Only exact one-to-one mappings may carry a certificate into a new topic."""
+    from . import learning_evidence
+
     current = _sources(db, course)
-    before, after, by_page = defaultdict(list), defaultdict(list), defaultdict(list)
-    for cid, pages in previous.items():
-        before[pages].append(cid)
+    by_page, origins = defaultdict(list), defaultdict(list)
     for cid, pages in current.items():
-        after[pages].append(cid)
         for pid in pages:
             by_page[pid].append(cid)
+    mapping = {}
+    for old, pages in previous.items():
+        targets = [old] if old in current else sorted({cid for pid in pages for cid in by_page[pid]})
+        mapping[str(old)] = targets
+        for target in targets:
+            origins[target].append(old)
     renamed = {}
-    for pages, old in before.items():
-        new = after.get(pages, [])
-        if len(old) == len(new) == 1 and old != new:
-            renamed[old[0]] = new[0]
+    pending = []
+    for target, parents in origins.items():
+        if target in previous:
+            continue
+        source = parents[0]
+        exact = (
+            len(parents) == 1 and len(mapping[str(source)]) == 1
+            and previous[source] == current[target]
+        )
+        kind = "rename" if exact else "merge" if len(parents) > 1 else "split"
+        db.executemany(
+            """INSERT INTO concept_lineage(course,concept_id,source_concept_id,kind)
+               VALUES(?,?,?,?)""",
+            ((course, target, old, kind) for old in parents),
+        )
+        if exact:
+            renamed[source] = target
+        elif db.execute(
+            """SELECT 1 FROM json_each(?) j JOIN concepts c ON c.id=j.value
+               WHERE c.course=? AND (c.mastery OR c.assessed OR c.lesson_passed
+               OR c.mastery_level IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM learning_state WHERE concept_id=c.id)
+               OR EXISTS (SELECT 1 FROM learning_events WHERE concept_id=c.id AND course=c.course)
+               OR EXISTS (SELECT 1 FROM concept_notes WHERE concept_id=c.id)
+               OR EXISTS (SELECT 1 FROM concept_messages WHERE concept_id=c.id)
+               OR EXISTS (SELECT 1 FROM srs_cards WHERE concept_id=c.id AND course=c.course))""",
+            (json.dumps(parents), course),
+        ).fetchone():
+            # Retain source evidence under its historical meaning. A split
+            # must not create multiple verified passes from one old result.
+            learning_evidence.record(db, course, target, "pending_verification")
+            # NULL means inherited, whereas an explicit empty note means
+            # cleared. Card/digest upserts otherwise insert the empty default.
+            db.execute(
+                """INSERT INTO concept_notes(concept_id,note)
+                   SELECT ?,NULL WHERE EXISTS (
+                       SELECT 1 FROM json_each(?) j JOIN concept_notes n
+                       ON n.concept_id=j.value WHERE n.note IS NULL OR n.note!='')""",
+                (target, json.dumps(parents)),
+            )
+            pending.append(target)
     db.executemany(
-        """UPDATE concepts SET (assessment, mastery, mastery_level, assessed, lesson_passed) =
-        (SELECT assessment, mastery, mastery_level, assessed, lesson_passed
+        """UPDATE concepts SET (assessment, mastery, mastery_level, assessed, lesson_passed, evergreen) =
+        (SELECT assessment, mastery, mastery_level, assessed, lesson_passed, evergreen
          FROM concepts WHERE id=?) WHERE id=?""",
         renamed.items(),
     )
-    for table in ("srs_cards", "tutor_sessions", "learning_state", "error_causes", "verification_trials"):
-        db.executemany(
-            f"UPDATE {table} SET concept_id=? WHERE course=? AND concept_id=?",
-            [(new, course, old) for old, new in renamed.items()],
-        )
+    # Keep archived notes editable only through their new copy. Messages are
+    # projected by immutable IDs through lineage, rather than duplicated.
+    db.executemany(
+        """INSERT INTO concept_notes(concept_id,card,note,digest,lens_summaries)
+           SELECT ?,card,note,digest,lens_summaries FROM concept_notes WHERE concept_id=?""",
+        [(new, old) for old, new in renamed.items()],
+    )
+    _move_evidence(db, course, renamed)
+    backup["renames"] = list(renamed.items())
+    backup["inverse"] = origins
     # Keep the exact question order and step even after a split. In that case
     # each item is attributed independently, only if its page identifies a topic.
     batch = db.execute(
         "SELECT practice_concept FROM courses WHERE name=?", (course,)
     ).fetchone()[0]
+    backup["practice"] = batch
     if batch is not None and batch not in current:
         db.execute(
             "UPDATE courses SET practice_concept=? WHERE name=?",
@@ -308,12 +515,101 @@ def _relink(db, course, previous):
         dest = renamed.get(owner)
         if dest is None and len(by_page[pid]) == 1:
             dest = by_page[pid][0]
-        if dest is not None:
+        if dest is not None or str(owner) in mapping:
             changed.append((dest, qid))
+            backup["questions"][qid] = owner
     db.executemany("UPDATE questions SET concept_id=? WHERE id=?", changed)
+    return mapping, pending
+
+
+def _relink_cards(db, course, backup):
+    # A question with a uniquely assigned owner can keep its own review
+    # schedule after a split. Do not merge two cards with a conflicting key.
+    changes = []
+    for card, source, target in db.execute(
+        """SELECT s.id,s.concept_id,q.concept_id FROM srs_cards s
+           JOIN questions q ON q.id=s.question_id AND s.course=q.course
+           JOIN concepts old ON old.id=s.concept_id AND NOT old.active
+           JOIN concepts new ON new.id=q.concept_id AND new.active AND new.course=q.course
+           JOIN concept_lineage l ON l.course=s.course AND l.source_concept_id=s.concept_id
+               AND l.concept_id=q.concept_id WHERE s.course=?""", (course,)
+    ).fetchall():
+        if db.execute(
+            "UPDATE OR IGNORE srs_cards SET concept_id=? WHERE course=? AND id=?",
+            (target, course, card),
+        ).rowcount:
+            changes.append((source, card))
+    backup["cards"] = changes
+
+
+def undo(db, course, undo_id):
+    """Revert one unchanged publication only. Never overwrite subsequent edits."""
+    if type(undo_id) is not int or not 0 < undo_id < 2**63:
+        raise ValueError("Invalid publication")
+    row = db.execute(
+        """SELECT u.payload FROM outline_undo u JOIN course_revisions r
+           ON r.course=u.course AND r.token=u.token WHERE u.course=? AND u.id=?""",
+        (course, undo_id),
+    ).fetchone()
+    if not row:
+        raise ValueError("Outline changed after publication")
+    backup = json.loads(row[0])
+    db.execute("UPDATE concepts SET active=0 WHERE course=? AND active", (course,))
+    db.executemany(
+        """UPDATE concepts SET active=1,stars=?,origin=?,section=?,prereqs=?
+           WHERE id=? AND course=?""",
+        [(*values, course) for values in backup["topics"]],
+    )
+    db.executemany(
+        "UPDATE concepts SET chapter=? WHERE id=? AND course=?",
+        [(name, int(cid), course) for cid, name in backup.get("directories", {}).items()],
+    )
+    for cid, previous in backup["positions"].items():
+        db.executemany(
+            "UPDATE concept_pages SET position=? WHERE page_id=? AND concept_id=?",
+            [(position, pid, int(cid)) for pid, position in previous],
+        )
+    db.executemany(
+        "UPDATE srs_cards SET concept_id=? WHERE id=? AND course=?",
+        [(owner, card, course) for owner, card in backup["cards"]],
+    )
+    reverse = {new: old for old, new in backup["renames"]}
+    _move_evidence(db, course, reverse)
+    db.executemany(
+        "UPDATE questions SET concept_id=? WHERE id=? AND course=?",
+        [(owner, int(qid), course) for qid, owner in backup["questions"].items()],
+    )
+    _move_sessions(db, course, reverse.items())
+    db.execute("UPDATE courses SET practice_concept=? WHERE name=?", (backup["practice"], course))
+    # Passive handout creation may have changed this navigation pointer;
+    # restore only the pointer, never remove a session or its exposures.
+    if backup.get("resume"):
+        db.execute(
+            """INSERT INTO study_resume(course,kind,target_id,updated_at) VALUES(?,?,?,?)
+               ON CONFLICT(course) DO UPDATE SET kind=excluded.kind,
+               target_id=excluded.target_id,updated_at=excluded.updated_at""",
+            (course, *backup["resume"]),
+        )
+    else:
+        db.execute("DELETE FROM study_resume WHERE course=? AND kind='tutor'", (course,))
+    db.execute("DELETE FROM outline_undo WHERE course=?", (course,))
+    return overview(db, course) | dict(id_map=backup["inverse"], undo_id=None)
 
 
 def replace(db, course, nodes, allowed, *, question_topics=None, origin="model"):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    db.execute("SAVEPOINT replace_outline")
+    try:
+        return _replace(db, course, nodes, allowed, question_topics, origin)
+    except Exception:
+        db.execute("ROLLBACK TO replace_outline")
+        raise
+    finally:
+        db.execute("RELEASE replace_outline")
+
+
+def _replace(db, course, nodes, allowed, question_topics, origin):
     if (
         not isinstance(nodes, list)
         or not nodes
@@ -340,11 +636,20 @@ def replace(db, course, nodes, allowed, *, question_topics=None, origin="model")
             raise ValueError("Invalid topic or page")
         names.add(n["title"])
     previous = _sources(db, course)
+    backup = dict(topics=[], questions={}, positions={})
+    resume = db.execute(
+        "SELECT kind,target_id,updated_at FROM study_resume WHERE course=?", (course,)
+    ).fetchone()
+    backup["resume"] = tuple(resume) if resume else None
     old = {}
+    directories = {}
     deps_by_id = {}
     for r in db.execute("SELECT * FROM concepts WHERE course=? AND active", (course,)):
         old[(r["chapter"], r["title"])] = r["id"]
+        if origin == "auto" and r["origin"] == "directory" and not r["locked"]:
+            directories[(r["title"], previous.get(r["id"]))] = (r["id"], r["chapter"])
         deps_by_id[r["id"]] = json.loads(r["prereqs"])
+        backup["topics"].append([r[key] for key in ("stars", "origin", "section", "prereqs", "id")])
     protected = {
         r[0]
         for r in db.execute(
@@ -359,20 +664,41 @@ def replace(db, course, nodes, allowed, *, question_topics=None, origin="model")
                 protected.add(parent)
                 pending.append(parent)
     reserved = {pid for cid in protected for pid in previous.get(cid, ())}
+    # A retained name can hide a merge: the same page may have belonged to
+    # more than one previous skill. Reuse an ID only if no new or retired
+    # neighbour shares its pages. Protected teacher edits stay in place.
+    retained = set(protected)
+    changed_pages = set()
+    for node in nodes:
+        key = node["chapter"], node["title"]
+        pages = set(node["pages"]) - reserved
+        # Loading a directory for the first time historically kept the topic
+        # ID when replacing just the physical folder with a subject chapter.
+        directory = directories.get((node["title"], frozenset(pages)))
+        if directory and key not in old:
+            cid, label = directory
+            old[key] = cid
+            backup.setdefault("directories", {})[cid] = label
+        prior_id = old.get(key)
+        if pages and pages == previous.get(prior_id):
+            retained.add(prior_id)
+        else:
+            changed_pages.update(pages)
+    for removed in previous.keys() - retained:
+        changed_pages.update(previous[removed])
     db.executemany(
         "UPDATE concepts SET active=0 WHERE id=?",
         [(cid,) for cid in deps_by_id.keys() - protected],
     )
     ids = {}
     for n in nodes:
-        if reserved:
-            n["pages"] = [p for p in n["pages"] if p not in reserved]
-            if not n["pages"]:
-                continue
+        pages = [p for p in n["pages"] if p not in reserved]
+        if not pages:
+            continue
         key = n["chapter"], n["title"]
         cid = old.get(key)
         # Never silently move a saved card to different source material.
-        if previous.get(cid) != set(n["pages"]):
+        if previous.get(cid) != set(pages) or not changed_pages.isdisjoint(pages):
             cid = None
         if cid is None:
             cid = db.execute(
@@ -380,15 +706,20 @@ def replace(db, course, nodes, allowed, *, question_topics=None, origin="model")
                 (course, *key, n["stars"], origin, n.get("section", n["chapter"])),
             ).lastrowid
         else:
+            backup["positions"][cid] = [
+                tuple(row) for row in db.execute(
+                    "SELECT page_id,position FROM concept_pages WHERE concept_id=?", (cid,)
+                )
+            ]
             db.execute(
-                "UPDATE concepts SET active=1,stars=?,origin=?,section=? WHERE id=?",
-                (n["stars"], origin, n.get("section", n["chapter"]), cid),
+                "UPDATE concepts SET active=1,stars=?,origin=?,section=?,chapter=? WHERE id=?",
+                (n["stars"], origin, n.get("section", n["chapter"]), n["chapter"], cid),
             )
             db.execute("DELETE FROM concept_pages WHERE concept_id=?", (cid,))
         ids[n["title"]] = cid
         db.executemany(
             "INSERT INTO concept_pages VALUES(?,?,?)",
-            ((cid, p, i) for i, p in enumerate(dict.fromkeys(n["pages"]))),
+            ((cid, p, i) for i, p in enumerate(dict.fromkeys(pages))),
         )
     for n in nodes:
         if n["title"] not in ids:
@@ -401,8 +732,13 @@ def replace(db, course, nodes, allowed, *, question_topics=None, origin="model")
             (json.dumps(deps), ids[n["title"]]),
         )
     index(db, course)
-    _relink(db, course, previous)
+    id_map, pending_ids = _relink(db, course, previous, backup)
     if question_topics:
+        for qid, owner in db.execute(
+            """SELECT q.id,q.concept_id FROM json_each(?) j JOIN questions q ON q.id=j.value
+               WHERE q.course=?""", (json.dumps(list(question_topics)), course)
+        ):
+            backup["questions"].setdefault(qid, owner)
         # One bank page may contain exercises on several unrelated concepts.
         # Only bind originals whose page actually belongs to the final topic.
         db.executemany(
@@ -416,4 +752,15 @@ def replace(db, course, nodes, allowed, *, question_topics=None, origin="model")
                 if name in ids
             ),
         )
-    return overview(db, course)
+    _move_sessions(db, course, backup["renames"])
+    _relink_cards(db, course, backup)
+    result = overview(db, course)
+    db.execute("DELETE FROM outline_undo WHERE course=?", (course,))
+    undo_id = None
+    if previous:
+        undo_id = db.execute(
+            """INSERT INTO outline_undo(course,token,payload)
+               SELECT course,token,? FROM course_revisions WHERE course=?""",
+            (json.dumps(backup, separators=(",", ":")), course),
+        ).lastrowid
+    return result | dict(id_map=id_map, pending_ids=pending_ids, undo_id=undo_id)

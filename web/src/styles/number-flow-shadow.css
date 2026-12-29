@@ -1,0 +1,119 @@
+/* Static Shadow DOM stylesheet for @number-flow/react (same-origin <link> for strict style-src 'self' CSP) */
+:host {
+  display: inline-block;
+  direction: ltr;
+  white-space: nowrap;
+  isolation: isolate;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.number,
+.number__inner {
+  display: inline-block;
+  transform-origin: left top;
+}
+:host([data-will-change]) :is(.number, .number__inner, .section, .digit, .digit__num, .symbol) {
+  will-change: transform;
+}
+.number {
+  --scale-x: calc(1 + var(--_number-flow-d-width) / var(--width));
+  transform: translateX(var(--_number-flow-dx)) scaleX(var(--scale-x));
+  margin: 0 calc(-1 * var(--number-flow-mask-width, 0.5em));
+  position: relative;
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)),
+      #000 calc(100% - calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x))),
+      transparent
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2),
+      #000 calc(100% - calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2)),
+      transparent 100%
+    ),
+    radial-gradient(at bottom right, #000 0, transparent 71%),
+    radial-gradient(at bottom left, #000 0, transparent 71%),
+    radial-gradient(at top left, #000 0, transparent 71%),
+    radial-gradient(at top right, #000 0, transparent 71%);
+  -webkit-mask-size:
+    100% calc(100% - calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2) * 2),
+    calc(100% - calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)) * 2) 100%,
+    calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)) calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2),
+    calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)) calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2),
+    calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)) calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2),
+    calc(var(--number-flow-mask-width, 0.5em) / var(--scale-x)) calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * 2);
+  -webkit-mask-position: center, center, top left, top right, bottom right, bottom left;
+  -webkit-mask-repeat: no-repeat;
+}
+.number__inner {
+  padding: round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) var(--number-flow-mask-width, 0.5em);
+  transform: scaleX(calc(1 / var(--scale-x))) translateX(calc(-1 * var(--_number-flow-dx)));
+}
+:host > :not(.number) {
+  z-index: 5;
+}
+.section,
+.symbol {
+  display: inline-block;
+  position: relative;
+  isolation: isolate;
+}
+.section::after {
+  content: '\200b';
+  display: inline-block;
+}
+.section--justify-left {
+  transform-origin: center left;
+}
+.section--justify-right {
+  transform-origin: center right;
+}
+.section > [inert],
+.symbol > [inert] {
+  margin: 0 !important;
+  position: absolute !important;
+  z-index: -1;
+}
+.digit {
+  display: inline-block;
+  position: relative;
+  --c: var(--current) + var(--_number-flow-d);
+}
+.digit__num,
+.number .section::after {
+  padding: round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) 0;
+}
+.digit__num {
+  display: inline-block;
+  --offset-raw: mod(var(--length) + var(--n) - mod(var(--c), var(--length)), var(--length));
+  --offset: calc(var(--offset-raw) - var(--length) * round(down, var(--offset-raw) / (var(--length) / 2), 1));
+  --y: clamp(-100%, var(--offset) * 100%, 100%);
+  transform: translateY(var(--y));
+}
+.digit__num[inert] {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%) translateY(var(--y));
+}
+.digit:not(.is-spinning) .digit__num[inert] {
+  display: none;
+}
+.symbol__value {
+  display: inline-block;
+  mix-blend-mode: plus-lighter;
+  white-space: pre;
+}
+.section--justify-left .symbol > [inert] {
+  left: 0;
+}
+.section--justify-right .symbol > [inert] {
+  right: 0;
+}
+.animate-presence {
+  opacity: calc(1 + var(--_number-flow-d-opacity));
+}

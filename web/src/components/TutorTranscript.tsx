@@ -1,11 +1,20 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronDown, FileText, Lightbulb } from 'lucide-react';
-import { getMediaUrl } from '@/lib/api';
+import {
+  getMediaUrl,
+  type ContextManifest,
+  type SourceReference,
+  type TeacherSelection,
+  type ThreadMeta,
+} from '@/lib/api';
 import { RUBRIC_DIM_META, mistakeTagLabel } from '@/lib/i18n';
 import { lessonTranscript, wasAssisted } from '@/lib/studyFlow';
+import { formatTurnTimestamp, readTurnManifest } from '@/lib/tutorStudio';
 import { cn } from '@/lib/utils';
 import { detectSectionTone } from '@/lib/v5Helpers';
 import type { Lang, LensMeta, LensSection, LittleSourceRef, PageRecord, RubricItem, TutorResponse, TutorTurn } from '@/lib/types';
 import { LineChecks, StudyComparison } from './StudyPrimitives';
+import { ContextManifestStrip } from './ContextManifestStrip';
+import { CitationPillGroup } from './VersionedCitePill';
 import { CodeSnippetCard } from './ui/CodeSnippetCard';
 import { InlineMediaText } from './ui/InlineMediaText';
 import { StreamMarkdown } from './ui/StreamMarkdown';
@@ -13,12 +22,14 @@ import { TraceCapsule } from './ui/TraceCapsule';
 
 type Context = {
   course: string;
+  scopeId?: string;
   lang: Lang;
   lenses: LensMeta[];
   pagesForMd: PageRecord[];
-  handleOpenCitation: (page: number, cite?: string, quote?: string) => void;
+  handleOpenCitation: (page: number, cite?: string, quote?: string, ref?: SourceReference) => void;
   onSelectConcept: (id: number) => void;
   onOpenMemory?: () => void;
+  onQuoteSelection?: (selection: TeacherSelection) => void;
   setLightbox: (image: { src: string; alt: string; meta?: string }) => void;
 };
 
@@ -75,34 +86,28 @@ function RubricGrid({ rubric, lang }: { rubric: RubricItem[]; lang: Lang }) {
 }
 
 function LessonTurn({ turn, context, archive = false }: {
-  turn: TutorTurn;
+  turn: TutorTurn & { context_manifest?: ContextManifest | null };
   context: Context;
   archive?: boolean;
 }) {
-  const { course, lang, lenses, pagesForMd, handleOpenCitation, onSelectConcept, onOpenMemory, setLightbox } = context;
+  const { course, scopeId, lang, lenses, pagesForMd, handleOpenCitation, onSelectConcept, onOpenMemory, setLightbox } = context;
   const zh = lang === 'zh';
+  const meta = (turn.meta ?? {}) as Partial<ThreadMeta>;
   const isUser = turn.role === 'user';
   const isHint = turn.kind === 'hint';
   const isEval = turn.kind === 'feynman_eval';
   const evalScore = typeof turn.meta?.score === 'number' ? turn.meta.score : null;
   const evalPassed = Boolean(turn.meta?.passed);
-  const evalGaps = Array.isArray(turn.meta?.gaps)
-    ? (turn.meta.gaps as string[])
-    : [];
-  const evalRubric = Array.isArray(turn.meta?.rubric)
-    ? (turn.meta.rubric as RubricItem[])
-    : [];
-  const evalReteach =
-    typeof turn.meta?.reteach === 'string' ? turn.meta.reteach : '';
+  const evalGaps = Array.isArray(turn.meta?.gaps) ? (turn.meta.gaps as string[]) : [];
+  const evalRubric = Array.isArray(turn.meta?.rubric) ? (turn.meta.rubric as RubricItem[]) : [];
+  const evalReteach = typeof turn.meta?.reteach === 'string' ? turn.meta.reteach : '';
   const detourTag = turn.meta?.detour;
-  const lensSections = Array.isArray(turn.meta?.sections)
-    ? (turn.meta.sections as LensSection[])
-    : [];
-  const lensSources = Array.isArray(turn.meta?.sources)
-    ? (turn.meta.sources as LittleSourceRef[])
-    : [];
-  const turnLensId =
-    typeof turn.meta?.lens_id === 'string' ? turn.meta.lens_id : null;
+  const lensSections = Array.isArray(turn.meta?.sections) ? (turn.meta.sections as LensSection[]) : [];
+  const lensSources = Array.isArray(turn.meta?.sources) ? (turn.meta.sources as LittleSourceRef[]) : [];
+  const versionedCitations = Array.isArray(meta.citations) ? meta.citations : [];
+  const manifest = readTurnManifest(meta as ThreadMeta, turn.context_manifest);
+  const timestamp = formatTurnTimestamp(turn.created_at, lang);
+  const turnLensId = typeof turn.meta?.lens_id === 'string' ? turn.meta.lens_id : null;
   const turnLensTitle = turnLensId
     ? lenses.find((l) => l.id === turnLensId)?.title ?? turnLensId
     : null;
@@ -119,15 +124,17 @@ function LessonTurn({ turn, context, archive = false }: {
   return (
     <div
       data-testid={`tutor-turn-${turn.kind}`}
-      data-little-source={!isUser ? 'tutor' : undefined}
-      data-little-id={!isUser ? turn.id : undefined}
-      className="study-turn"
+      data-little-source="tutor"
+      data-little-id={turn.id}
+      data-turn-id={turn.id}
+      data-role={isUser ? 'student' : 'teacher'}
+      className="nw-turn study-turn"
       data-kind={turn.kind}
       data-user={isUser}
       data-archive={archive}
     >
       {label && (archive || turn.kind !== 'check_prompt') && (
-        <div className="study-turn-heading">
+        <div className="nw-turn-head study-turn-heading">
           {isHint && <Lightbulb size={15} aria-hidden />}
           <span>{label}</span>
           {evalScore !== null && (
@@ -135,81 +142,90 @@ function LessonTurn({ turn, context, archive = false }: {
               {isEval ? `${evalScore}/10` : `${evalScore}%`}
             </strong>
           )}
+          {timestamp && <span className="nw-turn-timestamp">{timestamp}</span>}
         </div>
       )}
-      {isUser ? (
-        <div className="whitespace-pre-wrap text-sm leading-relaxed">
-          {turn.content}
-        </div>
-      ) : lensSections.length > 0 ? (
-        <div className="space-y-2">
-          {lensSections.map((sec, si) => {
-            const tone = detectSectionTone(`${sec.title}\n${sec.content}`);
-            return (
-              <div
-                key={si}
-                className={cn(
-                  'rounded-xl border border-l-[3px] p-2.5 space-y-1',
-                  tone === 'inferred'
-                    ? 'border-[var(--danger)]/35 border-l-[var(--danger)] bg-[var(--danger-tint)]/30'
-                    : tone === 'extra'
-                      ? 'border-[var(--warn)]/40 border-l-[var(--warn)] bg-[var(--warn-tint)]/35'
-                      : 'border-[var(--line)]/70 border-l-[var(--accent)] bg-[var(--card)]/70',
-                )}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-sm font-bold text-[var(--ink)]">{sec.title}</span>
-                  {tone === 'inferred' ? (
-                    <span className="cc-badge-danger rounded-full px-1.5 py-0.5 text-xs font-semibold">
-                      {lang === 'zh' ? '推断/自编内容' : 'Inferred'}
-                    </span>
-                  ) : tone === 'extra' ? (
-                    <span className="cc-badge-warn rounded-full px-1.5 py-0.5 text-xs font-semibold">
-                      {lang === 'zh' ? '资料外类比' : 'Analogy'}
-                    </span>
-                  ) : null}
+      <div className="nw-turn-body">
+        {isUser ? (
+          <div className="whitespace-pre-wrap text-sm leading-relaxed">
+            {turn.content}
+          </div>
+        ) : lensSections.length > 0 ? (
+          <div className="space-y-2">
+            {lensSections.map((sec, si) => {
+              const tone = detectSectionTone(`${sec.title}\n${sec.content}`);
+              return (
+                <div
+                  key={si}
+                  className={cn(
+                    'rounded-xl border border-l-[3px] p-2.5 space-y-1',
+                    tone === 'inferred'
+                      ? 'border-[var(--danger)]/35 border-l-[var(--danger)] bg-[var(--danger-tint)]/30'
+                      : tone === 'extra'
+                        ? 'border-[var(--warn)]/40 border-l-[var(--warn)] bg-[var(--warn-tint)]/35'
+                        : 'border-[var(--line)]/70 border-l-[var(--accent)] bg-[var(--card)]/70',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-sm font-bold text-[var(--ink)]">{sec.title}</span>
+                    {tone === 'inferred' ? (
+                      <span className="cc-badge-danger rounded-full px-1.5 py-0.5 text-xs font-semibold">
+                        {lang === 'zh' ? '推断/自编内容' : 'Inferred'}
+                      </span>
+                    ) : tone === 'extra' ? (
+                      <span className="cc-badge-warn rounded-full px-1.5 py-0.5 text-xs font-semibold">
+                        {lang === 'zh' ? '资料外类比' : 'Analogy'}
+                      </span>
+                    ) : null}
+                  </div>
+                  <StreamMarkdown
+                    content={sec.content}
+                    pages={pagesForMd}
+                    onOpenPage={handleOpenCitation}
+                    lang={lang}
+                    className="text-xs leading-relaxed"
+                  />
                 </div>
-                <StreamMarkdown
-                  content={sec.content}
-                  pages={pagesForMd}
-                  onOpenPage={handleOpenCitation}
-                  lang={lang}
-                  className="text-xs leading-relaxed"
-                />
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <InlineMediaText
-          course={course}
-          content={turn.content}
-          inlineMedia={turn.inline_media}
-          pages={pagesForMd}
-          onOpenPage={handleOpenCitation}
-          onOpenImage={(src, alt, meta) => setLightbox({ src, alt, meta })}
-          lang={lang}
-        />
-      )}
+              );
+            })}
+          </div>
+        ) : (
+          <InlineMediaText
+            course={course}
+            content={turn.content}
+            inlineMedia={turn.inline_media}
+            pages={pagesForMd}
+            onOpenPage={handleOpenCitation}
+            onOpenImage={(src, alt, meta) => setLightbox({ src, alt, meta })}
+            lang={lang}
+          />
+        )}
+      </div>
 
-      {lensSources.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-1">
-          {lensSources.map((src, si) => (
-            <button
-              key={si}
-              type="button"
-              title={src.quote}
-              onClick={() => handleOpenCitation(src.page_id, src.cite, src.quote)}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-xs font-medium text-[var(--accent)] cursor-pointer"
-            >
-              <FileText className="size-2.5" />
-              <span>{src.cite}</span>
-            </button>
-          ))}
-        </div>
+      {versionedCitations.length > 0 ? (
+        <CitationPillGroup
+          course={course}
+          scopeId={scopeId}
+          citations={versionedCitations}
+          lang={lang}
+          testId="turn-citations"
+          onVerifiedOpen={(fresh) => handleOpenCitation(fresh.page_id, fresh.cite, fresh.quote, fresh)}
+          onLegacyOpen={handleOpenCitation}
+          className="mt-2"
+        />
+      ) : lensSources.length > 0 ? (
+        <CitationPillGroup
+          course={course}
+          scopeId={scopeId}
+          citations={lensSources}
+          lang={lang}
+          testId="turn-citations"
+          onVerifiedOpen={(fresh) => handleOpenCitation(fresh.page_id, fresh.cite, fresh.quote, fresh)}
+          onLegacyOpen={handleOpenCitation}
+          className="mt-2"
+        />
       ) : null}
 
-      {/* v4 4-Dimension Rubric OR v3 fallback gaps/reteach */}
       {isEval && evalRubric.length > 0 ? (
         <RubricGrid rubric={evalRubric} lang={lang} />
       ) : isEval && evalGaps.length > 0 ? (
@@ -233,13 +249,22 @@ function LessonTurn({ turn, context, archive = false }: {
           {evalReteach}
         </div>
       ) : null}
+
+      {!isUser && manifest && (
+        <ContextManifestStrip
+          manifest={manifest}
+          lang={lang}
+          onInspectSource={(loc) => handleOpenCitation(loc.page_id, loc.cite, loc.quote)}
+        />
+      )}
+
       {archive && !isUser && (
         <TraceCapsule
           trace={turn.trace}
           onOpenPage={handleOpenCitation}
           onJumpToConcept={onSelectConcept}
           onOpenMemory={onOpenMemory}
-          onOpenMedia={mid => setLightbox({ src: getMediaUrl(course, mid), alt: `Media #${mid}` })}
+          onOpenMedia={mid => setLightbox({ src: getMediaUrl(course, mid), alt: 'Attached media' })}
           lang={lang}
         />
       )}
@@ -257,8 +282,8 @@ function Problem({ tutor, context, assisted }: { tutor: TutorResponse; context: 
     : problem.source === 'generated' ? zh ? '自编题' : 'Generated problem'
     : zh ? '例题' : 'Example';
   return (
-    <article data-testid="problem-first-card" className="study-problem">
-      <div className="study-between">
+    <article data-testid="problem-first-card" className="nw-card nw-exercise-card study-problem">
+      <div className="nw-exercise-head study-between">
         <span className="study-eyebrow">
           {source}{problem.number ? ` ${problem.number}` : ''}
           {problem.points != null && (zh ? ` · ${problem.points} 分` : ` · ${problem.points} pts`)}
@@ -278,8 +303,9 @@ function Problem({ tutor, context, assisted }: { tutor: TutorResponse; context: 
       <div
         className="study-question-layout"
         data-media={Boolean(question?.inline_media?.length)}
-        data-little-source={question ? 'tutor' : undefined}
+        data-little-source="tutor"
         data-little-id={question?.id}
+        data-turn-id={question?.id}
       >
         <div>
           <StreamMarkdown content={problem.stem} className="study-question" lang={lang} />
@@ -329,7 +355,7 @@ export function TutorTranscript({ tutor, ...context }: Context & { tutor: TutorR
     <>
       {!transfer && tutor.problem && <Problem tutor={tutor} context={context} assisted={assisted} />}
       {transfer && reveal && (
-        <div className="study-solution" data-little-source="tutor" data-little-id={reveal.id}>
+        <div className="study-solution" data-little-source="tutor" data-little-id={reveal.id} data-turn-id={reveal.id}>
           <div className="study-row">
             {speedrun && <span className="study-assistance">{zh ? '考前速通 · 已看原题答案' : 'Speedrun · original revealed'}</span>}
             <StreamMarkdown content={reveal.content} pages={context.pagesForMd} onOpenPage={context.handleOpenCitation} lang={lang} />
@@ -338,7 +364,7 @@ export function TutorTranscript({ tutor, ...context }: Context & { tutor: TutorR
             <summary><ChevronDown size={15} />{zh ? '查看原题与推导' : 'Original and derivation'}</summary>
             <div className="study-stack">
               <Problem tutor={tutor} context={context} assisted={assisted} />
-              {worked.map(turn => <LessonTurn key={turn.id} turn={turn} context={context} archive />)}
+              {worked.map(turn => <LessonTurn key={`tutor_turns:${turn.id}`} turn={turn} context={context} archive />)}
             </div>
           </details>
         </div>
@@ -351,18 +377,18 @@ export function TutorTranscript({ tutor, ...context }: Context & { tutor: TutorR
             {!transfer && last && <span className="study-previous">{last.content}</span>}
           </summary>
           <div className="study-stack">
-            {history.map(turn => <LessonTurn key={turn.id} turn={turn} context={context} archive />)}
+            {history.map(turn => <LessonTurn key={`tutor_turns:${turn.id}`} turn={turn} context={context} archive />)}
           </div>
         </details>
       )}
       {variant && phase === 'variant' && (
-        <article data-testid="problem-first-variant" className="study-problem">
-          <div className="study-between">
+        <article data-testid="problem-first-variant" className="nw-card nw-exercise-card study-problem">
+          <div className="nw-exercise-head study-between">
             <span className="study-eyebrow">{zh ? '单条件变式' : 'One change'}</span>
             {variant.verified ? (
-              <span className="study-verified"><CheckCircle2 size={15} />{zh ? '已独立验算' : 'Verified'}</span>
+              <span className="nw-evidence-badge" data-kind="independent"><CheckCircle2 size={14} />{zh ? '已独立验算' : 'Verified'}</span>
             ) : (
-              <span className="study-assistance"><AlertTriangle size={15} />{zh ? '变式待核对' : 'Unverified variant'}</span>
+              <span className="nw-evidence-badge" data-kind="unverified"><AlertTriangle size={14} />{zh ? '变式待核对' : 'Unverified variant'}</span>
             )}
           </div>
           {variant.change?.after && (
@@ -402,8 +428,8 @@ export function TutorTranscript({ tutor, ...context }: Context & { tutor: TutorR
           <LineChecks lines={grading.lines} lang={lang} />
         </section>
       )}
-      <div className="study-current" aria-live="polite">
-        {visible.map(turn => <LessonTurn key={turn.id} turn={turn} context={context} />)}
+      <div className="nw-studio-thread study-current" aria-live="polite">
+        {visible.map(turn => <LessonTurn key={`tutor_turns:${turn.id}`} turn={turn} context={context} />)}
       </div>
     </>
   );

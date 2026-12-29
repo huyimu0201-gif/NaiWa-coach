@@ -1,6 +1,7 @@
 """Process-level safeguards for trusted executables. No shell, minimal environment."""
 
 from contextlib import contextmanager
+from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import codecs
@@ -19,6 +20,7 @@ import time
 import tomllib
 from weakref import WeakValueDictionary
 
+from .. import operations
 from .capabilities import (
     EFFORT_LEVELS,
     infer_model_capabilities,
@@ -40,12 +42,56 @@ from .wire import (
 # a caller is using or waiting for that executable and type of work.
 _lanes = WeakValueDictionary()
 _lane_guard = threading.Lock()
-PROBE_TIMEOUT = 12
+_waiting = {}
+PROBE_TIMEOUT = 60
 
 
 def _lane_lock(name, path, lane):
     with _lane_guard:
         return _lanes.setdefault((name, path, lane), threading.Lock())
+
+
+def queue_budget(timeout):
+    """A separate bounded admission window, independent of inference time."""
+    return max(60.0, timeout)
+
+
+def _admit(lock, cancel, budget):
+    ticket = object()
+    start = time.monotonic()
+    announced = None
+    next_report = start
+    with _lane_guard:
+        waiting = _waiting.setdefault(lock, [])
+        waiting.append(ticket)
+    try:
+        while True:
+            if cancel.is_set():
+                raise Failed("Cancelled")
+            remaining = start + budget - time.monotonic()
+            if remaining <= 0:
+                operations.trace("queue_timeout")
+                raise Failed("CLI queue timeout")
+            with _lane_guard:
+                position = waiting.index(ticket) + 1
+            if position == 1 and lock.acquire(blocking=False):
+                if cancel.is_set() or time.monotonic() >= start + budget:
+                    lock.release()
+                    raise Failed("Cancelled" if cancel.is_set() else "CLI queue timeout")
+                operations.trace("queue_admitted", wait_ms=round((time.monotonic() - start) * 1000))
+                return announced is not None
+            if position != announced or time.monotonic() >= next_report:
+                if position != announced:
+                    operations.trace("queue_wait", position=position)
+                operations.progress("queue", position, 0, "", remaining_seconds=int(remaining))
+                announced = position
+                next_report = time.monotonic() + 1
+            cancel.wait(min(0.05, remaining))
+    finally:
+        with _lane_guard:
+            waiting.remove(ticket)
+            if not waiting:
+                del _waiting[lock]
 
 
 # Text-only launchers. A fixed prompt tells the CLI to read the actual request
@@ -493,6 +539,8 @@ def _agy_args(output):
         return ()
     if has("--disable-slash-commands"):
         args.append("--disable-slash-commands")
+    if has("--print-timeout"):
+        args.extend(["--print-timeout", "{timeout}"])
     # Sandboxed print turns can attach to an existing AGY server. Keep older
     # plan-only launchers isolated when they offer an embedded server.
     if not has("--sandbox") and has("--no-server"):
@@ -1098,8 +1146,44 @@ def _child_group(proc):
             kernel.CloseHandle(group)
 
 
-class _ProbeAnswered(Exception):
-    """Only a validated assistant frame can end a connection check early."""
+class _StreamComplete(Exception):
+    """A probe received assistant text, or a one-turn print session finished."""
+
+
+def _interruptible_pipes(proc):
+    """Make even inherited pipe handles interruptible during worker teardown."""
+    pipes = (proc.stdin, proc.stdout, proc.stderr)
+    if os.name != "nt" or sys.version_info >= (3, 12):
+        for pipe in pipes:
+            os.set_blocking(pipe.fileno(), False)
+        return os.read, os.write
+
+    # Windows 3.11 has the underlying pipe functions but no os.set_blocking.
+    import _winapi
+    import msvcrt
+
+    handles = {p.fileno(): msvcrt.get_osfhandle(p.fileno()) for p in pipes}
+    for handle in handles.values():
+        _winapi.SetNamedPipeHandleState(handle, 1, None, None)  # PIPE_NOWAIT
+
+    def read(fd, size):
+        try:
+            return _winapi.ReadFile(handles[fd], size)[0]
+        except BrokenPipeError as exc:
+            if exc.winerror == _winapi.ERROR_NO_DATA:
+                raise BlockingIOError from None
+            if exc.winerror == _winapi.ERROR_BROKEN_PIPE:
+                return b""
+            raise
+
+    def write(fd, data):
+        # WriteFile may reject a whole request larger than the pipe capacity.
+        count, _ = _winapi.WriteFile(handles[fd], data[:1024])
+        if not count:
+            raise BlockingIOError
+        return count
+
+    return read, write
 
 
 def invoke(
@@ -1114,7 +1198,10 @@ def invoke(
     *,
     account=False,
     codex_receipt=None,
+    agy_frames=None,
 ):
+    # Reasoning may be silent for most of a turn. One deadline covers the
+    # entire generation and is never reset by metadata or assistant deltas.
     deadline = time.monotonic() + timeout
     with (
         subprocess.Popen(
@@ -1131,21 +1218,44 @@ def invoke(
         ThreadPoolExecutor(max_workers=3) as pool,
         _child_group(proc),
     ):
+        operations.trace("cli_started", pid=proc.pid)
+        # A helper outside the job may inherit pipe handles. On timeout the
+        # executor's join must not wait for that helper to close its copies.
+        interruptible = agy_frames is not None
+        if interruptible:
+            try:
+                read_pipe, write_pipe = _interruptible_pipes(proc)
+            except Exception:
+                kill(proc)
+                raise
+        stop_io = threading.Event()
+        stdin_eof = "pending"
+        errors = bytearray()
 
         def write():
+            nonlocal stdin_eof
             if account:
                 return
             try:
                 with proc.stdin:
-                    if stdin:
+                    if stdin and interruptible:
+                        rest = memoryview(stdin)
+                        while rest and not stop_io.is_set():
+                            try:
+                                rest = rest[write_pipe(proc.stdin.fileno(), rest):]
+                            except BlockingIOError:
+                                stop_io.wait(0.01)
+                    elif stdin:
                         proc.stdin.write(stdin)
+                stdin_eof = "sent"
             except BrokenPipeError:
-                pass
+                stdin_eof = "broken_pipe"
             except OSError as exc:
                 # Windows can report EINVAL when a launcher exits before reading
                 # all of stdin. Preserve its stderr and exit-code classification.
                 if os.name != "nt" or exc.errno != errno.EINVAL:
                     raise
+                stdin_eof = "broken_pipe"
 
         emit = None if probe else on_delta
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -1156,10 +1266,19 @@ def invoke(
 
         def read(pipe):
             nonlocal received_at
-            output = bytearray()
+            output = errors if pipe is proc.stderr else bytearray()
             # read1 returns the available bytes after a single pipe read. A
             # lecture may run for minutes before the first newline is printed.
-            while chunk := pipe.read1(16384):
+            while not stop_io.is_set():
+                try:
+                    chunk = read_pipe(pipe.fileno(), 16384) if interruptible else pipe.read1(16384)
+                except BlockingIOError:
+                    stop_io.wait(0.01)
+                    continue
+                if not chunk:
+                    break
+                if not output and pipe is proc.stdout:
+                    operations.trace("first_raw_byte", size=len(chunk))
                 if len(output) + len(chunk) > 8 * 1024 * 1024:
                     raise Failed("CLI response too large")
                 output.extend(chunk)
@@ -1191,15 +1310,40 @@ def invoke(
 
         # Drain both pipes while writing: even a blocked stdin must be cancellable.
         writer = pool.submit(write)
-        stdout = pool.submit(read, proc.stdout)
+        stdout = pool.submit(copy_context().run, read, proc.stdout)
         stderr = pool.submit(read, proc.stderr)
         pending = {writer, stdout, stderr}
         terminate = getattr(proc, "_terminate_tree", None)
         stopped = False
+        finish_by = None
+
+        def describe(exc, *, forced=False, missing_eof=False):
+            # Never copy even a prefix of stderr: launchers may echo stdin,
+            # credentials or account data. Expose only a fixed category.
+            summary = "empty"
+            if errors:
+                issue = failure(errors[-8192:].decode("utf8", "replace"), "")
+                summary = issue.code if str(issue) else "redacted"
+            exc.details = (
+                f"timeout={round(timeout, 2):g}s · exit={proc.returncode}"
+                f"{' (terminated)' if forced else ''} · stdin_eof={stdin_eof}"
+                f" · stdout_eof={'missing' if missing_eof else 'received'} · stderr={summary}"
+            )
+            return exc
+
         try:
             while pending or proc.poll() is None:
-                if cancel.is_set() or time.monotonic() >= deadline:
-                    raise Failed("Cancelled" if cancel.is_set() else "CLI timeout")
+                if cancel.is_set():
+                    raise Failed("Cancelled")
+                now = time.monotonic()
+                if agy_frames is not None and agy_frames.final:
+                    # One NDJSON request, one terminal result. Allow normal
+                    # exit (including a failure) before reaping a stuck host.
+                    finish_by = finish_by or min(deadline, now + 0.25)
+                    if now >= finish_by:
+                        raise _StreamComplete
+                if now >= deadline:
+                    raise Failed("CLI timeout")
                 if terminate and proc.poll() is not None:
                     # npm's root may finish while detached helpers still have
                     # inherited write handles. Let the readers drain and see EOF.
@@ -1220,16 +1364,23 @@ def invoke(
             flush(final=True)
             if cancel.is_set():
                 raise Failed("Cancelled")
-        except _ProbeAnswered:
+        except _StreamComplete:
             # Keep this distinct from caller cancellation. Drain the pipes for
             # the Codex model receipt and preserve an already-failed exit.
             stopped = proc.poll() is None
             kill(proc)
             if cancel.is_set():
                 raise Failed("Cancelled") from None
-        except BaseException:
+        except BaseException as exc:
+            missing_eof = not stdout.done()
+            forced = proc.poll() is None
             kill(proc)
+            if isinstance(exc, Failed):
+                describe(exc, forced=forced, missing_eof=missing_eof)
             raise
+        finally:
+            if interruptible:
+                stop_io.set()
         out, err = stdout.result(), stderr.result()
         if account and proc.returncode:
             diagnostic = (out + err).decode("utf8", "replace")
@@ -1252,9 +1403,9 @@ def invoke(
             # Some CLIs report account errors as JSON on stdout, not stderr.
             check_arguments(err[:4096].decode("utf8", "replace"))
             diagnostic = (err[-8192:] + b"\n" + out[-8192:]).decode("utf8", "replace")
-            raise failure(diagnostic, f"CLI failed (exit {proc.returncode})")
+            raise describe(failure(diagnostic, f"CLI failed (exit {proc.returncode})"))
         if not probe and not account and not out.strip() and err.strip():
-            raise failure(err[-8192:].decode("utf8", "replace"), "Empty response")
+            raise describe(failure(err[-8192:].decode("utf8", "replace"), "Empty response"))
         if codex_receipt is not None:
             # Codex exec puts the resolved model in its startup banner on stderr.
             # No other part of the banner or stderr leaves this transport.
@@ -1488,7 +1639,7 @@ class CliSubprocessProvider:
             )
         # Optional discovery has a separate short budget. A slow or missing
         # help command cannot consume the actual request's generation time.
-        deadline = time.monotonic() + timeout
+        queued = False
         if probe_args is None:
             lane = (
                 "probe"
@@ -1498,15 +1649,10 @@ class CliSubprocessProvider:
             lock = _lane_lock(
                 self.name, self.custom_path or self.cfg.get("command", ""), lane
             )
-            while True:
-                if cancel.is_set():
-                    raise Failed("Cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Failed("CLI timeout")
-                if lock.acquire(timeout=min(0.05, remaining)):
-                    break
+            queued = _admit(lock, cancel, timeout if self.connection_probe else queue_budget(timeout))
         try:
+            if queued:
+                operations.progress("running", 0, 0, "")
             if cancel.is_set():
                 raise Failed("Cancelled")
             helper = self.name in {"doubao", "agy"}
@@ -1555,6 +1701,8 @@ class CliSubprocessProvider:
                     if self.name == "agy":
                         if profile and profile.agy_args:
                             args = list(profile.agy_args)
+                            if "--print-timeout" in args:
+                                args[args.index("--print-timeout") + 1] = f"{timeout:g}s"
                         if model:
                             model, effort = agy_wire_model(
                                 model, effort, self.custom_path, profile=profile
@@ -1724,7 +1872,7 @@ class CliSubprocessProvider:
                     if frames:
                         frames.feed(line)
                         if frames.confirmed:
-                            raise _ProbeAnswered
+                            raise _StreamComplete
                         return
                     if cfg.get("strip_ansi", True):
                         line = clean.feed(line)
@@ -1740,6 +1888,8 @@ class CliSubprocessProvider:
                     if time.monotonic() >= deadline:
                         raise Failed("CLI timeout")
                     options = {}
+                    if self.name == "agy" and frames:
+                        options["agy_frames"] = frames
                     if (
                         (self.capture_model or ping)
                         and self.name == "codex"
@@ -1762,9 +1912,12 @@ class CliSubprocessProvider:
                     )
 
                 with readonly(cwd):
+                    # Preparation, sandbox setup and queueing are not generation.
+                    # A rejected display-flag retry shares the inference budget.
+                    deadline = time.monotonic() + timeout
                     try:
                         text = call(command)
-                    except _ProbeAnswered:
+                    except _StreamComplete:
                         # An alternate runner may dispatch synchronously.
                         text = ""
                     except StreamOptionRejected:
@@ -1793,15 +1946,15 @@ class CliSubprocessProvider:
                 if cancel.is_set():
                     raise Failed("Cancelled")
                 if frames:
-                    if not frames.confirmed and not frames.partial and text:
+                    if not frames.seen and not frames.partial and text:
                         frames.feed(text)
-                    # Some Codex launchers still return the exact requested
+                    # Some launchers still return the exact requested
                     # plaintext reply. Accept it only after a clean process exit.
                     if (
                         ping
-                        and self.name == "codex"
+                        and self.name in ("codex", "agy")
                         and not frames.seen
-                        and text.strip().upper() == "OK"
+                        and (text or "").strip().upper() in ("OK", "OK.")
                     ):
                         return "OK"
                     answer = frames.finish()

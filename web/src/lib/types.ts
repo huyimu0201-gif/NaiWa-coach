@@ -72,6 +72,9 @@ export interface SettingsConfig {
   index_effort?: string;
   reasoning_provider: string;
   reasoning_model: string;
+  reasoning_effective_model?: string;
+  reasoning_destination?: string;
+  reasoning_route_token?: string;
   reasoning_effort?: string;
   vision_provider: string;
   vision_model: string;
@@ -389,6 +392,7 @@ export type VerificationOutcome =
   | 'skipped'
   | 'assisted'
   | 'uncertain'
+  | 'pending_verification'
   | 'start_unverified';
 export type MaterialHealthIssue =
   | 'scan'
@@ -442,6 +446,7 @@ export interface VerificationSubmitResult {
   grade: Pick<ProblemFirstGrading, 'score' | 'passed' | 'mistake_tag' | 'feedback' | 'lines'> | null;
   first_step_matched: boolean | null;
   outcome: VerificationOutcome;
+  pending_verification?: boolean;
   verified_mastery: boolean;
   feedback?: string;
   answer?: string;
@@ -490,6 +495,7 @@ export interface ErrorProfileResponse {
 }
 
 export interface MaterialHealthPage {
+  errata?: Array<{ question_id: number; stem: string }>;
   page_id: number;
   file_id: number;
   filename: string;
@@ -619,6 +625,7 @@ export interface ConceptSummary {
   knowledge_type?: KnowledgeType;
   holdout_remaining?: number;
   verified_mastery?: boolean | 0 | 1;
+  pending_verification?: boolean;
   verified_at?: string | null;
   verified_via?: string | null;
   in_remediation?: boolean | 0 | 1;
@@ -730,6 +737,10 @@ export interface IngestStats extends ModelOutcome {
   paper_candidates?: PaperSourceItem[];
   paper_split?: PaperSplitResult;
   index?: ModelOutcome & {
+    id_map?: Record<string, number[]>;
+    pending_ids?: number[];
+    undo_id?: number | null;
+    published?: boolean;
     pages: number;
     batches: number;
     concepts: number;
@@ -956,6 +967,7 @@ export interface TutorResponse extends ModelOutcome {
     can_draw_bank?: boolean;
     strategy?: LiveStrategy;
     verified_mastery?: boolean;
+    pending_verification?: boolean;
     verified_at?: string | null;
     verified_via?: string | null;
     in_remediation?: boolean;
@@ -1418,11 +1430,59 @@ export interface CheatsheetPitfall {
   card_id?: number;
 }
 
+export interface CheatsheetItem {
+  topic: string;
+  chapter: string;
+  priority?: number;
+  triggers?: string[];
+  location?: string;
+  quote?: string;
+  page_id: number;
+  cite: string;
+  source?: {
+    file_id?: number | null;
+    page_id: number;
+    source_revision?: string;
+    span?: { start: number; end: number } | null;
+    verified?: boolean;
+  };
+  concept?: string;
+  rule?: string;
+  formula?: string;
+  contrast?: string;
+  essay?: string;
+}
+
+export interface CheatsheetPreviewResponse {
+  provider: string;
+  model: string;
+  destination: string;
+  preview_token: string;
+  source_revision: string;
+  regenerate: boolean;
+  available: boolean;
+  cache_hit: boolean;
+  basis: 'explicit' | 'inferred';
+  page_count: number;
+  material?: {
+    language?: string;
+    basis?: 'explicit' | 'inferred';
+    exam_points?: string[];
+  };
+}
+
 export interface CheatsheetResponse extends PracticeState {
   print_layout?: { paper: string; columns: number; margin_mm: number };
   formulas?: CheatsheetFormula[];
   confusion_matrix?: CheatsheetConfusion[];
   pitfalls?: CheatsheetPitfall[];
+  items?: CheatsheetItem[];
+  provider?: string;
+  cache_hit?: boolean;
+  warning?: string;
+  preview_required?: boolean;
+  source_revision?: string;
+  basis?: 'explicit' | 'inferred' | 'local';
 }
 
 export interface SnapshotRestoreResult {
@@ -1452,6 +1512,9 @@ export interface JobProgress {
   current: number;
   total: number;
   file: string;
+  name?: string;
+  retry_seconds?: number;
+  remaining_seconds?: number;
 }
 
 export interface ActiveJobState {
@@ -1459,10 +1522,12 @@ export interface ActiveJobState {
   evidence_hops?: EvidenceHop[];
   hasBridge?: boolean;
   jobId: string;
+  operationId?: string;
+  lensId?: string;
   task: string;
   course?: string;
   label: string;
-  phase: 'running' | 'paused' | 'streaming' | 'done' | 'error' | 'cancelled';
+  phase: JobStatus['state'] | 'starting' | 'pause_requested' | 'streaming' | 'done' | 'error' | 'cancelled';
   isIndexJob: boolean;
   startedAt: number;
   deltaText: string;
@@ -1665,7 +1730,11 @@ export interface Panorama extends PriorityQueue, OutlineResponse {
   packs: Record<'minimum' | 'rescue', Pick<PriorityQueue, 'minutes' | 'planned_minutes' | 'queue'>>;
 }
 export type EvergreenTarget = { concept_id: number; card_id?: never } | { card_id: number; concept_id?: never };
-export type EvergreenResult = EvergreenTarget & { ok: true; evergreen: boolean };
+export type EvergreenResult = EvergreenTarget & {
+  ok: true; evergreen: boolean;
+  scheduled: number; previous_due_at: string | null; due_at: string | null;
+  exam_date: string | null; post_exam: boolean;
+};
 export interface LanInfo {
   enabled?: boolean;
   urls: string[];
@@ -1794,13 +1863,20 @@ export interface EvidenceSearch {
   evidence_hops: EvidenceHop[];
 }
 export interface JobStatus {
-  state: 'running' | 'paused';
+  state: 'accepted' | 'running' | 'paused' | 'cancel_requested' | 'committing';
+  pause_requested?: boolean;
+  paused?: boolean;
   stage?: string;
   evidence_hops?: EvidenceHop[];
   progress?: JobProgress;
 }
-export type JobFrame<T> =
+export type JobFrame<T> = {
+  cursor?: number;
+  snapshot?: boolean;
+  delta?: string;
+} & (
   | JobStatus
   | { delta: string }
-  | { state: 'done'; result: T; error?: string }
-  | { state: 'cancelled'; error?: string };
+  | { state: 'done' | 'completed' | 'failed'; result: T; error?: string }
+  | { state: 'cancelled'; error?: string }
+);

@@ -2,9 +2,7 @@
 
 from collections import Counter
 
-from . import drill_filters, mastery, memory, priority, rubric
-from decimal import Decimal, InvalidOperation
-from html import escape
+from . import drill_filters, grading, mastery, memory, priority, rubric
 import json
 import operator
 import re
@@ -54,10 +52,15 @@ def arithmetic(stem):
 
 
 def matches(response, answer):
-    try:
-        return Decimal(response) == Decimal(answer)
-    except InvalidOperation:
-        return norm(response) == norm(answer)
+    expected = grading.quantity(answer)
+    if expected is not None:
+        return grading.quantity(response) == expected
+    if grading.quantity(response) is not None:
+        return False
+    if any(c in answer for c in "=^<>"):
+        formula = rubric.math_key(answer)
+        return formula is not None and formula == rubric.math_key(response)
+    return grading.text(response).casefold() == grading.text(answer).casefold()
 
 
 def required(value):
@@ -66,31 +69,61 @@ def required(value):
     return value.strip()
 
 
+def practice_source(page):
+    """Only public, transcribed and reviewed text may seed new practice."""
+    from . import content_hygiene as hygiene, material_tier
+
+    if hygiene.page_state(page["body"], ocr=page["ocr"]) not in ("text", "low_density"):
+        return ""
+    body = material_tier.public_text(page["body"])
+    return "" if hygiene.empty_page(hygiene.clean(body)) else body
+
+
+def practice_quote(page):
+    """Use an intact source line, never a title, placeholder or clipped formula."""
+    from . import content_hygiene as hygiene
+
+    body = page["body"]
+    for fact in hygiene.facts(body, titles=(page["title"],), stop_at_question=True):
+        if fact in body:
+            return fact
+    anchor = page["anchor"] or ""
+    lines = body.splitlines()
+    if anchor and anchor in lines:
+        lines.insert(0, anchor)
+    for raw in lines:
+        text = raw.strip()
+        if re.match(r"^(?:Anchor|锚点)\s*[:：]", text, re.I):
+            continue
+        if (
+            0 < len(text) <= 240 and text != page["title"]
+            and hygiene.kind(hygiene.clean(text)) == "body" and hygiene.balanced(text)
+        ):
+            return text
+    return ""
+
+
 def seed(db, course, en):
     rows = db.execute(
-        """select p.id,p.title,p.anchor,p.body,p.num from active_pages p where course=? and length(trim(body))>0
-        order by (p.anchor!=p.title) desc,length(body) desc,p.id limit 25""",
+        """SELECT p.id,p.title,p.anchor,p.body,p.ocr,p.num FROM active_pages p
+        WHERE p.course=? AND length(trim(body))>0
+          AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
+        ORDER BY (p.anchor!=p.title) DESC,length(body) DESC,p.id""",
         (course,),
     )
+    created = 0
     for p in rows:
-        text = p["anchor"]
-        if not text or text == p["title"]:
-            text = next(
-                (
-                    x.strip()
-                    for x in p["body"].splitlines()
-                    if x.strip() and not x.startswith("#")
-                ),
-                "",
-            )
-        if not text:
+        if not (body := practice_source(p)) or not (text := practice_quote(dict(p, body=body))):
             continue
         instruction = "Recall the core statement" if en else "请复述本页的核心要点"
         stem = f"{p['title']} · p.{p['num']} — {instruction}"
         db.execute(
             "insert into questions(course,page_id,stem,answer,label) values (?,?,?,?,?)",
-            (course, p["id"], stem, text[:240], GENERATED),
+            (course, p["id"], stem, text, GENERATED),
         )
+        created += 1
+        if created == 25:
+            break
 
 
 def choose(
@@ -247,14 +280,24 @@ def reference(q):
     return (calc[1] if calc else ""), "⚠️ AI-generated · 无标准答案 / No reference"
 
 
-def final_value(text):
-    """Read a final value or a complete last equation, never a number in prose."""
-    line = text.strip().splitlines()[-1] if text.strip() else ""
-    return (
-        re.sub(r"^(?:答(?:案)?|结果|answer)\s*[:：]\s*", "", line, flags=re.I)
-        .replace("＝", "=")
-        .split("=")[-1]
-        .strip()
+def _selection_key(q, answer):
+    key = grading.choice(answer)
+    # A word such as "face" is not the unordered option set A,C,E,F.
+    if key and key.isupper() and len(key) > 1 and not q["options"] and not answer.isupper():
+        return None
+    return key
+
+
+def _formula_key(answer):
+    return "=" in answer and rubric.math_key(answer) is not None
+
+
+def is_objective(q):
+    """The exam and the practice grader must not disagree on local authority."""
+    answer = reference(q)[0]
+    return bool(
+        q["options"] or _selection_key(q, answer) or grading.quantity(answer)
+        or arithmetic(q["stem"]) or _formula_key(answer)
     )
 
 
@@ -266,10 +309,12 @@ def grade(q, response, en):
 def mark_answer(q, response, en=False):
     answer, label = reference(q)
     proof = citation(q)
-    if not answer.strip():
+    if not (q["answer"] or "").strip():
         return dict(
             score=None,
             passed=False,
+            pending_verification=True,
+            conflict=False,
             mistake_tag="",
             feedback=[
                 "⚠️ No reference. Review manually."
@@ -277,33 +322,52 @@ def mark_answer(q, response, en=False):
                 else "⚠️ 资料未覆盖标准答案，请人工核对。"
             ],
         )
-    objective = bool(
-        re.fullmatch(
-            r"(?:[A-Ha-h]{1,8}|正确|错误|对|错|true|false|[-+]?\d+(?:\.\d+)?)",
-            answer,
-            re.I,
-        )
-    ) or bool(q["options"])
     lines = [label] if label else []
-    if not objective:
+    if _formula_key(answer) or not is_objective(q):
         items = points(answer)
         result = rubric.checkpoints(items, response, proof, en)
         if not rubric.annotated(result["rubric"], items):
             lines.append(RUBRIC)
         lines.extend(row["feedback"] for row in result["rubric"])
+        # Text overlap supports practice credit, not independent certification.
+        exact_formula = _formula_key(answer) and answer.count("=") == 1 and (
+            rubric.math_key(response) == rubric.math_key(answer)
+        )
+        pending = result["passed"] and not exact_formula
+        if pending:
+            lines.append("Reasoning pending review" if en else "要点匹配，独立掌握待核")
         return result | dict(
+            pending_verification=pending,
             mistake_tag="" if result["passed"] else "omission", feedback=lines
         )
-    value = final_value(response)
-    ok = matches(response, answer) or matches(value, answer)
-    if re.fullmatch("[A-H]{2,8}", answer) and re.fullmatch("[a-h]+", norm(value)):
-        ok = sorted(norm(value)) == sorted(norm(answer))
+    expected = grading.quantity(answer)
+    calc = arithmetic(q["stem"])
+    if expected is not None:
+        ok, pending, conflict = grading.numeric_result(
+            response, expected, anchor=dict(q).get("anchor") or "", stem=q["stem"]
+        )
+        if calc and not expected.unit and not matches(answer, calc[1]):
+            ok, pending, conflict = False, True, True
+    else:
+        key = _selection_key(q, answer)
+        ok = grading.choice(response) == key if key else matches(response, answer)
+        pending = not key or (key.isupper() and len(set(key)) != len(key))
+        if q["options"] and key and key.isupper():
+            options = unicodedata.normalize("NFKC", q["options"])
+            labels = re.findall(r"(?:^|\s)([A-H])\s*[.、):]", options)
+            if len(set(labels)) < 2 or len(set(labels)) != len(labels) or not set(key) <= set(labels):
+                ok, pending = False, True
+        conflict = not ok
     correction = "Use " if en else "修正为 "
     lines.append(("✓ " if ok else "✗ " + correction) + answer + " " + proof)
+    if pending:
+        lines.append("Pending review" if en else "过程或答案键待核")
     return dict(
         score=100 if ok else 0,
         passed=ok,
-        mistake_tag="" if ok else "calculation" if arithmetic(q["stem"]) else "choice",
+        pending_verification=pending,
+        conflict=conflict,
+        mistake_tag="" if ok else "calculation" if calc or expected else "choice",
         feedback=lines,
     )
 
@@ -317,15 +381,15 @@ def mark_lines(q, response, en=False):
     result = []
     contradiction = False
     for i, line in enumerate(rows, 1):
-        local, _, evidence = grade(q, line, en)
+        local, _, evidence = grade(q, line.lstrip("=＝") if i > 1 else line, en)
         ok = bool(local)
         reason = next((s for s in evidence if s.startswith("✓")), evidence[-1]).lstrip(
             "✓✗ "
         )
-        # Validate intermediate equations independently of the final answer.
+        # Render step feedback; mark_answer has already checked the full chain.
         terms = re.split("[=＝]", line)
         calc = arithmetic(terms[-2]) if len(terms) >= 2 else None
-        if calc:
+        if calc and len(terms) == 2:
             value = terms[-1].strip()
             measured = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*[A-Za-z一-鿿²³]+", value)
             exact = matches(value, calc[1]) or (
@@ -367,7 +431,7 @@ def mark_lines(q, response, en=False):
         score = min(
             99, round(100 * sum(r["mark"] == "✓" for r in result) / len(result))
         )
-        marked.update(score=score, passed=False, mistake_tag="calculation")
+        marked.update(score=score, passed=False, conflict=True, mistake_tag="calculation")
         feedback.append("✗ " + ("Check the arithmetic" if en else "检查中间等式"))
     return marked | dict(lines=result)
 
@@ -376,6 +440,7 @@ def save_attempt(
     db, q, response, marked, media_id=None, uncertain=False, *, flags=None
 ):
     flags = flags or {}
+    uncertain = uncertain or bool(marked.get("pending_verification"))
     # Commit the evidence of help with the attempt. A later confidence change
     # may correct uncertainty, but cannot turn an open-book answer into recall.
     pending = db.execute(
@@ -411,9 +476,11 @@ def save_attempt(
         ),
     ).lastrowid
     details = marked["lines"]
-    if "rubric" in marked or "tutor_mode" in marked:
+    if "rubric" in marked or "tutor_mode" in marked or marked.get("pending_verification"):
         details = {
-            k: marked[k] for k in ("lines", "rubric", "tutor_mode") if k in marked
+            k: marked[k]
+            for k in ("lines", "rubric", "tutor_mode", "pending_verification")
+            if k in marked
         }
     db.execute(
         "INSERT INTO practice_details(attempt_id,media_id,lines_json) VALUES(?,?,?)",
@@ -423,82 +490,19 @@ def save_attempt(
 
 
 def sheet_lines(db, course, mode, en, structured):
-    from . import content_hygiene as hygiene
-    from .verification import Pool
+    from .cheatsheet import local_sections
 
-    lines = []
-    pool = Pool(db, course)
-    entries = set()
-    for item in structured["pitfalls"]:
-        label = item["tag"]
-        if item["kind"] == "mock":
-            label = ("Mock review" if en else "模拟考回炉") + " · " + label
-        detail = " → " + item["correction"] if item["correction"] else ""
-        lines.append(f"{label} × {item['frequency']} · {item['stem']}{detail} {item['cite']}")
-        entries.add((hygiene.key(item["stem"]), hygiene.key(item["cite"])))
-    for item in structured["formulas"]:
-        lines.append(f"{item['formula']} {item['cite']}")
-        entries.add((hygiene.key(item["formula"]), hygiene.key(item["cite"])))
-    for pair in structured["confusion_matrix"]:
-        label = "Confusable pair" if en else "易混对照"
-        lines.append(f"{label} · {pair['left']['title']} ↔ {pair['right']['title']}")
-    for p in db.execute(
-        """select p.*,coalesce(miss.n,0) as misses,coalesce(miss.uncertain,0) as uncertain
-        from active_pages p left join
-        (select q.page_id,count(*) filter (where a.mistake_tag!='') n,
-              count(*) filter (where a.uncertain) uncertain
-        from questions q join attempts a on a.qid=q.id and a.course=q.course
-        where q.course=? group by q.page_id) miss on miss.page_id=p.id
-        where p.course=? order by case when ?='closed' then coalesce(miss.n,0) end desc,p.filename,p.num""",
-        (course, course, mode),
-    ):
-        protected = p["id"] in pool.pages or p["id"] in pool.invalid_pages
-        text = p["title"] if protected or mode == "open" and not p["uncertain"] else p["anchor"]
-        cite = citation(p)
-        text = " ".join(hygiene.without_citations(hygiene.clean(text)).split())
-        if hygiene.empty_page(text) or not hygiene.balanced(text):
-            text = ""
-        fingerprint = (hygiene.key(text), hygiene.key(cite))
-        if fingerprint not in entries:
-            entries.add(fingerprint)
-            if p["uncertain"]:
-                label = "Uncertain" if en else "蒙对/不确定"
-                text = f"{label} × {p['uncertain']} · {text}".rstrip(" ·")
-            lines.append(f"{text} {cite}".strip())
-    return lines
+    sections = local_sections(db, course, mode, en, structured)
+    return [f"{title} · {line}" for title, lines in sections.items() for line in dict.fromkeys(lines)]
 
 
 def sheet(db, course, mode, fmt, en):
+    from .cheatsheet import local_sections, render
     from .exports import print_sheet
 
-    if mode not in ("open", "closed") or fmt not in ("html", "md"):
-        raise ValueError("Unknown sheet format")
-    heading = (
-        ("Page index" if en else "开卷速查")
-        if mode == "open"
-        else ("Mistakes & recall" if en else "闭卷速背")
-    )
     structured = print_sheet(db, course, en=en)
-    lines = sheet_lines(db, course, mode, en, structured)
-    if fmt == "html":
-        content = (
-            '<!doctype html><meta charset="utf-8"><style>body{font:12pt/1.55 system-ui}li{break-inside:avoid;overflow-wrap:anywhere}@page{size:A4;margin:8mm}@media print{ol{columns:3;column-gap:5mm}}</style><h1>'
-            + escape(heading)
-            + "</h1><ol>"
-            + "".join("<li>" + escape(x) + "</li>" for x in lines)
-            + "</ol>"
-        )
-    else:
-        content = (
-            "# "
-            + heading
-            + "\n\n"
-            + "\n".join(
-                "- " + re.sub(r"([\\*_`\[\]])", r"\\\1", escape(" ".join(x.splitlines())))
-                for x in lines
-            )
-        )
-    return dict(content=content, **structured)
+    sections = local_sections(db, course, mode, en, structured)
+    return dict(content=render(sections, mode, fmt, en), **structured)
 
 
 def keywords(q, en=False, *, guided=False):
@@ -619,7 +623,7 @@ def sync_mastery(db, q, concept, remaining):
         ) limit 1""",
         (concept, q["course"], concept),
     ).fetchone()
-    level = 1 if unresolved else 2 if remaining or not reference(q)[0] else 3
+    level = 1 if unresolved else 2 if remaining or not q["answer"] else 3
     db.execute(
         "update concepts set mastery=? where id=? and course=? and active=1",
         (level, concept, q["course"]),
@@ -649,6 +653,8 @@ def record_attempt(db, q, concept, options):
         raise ValueError("Mastery level contradicts grade")
     if type(level) is int and 0 <= level <= 5:
         level = mastery.conservative_level(level, options)
+        if attempt["uncertain"] and level > 3:
+            level = 2
         if attempt["assisted"] or (
             previous and previous["mastery_level"] <= 1 and score == 100
         ):
@@ -844,11 +850,12 @@ def study(db, course, action, **kw):
                 raise ValueError("Submit intuition before grading")
             response = "" if direct else required(kw.get("answer"))
             marked = mark_lines(q, response, en)
+            pending_check = marked["pending_verification"]
             if direct:
                 marked["tutor_mode"] = "speedrun"
                 if marked["score"] is not None:
                     marked.update(score=0, passed=False)
-            aid = save_attempt(db, q, response, marked, kw.get("media_id"), flags=kw)
+            aid = save_attempt(db, q, response, marked, kw.get("media_id"), uncertain, flags=kw)
             db.execute(
                 "insert or ignore into taught(course,anchor) values (?,?)",
                 (course, q["anchor"]),
@@ -858,13 +865,23 @@ def study(db, course, action, **kw):
             raise ValueError("Grade first")
         else:
             previous = db.execute(
-                """SELECT id,score,response FROM attempts WHERE course=? AND qid=?
-                   ORDER BY id DESC LIMIT 1""",
+                """SELECT a.id,a.score,a.response,d.lines_json FROM attempts a
+                   LEFT JOIN practice_details d ON d.attempt_id=a.id
+                   WHERE a.course=? AND a.qid=? ORDER BY a.id DESC LIMIT 1""",
                 (course, current),
             ).fetchone()
             if previous is None or not previous["response"]:
                 raise ValueError("Cannot change the confidence of a revealed solution")
             aid, score_value = previous["id"], previous["score"]
+            details = json.loads(previous["lines_json"] or "[]")
+            # A confidence edit cannot supply missing evidence. Re-check old
+            # perfect scores as legacy attempts may have no recorded gate.
+            pending_check = isinstance(details, dict) and details.get("pending_verification")
+            if score_value == 100:
+                current_grade = mark_answer(q, previous["response"], en)
+                pending_check = pending_check or not current_grade["passed"] or current_grade["pending_verification"]
+        if pending_check:
+            uncertain = kw["uncertain"] = True
         db.execute(
             """update attempts set uncertain=?, mistake_tag=case when score<100
             then mistake_tag when ? then 'uncertain' else '' end
@@ -878,7 +895,7 @@ def study(db, course, action, **kw):
             db,
             course,
             current,
-            score_value == 100 if score_value is not None else None,
+            score_value == 100 if score_value is not None and not pending_check else None,
             dict(
                 kw,
                 uncertain=uncertain,
@@ -1019,7 +1036,7 @@ def study(db, course, action, **kw):
             # Historical attempts stored just the array of per-line marks.
             if isinstance(saved, dict):
                 out.update(
-                    {k: saved[k] for k in ("rubric", "tutor_mode") if k in saved}
+                    {k: saved[k] for k in ("rubric", "tutor_mode", "pending_verification") if k in saved}
                 )
                 saved = saved["lines"]
             out.update(media_id=details["media_id"], line_grades=saved)

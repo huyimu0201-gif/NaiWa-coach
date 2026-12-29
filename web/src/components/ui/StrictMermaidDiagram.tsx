@@ -135,10 +135,12 @@ function wrapLabel(text: string, maxChars = 14): string[] {
 export function StrictMermaidDiagram({
   source,
   onNodeClick,
+  diagramRef,
   lang = 'zh',
   className,
 }: {
   source: string;
+  diagramRef?: React.Ref<SVGSVGElement>;
   onNodeClick?: (conceptId: number) => void;
   lang?: Lang;
   className?: string;
@@ -271,6 +273,8 @@ export function StrictMermaidDiagram({
       ) : (
         <div className="overflow-x-auto">
           <svg
+            ref={diagramRef}
+            data-mermaid-diagram=""
             viewBox={`0 0 ${layout.width} ${layout.height}`}
             className="mx-auto block h-auto max-w-full"
             role="img"

@@ -198,6 +198,14 @@ def demo(db, course=""):
             result[name] = {"existing": True}
             continue
         result[name] = ingest(db, base / name, name)
+        if name == "Harbor":
+            # The bundled manuscript is checked on pages 1 and 4. Its missing
+            # diagram on page 6 is the only page awaiting transcription.
+            db.execute("""UPDATE pages SET ocr=0 WHERE course='Harbor'
+                          AND filename='field.md' AND num IN (1,4)""")
+            result[name]["ocr"] = db.execute(
+                "SELECT count(*) FROM pages WHERE course='Harbor' AND ocr"
+            ).fetchone()[0]
     if "Orbit" in result and not result["Orbit"].get("existing"):
         example_lesson(db)
         _illustrate(db, "Orbit", 4)

@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Copy, FileText, ShieldAlert, Terminal } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { FileText, ShieldAlert, Terminal } from 'lucide-react';
 import { highlightCode } from '@/lib/codeHighlight';
 import type { Lang } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { toast } from '@/components/ui/sonner';
+import { CopyButton } from '@/components/ui/CopyButton';
 
 export interface CodeSnippetCardProps {
   language: string;
@@ -28,8 +28,6 @@ export const CodeSnippetCard = React.memo(function CodeSnippetCard({
   lang = 'zh',
   className,
 }: CodeSnippetCardProps) {
-  const [copied, setCopied] = useState(false);
-
   const normalizedSource = useMemo(
     () => source.replace(/\r\n/g, '\n').replace(/\n+$/, ''),
     [source],
@@ -43,17 +41,6 @@ export const CodeSnippetCard = React.memo(function CodeSnippetCard({
     () => lines.filter((l) => l.suspicious).length,
     [lines],
   );
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(source.trimEnd());
-      setCopied(true);
-      toast.success(lang === 'zh' ? '已复制纯文本证据片段' : 'Copied snippet');
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error(lang === 'zh' ? '复制失败，请手动选中' : 'Copy failed');
-    }
-  };
 
   return (
     <div
@@ -87,14 +74,13 @@ export const CodeSnippetCard = React.memo(function CodeSnippetCard({
               <span>{cite}</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--card)] px-2 py-0.5 text-[10px] text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
-          >
-            {copied ? <Check className="size-3 text-[var(--good)]" /> : <Copy className="size-3" />}
-            <span>{copied ? (lang === 'zh' ? '已复制' : 'Copied') : lang === 'zh' ? '复制' : 'Copy'}</span>
-          </button>
+          <CopyButton
+            text={source.trimEnd()}
+            lang={lang}
+            iconSize={12}
+            successMessage={lang === 'zh' ? '已复制纯文本证据片段' : 'Copied snippet'}
+            className="rounded-lg border border-[var(--line)] bg-[var(--card)] px-2 py-0.5 text-[10px] text-[var(--mute)] hover:text-[var(--ink)]"
+          />
         </div>
       </div>
 

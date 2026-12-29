@@ -38,6 +38,40 @@ _FILE = re.compile(
     r"\.(?:pdf|pptx?|docx?|md|txt|csv|json|png|jpe?g|webp|log|http|sql|sh|py|c)$",
     re.I,
 )
+_PREFIX = re.compile(
+    r"^(?:#{1,6}\s+|(?:第\s*[零〇一二三四五六七八九十百\d.]+\s*(?:单元|[章节讲篇课])"
+    r"|(?:chapter|lesson|lecture|unit|ch)\.?\s*\d+(?:\.\d+)*\b)[\s:：、._-]*"
+    r"|[（(【\[]\s*(?:\d+|课件|讲义|复习资料|期末重点|重点|必考|精讲|pptx?|pdf|新版)\s*[）)】\]][\s._-]*"
+    r"|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+|课件|讲义|复习资料|pptx?|pdf)"
+    r"[\s、_.:：-]+(?=[^\s、_.:：+*/=×÷-])"
+    r"|(?:锚点|Anchor|期末考点|考点|重点|必考)\s*[:：]\s*)",
+    re.I,
+)
+_SUFFIX = re.compile(
+    r"(?:[（(【\[]\s*(?:副本|拷贝|最终版|修订版|最新版|copy|(?<![a-zA-Z][(（])\d+)\s*[）)】\]]"
+    r"|[\s_-]+(?:副本|拷贝|最终版|修订版|最新版|copy|v\d+(?:\.\d+)*|课件|讲义|pptx?|pdf))$",
+    re.I,
+)
+
+
+def subject_label(value):
+    """Remove repeated file decorations without rewriting symbols in the subject."""
+    value = " ".join(value.split()).strip()
+    if (_FILE.search(value) or re.match(r"^[a-z]:[\\/]", value, re.I)
+            or re.search(r"^(?:课件|讲义|资料|第\d+章|pptx?|notes?|slides?)[\\/]", value, re.I)):
+        value = _FILE.sub("", re.split(r"[\\/]", value)[-1])
+    if value.startswith("**") and value.endswith("**"):
+        value = value[2:-2].strip()
+    # Repeated numbers are common in merged course exports. A leading number in
+    # a formula (e.g. 2 - 1 = 1) or decimal constant is part of the lesson.
+    while match := _PREFIX.match(value):
+        if value[0].isdigit() and ("=" in value or re.match(r"\d+[.-]\d", value)
+                                   and not re.match(r"\d+(?:[.-]\d+)+[ _、-]", value)):
+            break
+        value = value[match.end():].strip()
+    while match := _SUFFIX.search(value):
+        value = value[:match.start()].rstrip(" _-")
+    return value
 
 
 def generic(value):
@@ -51,7 +85,8 @@ def _key(title):
     value = unicodedata.normalize("NFKC", title).translate(
         str.maketrans("×·÷−", "**/-")
     )
-    value = re.sub(r"^(?:第.{1,6}[章节]|[\d.]+[、. ]+)\s*", "", value)
+    if "=" not in value:
+        value = re.sub(r"^(?:第.{1,6}[章节]|[\d.]+[、. ]+(?![\d+\-*/]))\s*", "", value)
     return re.sub(r"[\s#：:。]+", "", value if "=" in value else value.casefold())
 
 
@@ -111,6 +146,7 @@ def map_page(row, directory=False):
     if not explicit and not marked and not headings and title == path.stem and excerpts:
         if SIGNAL.search(excerpts[0]):
             topic = excerpts[0]
+    named = bool(explicit or marked or headings or len(labels) > 1)
     if directory:
         # The explicit legacy file browser retains its physical tree.
         folder = Path(row["root"] or "").name
@@ -119,14 +155,21 @@ def map_page(row, directory=False):
     else:
         # Do not inherit a grouping from the filesystem. A heading inside a
         # handout, unlike its enclosing folder, is valid subject evidence.
-        if generic(topic) and excerpts:
-            topic = next((line for line in excerpts if not generic(line)), topic)
+        topic = subject_label(topic)
+        headings = [subject_label(h) for h in headings]
+        if generic(topic):
+            options = [*reversed(headings), *(subject_label(line) for line in excerpts)]
+            topic = next((line for line in options if not generic(line)), "待核对的原页")
+            named = topic in headings
+        labels = [subject_label(label) for label in labels]
         cues = ([labels[0]] if len(labels) > 1 else []) + headings + [topic]
         chapter = next((label for label in cues if not generic(label)), "课程导读")
         section = topic if not generic(topic) else chapter
     prereqs = [
         x.strip() for m in DEPENDENCY.finditer(body) for x in re.split("[,、，]", m[1])
     ][:8]
+    if not directory:
+        prereqs = [subject_label(p) for p in prereqs]
     terms = [t for t, _ in Counter(_terms(" ".join(excerpts))).most_common(12)]
     return dict(
         id=row["id"],
@@ -142,7 +185,7 @@ def map_page(row, directory=False):
         if SIGNAL.search(body)
         else 1,
         terms=terms,
-        named=bool(explicit or marked or headings or len(labels) > 1),
+        named=named,
         summary=excerpts,
     )
 
@@ -334,15 +377,20 @@ def _publish(db, course, groups, directory):
     total = db.execute(
         "SELECT count(*) FROM concepts WHERE course=? AND active", (course,)
     ).fetchone()[0]
-    db.commit()
     return total
 
 
-def build(db, course, mode="auto", progress=None):
+def build(db, course, mode="auto", progress=None, *, reoutline=False, cancel=None):
     if mode not in ("directory", "auto"):
         raise ValueError("Unknown indexing mode")
     progress = progress or (lambda *a: None)
     directory = mode == "directory"
+    if reoutline and not directory:
+        # Explicit local re-outlining must reconsider even applied pages. This
+        # uses the same atomic lineage/undo publication as the online compiler.
+        from .course_compiler import compile_course
+
+        return compile_course(db, None, course, {}, progress, cancel or Event(), local=True)
     progress("map", 0, 0, "")
     # Only page ids and compact map output survive the batch boundary.
     items = []
@@ -365,7 +413,7 @@ def build(db, course, mode="auto", progress=None):
     ):
         from .course_compiler import compile_course
 
-        return compile_course(db, None, course, {}, progress, Event(), local=True)
+        return compile_course(db, None, course, {}, progress, cancel or Event(), local=True)
     rows = _rows(db, course, pending=True, directory=directory)
     layers = material_tier.source_layers(db, course)
     while batch := rows.fetchmany(BATCH):
@@ -401,8 +449,7 @@ def build(db, course, mode="auto", progress=None):
     progress("reduce", len(items), len(items), "")
     progress("publish", 0, 1, "")
     n = _publish(db, course, groups, directory)
-    progress("publish", 1, 1, "")
-    return dict(
+    result = dict(
         mode=mode,
         pages=len(items),
         batches=batches,
@@ -410,6 +457,10 @@ def build(db, course, mode="auto", progress=None):
         trace=[dict(kind="page", page_id=p["id"], num=p["num"]) for p in items[:8]]
         or [dict(kind="local")],
     )
+    from .operations import publish_index
+    publish_index(db, course, result)
+    progress("publish", 1, 1, "")
+    return result
 
 
 def tree(db, course):
@@ -424,6 +475,7 @@ def tree(db, course):
 
 
 def _tree(db, course, emergency, mode):
+    from .classroom import ordered
     # Navigation needs ordered IDs and headings, not placement, quiz
     # reservations, verification state or chapter coverage.
     chapters = {}
@@ -436,11 +488,12 @@ def _tree(db, course, emergency, mode):
         (course,),
     ):
         mapped[cid].append(pid)
-    for node in outline.schedule(outline._nodes(db, course), emergency, mode):
+    for node in ordered(db, course, outline.schedule(outline._nodes(db, course), emergency, mode)):
         sections = chapters.setdefault(node["chapter"], {})
         concepts = sections.setdefault(node["section"] or node["chapter"], [])
         concepts.append(
-            {k: node[k] for k in ("id", "title", "stars", "prereqs")}
+            {k: node[k] for k in ("id", "title", "stars", "prereqs", "study_stage",
+                                  "importance_hint") if k in node}
             | dict(pages=mapped[node["id"]])
         )
     return dict(
@@ -592,6 +645,8 @@ def merge(data, course, cancel, args):
             if cancel.is_set():
                 db.rollback()
                 return dict(error="Cancelled")
+            from .operations import begin_commit
+            begin_commit()
     except (ValueError, TypeError, KeyError, AttributeError):
         result.update(error_code="schema_parse", raw_output=providers.safe_output(result.get("text")))
         result["error"] = "章节结构无效、引用不匹配或资料已变化，原目录已保留。"

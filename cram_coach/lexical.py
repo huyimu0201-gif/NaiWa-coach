@@ -178,7 +178,85 @@ _BREAK = re.compile(
 )
 _WORDS = re.compile(r"\w+", re.UNICODE)
 _FILLER = {"the", "what", "which", "how", "are", "is", "of", "and", "in", "or", "as"}
-EXACT_WEIGHT = 10.0
+# The sum of all normalized FTS tiers is < 30. Only an actual match in
+# the original text can cross this threshold (FTS folds accents and signs).
+EXACT_WEIGHT = 100.0
+
+# Extract literal operands from ordinary follow-ups before NFKC or Unicode61
+# can fold x² into x2, or turn C#, C++ and C into the same token.
+_ATOM = r"(?:\\?[a-zA-Z_α-ωΑ-Ω][a-zA-Z_α-ωΑ-Ω0-9]*|\d+(?:\.\d+)?)"
+_OPERATOR = r"[=><≥≤≠≈±+\-−*/×÷·^→∝]"
+_TECHNICAL = re.compile(
+    rf"(?<![a-zA-Z0-9_α-ωΑ-Ω])(?:{_ATOM}(?:\+\+|#)"
+    rf"|{_ATOM}(?:[ \t]*{_OPERATOR}{{1,3}}[ \t]*{_ATOM})+"
+    rf"|{_ATOM}[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+"
+    r"|\d+\.\d+|\\[A-Za-z]+|[a-zA-Z]+_[a-zA-Z0-9_]+)"
+)
+_QUOTED = re.compile(r"""[“"「‘'\x60]([^”"」’'\x60\n]{1,500})[”"」’'\x60]""")
+_FORMULA = re.compile(r"公式|算式|\b(?:formulas?|equations?)\b", re.I)
+_SYMBOL = re.compile(r"[∑∏∫∂∇∆∞≈≠≤≥√±∈⊂∪∩∀∃⇒⇔→ℏ]|(?<![a-zA-Z0-9_])[α-ωΑ-Ω](?![a-zA-Z0-9_])")
+
+
+def formula_hit(text):
+    """Find an actual expression when a reader asks about 'the formula'."""
+    for match in _TECHNICAL.finditer(text):
+        if re.search(r"[=≈≤≥<>±×÷*/^]|\\(?:frac|sum|int|sqrt)", match[0]):
+            return match.span()
+    return None
+
+
+def literals(query):
+    """Preserve technical fragments even in a long, mixed-script question."""
+    parts = [m[1] for m in _QUOTED.finditer(query)]
+    parts.extend(m[0] for m in _TECHNICAL.finditer(query))
+    stripped = query.strip()
+    if not parts and 0 < len(stripped) <= 500 and not _WORDS.search(stripped):
+        parts.append(stripped)
+    if not parts:
+        parts.extend(_SYMBOL.findall(query))
+        if _RUN.search(query) or re.search(r"\b(?:symbol|variable)\b", query, re.I):
+            parts.extend(re.findall(r"(?<![a-zA-Z0-9_])[a-zA-Z](?![a-zA-Z0-9_])", query))
+    return _unique(parts)
+
+
+@lru_cache(maxsize=256)
+def _pattern(term):
+    # Tolerate layout spaces around an operator, never another operator.
+    pieces = re.split(rf"[ \t]*({_OPERATOR}+)[ \t]*", term)
+    expression = r"[ \t]*".join(map(re.escape, pieces))
+    if term[:1].isascii() and term[:1].isalnum():
+        expression = r"(?<![a-zA-Z0-9_])" + expression
+    if term[-1:].isascii() and term[-1:].isalnum():
+        expression += r"(?![a-zA-Z0-9_])"
+    if term[-1:].isdigit():
+        expression += r"(?!\.\d)"
+    return re.compile(expression)
+
+
+def exact_span(text, terms):
+    """Return original code-point offsets, including layout spaces."""
+    for term in sorted(terms, key=len, reverse=True):
+        if term and (match := _pattern(term).search(text)):
+            return match.span()
+    return None
+
+
+def locate(text, terms):
+    ordered = sorted(terms, key=len, reverse=True)
+    technical = [t for t in ordered if _TECHNICAL.fullmatch(t) or not _WORDS.search(t)]
+    if technical:
+        if hit := exact_span(text, technical):
+            return hit
+    elif any(_FORMULA.search(t) for t in terms):
+        if hit := formula_hit(text):
+            return hit
+    for term in ordered:
+        if term and (pos := text.find(term)) >= 0:
+            return pos, pos + len(term)
+    for term in ordered:
+        if term and (match := re.search(re.escape(term), text, re.I)):
+            return match.span()
+    return None
 
 
 def _unique(values, maximum=64):
@@ -263,7 +341,8 @@ def _literal(db, course, text):
     for pid, rank, title, anchor, body in db.execute(
         """SELECT p.id,bm25(idx,7,4,1),idx.title,idx.anchor,idx.body
         FROM idx CROSS JOIN active_pages p ON p.id=idx.rowid
-        WHERE idx MATCH ? AND p.course=?""",
+        WHERE idx MATCH ? AND p.course=? AND NOT EXISTS(
+            SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)""",
         ('"' + text.replace('"', '""') + '"', course),
     ):
         if any(pattern.search(field or "") for field in (title, anchor, body)):
@@ -271,20 +350,43 @@ def _literal(db, course, text):
     return hits
 
 
+def _verbatim(db, course, term, candidates):
+    """Verify postings against source text. Very short signs have no postings."""
+    if _WORDS.search(term):
+        if not candidates:
+            return
+        rows = db.execute(
+            """SELECT p.id,p.title,p.anchor,p.body
+               FROM json_each(?) h CROSS JOIN active_pages p ON p.id=h.value
+               WHERE p.course=?""", (json.dumps(list(candidates)), course),
+        )
+    else:
+        # Trigram FTS cannot represent one- and two-character symbols.
+        rows = db.execute(
+            """SELECT id,title,anchor,body FROM active_pages p WHERE course=?
+               AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
+               AND (instr(body,?) OR instr(title,?) OR instr(anchor,?))""",
+            (course, term, term, term),
+        )
+    pattern = _pattern(term)
+    for pid, *fields in rows:
+        if any(pattern.search(field or "") for field in fields):
+            yield pid
+
+
 def matches(db, course, query):
     words, pairs = terms(query)
     if not words:
         return {}, []
-    if not _WORDS.search(words[0]) or (
-        len(words) == 1 and re.fullmatch(r"\d+[.)、]\s*[a-h]", words[0])
-    ):
+    if len(words) == 1 and re.fullmatch(r"\d+[.)、]\s*[a-h]", words[0]):
         return _literal(db, course, words[0]), words
+    precise = literals(query)
     aliases = _expand(db, course, words + pairs)
     # Keep a whole-term hit stronger than unrelated matching fragments,
     # irrespective of their corpus frequencies. BM25 breaks ties within a tier.
     scores = defaultdict(float)
     for parts, weight in (
-        (words[:1], EXACT_WEIGHT),
+        (words[:1], 10.0),
         (words[1:], 2.0),
         (pairs, 0.75),
         (aliases, 1.25),
@@ -295,4 +397,25 @@ def matches(db, course, query):
             scores[pid] += weight * (1 + rank / scale)
     if not scores:
         scores.update(_literal(db, course, words[0]))
-    return dict(scores), words + pairs + aliases
+    # Include the original expression even if the question surrounding it did
+    # not match. Search the whole active course before any caller applies LIMIT.
+    whole = query.strip()
+    formula_request = _FORMULA.search(query) and not precise
+    if len(whole) <= 500 and whole not in precise and not _FORMULA.fullmatch(whole):
+        precise.append(whole)
+    for term in precise:
+        candidates = scores if term == whole else _fts(db, course, [term])
+        for pid in _verbatim(db, course, term, candidates):
+            scores[pid] += EXACT_WEIGHT
+    if formula_request:
+        # Formula-only slides often contain no word for "formula". Do this
+        # additional local pass only for an explicit request without a formula.
+        for pid, body in db.execute(
+            r"""SELECT id,body FROM active_pages p WHERE course=?
+                AND body GLOB '*[=≈≤≥<>±×÷*/^\]*'
+                AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)""",
+            (course,),
+        ):
+            if formula_hit(body):
+                scores[pid] += EXACT_WEIGHT / 2
+    return dict(scores), list(dict.fromkeys(precise + words + pairs + aliases))

@@ -81,7 +81,10 @@ export function CustomEndpoint({ provider, settings, info, lang, disabled, onCon
   }
 
   return (
-    <div className="nw-form-stack nw-custom-endpoint" data-testid={prefix + '-form'}>
+    <div className="nw-form-stack nw-custom-endpoint" data-testid={prefix + '-form'}
+      data-unsaved={Boolean(apiKey || url !== ((native ? hasKey : settings?.custom_openai) ? savedUrl : '') ||
+        name !== ((native ? settings?.anthropic_name : settings?.openai_name) || '') ||
+        model !== (current ? settings?.core_model || '' : '')) || undefined}>
       <label className="nw-form-field">
         <span>{zh ? '服务地址（Base URL）' : 'Base URL'}</span>
         <input type="url" className="nw-form-input nw-form-code" autoComplete="off" spellCheck={false}

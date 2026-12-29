@@ -6,6 +6,8 @@ import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { playSound } from '@/lib/prismSound';
 import { toast } from '@/components/ui/sonner';
 import { WindowNav } from '../CatalogWindow';
+import { IndexScope, useIndexPreview } from '../IndexScope';
+import type { OutlineMap } from '@/lib/outlinePublication';
 import { IndexOptions, type MaterialProps } from './MaterialOptions';
 import { SectionTitle } from './Panel';
 import { canReadScans, indexOptions, type IndexMode } from './modelPrivacy';
@@ -104,6 +106,9 @@ export function MaterialSources({
   const [mode, setMode] = useState<IndexMode>('auto');
   const [recognize, setRecognize] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [undo, setUndo] = useState<{ course: string; id: number }>();
+  const previewing = task === 'index' && mode === 'ai';
+  const scope = useIndexPreview(course, previewing && !busy && !loading && !error, refresh);
   const version = useRef(0);
   useEffect(() => {
     const token = ++version.current;
@@ -135,10 +140,12 @@ export function MaterialSources({
       setError(zh ? '来源目录已变化，请先刷新再选择。' : 'Folders changed. Refresh the list and select again.');
       return;
     }
-    const params = {
+    const params = previewing ? scope.params : {
       course, ...indexOptions(task, mode, recognize && canReadScans(settings)),
       ...(task === 'sync' && chosen.length ? { folder_ids: chosen } : {}),
     };
+    if (!params) return;
+    if (previewing) scope.retry();
     setRecognize(false);
     void runTask(async () => {
       const result = await onRun(task, params, task === 'sync'
@@ -146,6 +153,8 @@ export function MaterialSources({
       if (!result) return;
       if (result.error) throw new Error(result.error);
       notify(course, result);
+      if (task === 'index' && result.index?.published === false) return;
+      if (task === 'index') setUndo(result.index?.undo_id ? { course, id: result.index.undo_id } : undefined);
       await onImported(course, result);
       setRefresh(n => n + 1);
     });
@@ -209,12 +218,23 @@ export function MaterialSources({
       </section>
       <IndexOptions task={task} lang={lang} settings={settings} mode={mode} setMode={setMode}
         recognize={recognize} setRecognize={setRecognize} />
+      {previewing && !loading && !error && <section className="nw-form-card"><IndexScope scope={scope} zh={zh} /></section>}
       <button type="button" className="nw-form-button primary" data-testid={task === 'sync' ? 'sync-start-btn' : 'reindex-start-btn'}
-        disabled={loading || !!error || (task === 'sync' && !folders.length)} onClick={start}>
+        disabled={loading || !!error || (task === 'sync' && !folders.length) || (previewing && !scope.params)} onClick={start}>
         {task === 'sync' ? <FolderSync size={16} aria-hidden /> : <RefreshCw size={16} aria-hidden />}
         {task === 'sync' ? (zh ? '开始同步' : 'Start sync') : (zh ? '重新分章' : 'Re-index now')}
       </button>
-      <MaterialTiers key={course + ':' + refresh} course={course} lang={lang} onChange={onTiersChanged} />
+      {undo?.course === course && <button type="button" className="nw-form-button plain" onClick={() => void runTask(async () => {
+        const restored = await apiPost<{ id_map: OutlineMap }>('outline_undo', { course, undo_id: undo.id });
+        setUndo(undefined);
+        await onImported(course, undefined, restored.id_map);
+        setRefresh(n => n + 1);
+        toast.success(zh ? '已还原分章前的目录' : 'Previous outline restored');
+      })}>{zh ? '撤销本次分章' : 'Undo re-index'}</button>}
+      <MaterialTiers key={course + ':' + refresh} course={course} lang={lang} onChange={() => {
+        setRefresh(n => n + 1);
+        onTiersChanged?.();
+      }} />
       {!!issues.length && (
         <details className="nw-form-card">
           <summary>{zh ? `导入异常 · ${issues.length}` : `Import issues · ${issues.length}`}</summary>

@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '@/lib/dialogFocus';
+import { DiscardDialog } from './ui/DiscardDialog';
 import { Loader2, Lock, Star, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiPost } from '@/lib/api';
@@ -32,10 +34,22 @@ export function ConceptEditModal({
   const [prereqs, setPrereqs] = useState<number[]>([]);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
-  const { zClass } = useOverlayLayer('concept-edit', 'concept-edit', open && Boolean(concept), onClose);
+  const [confirm, setConfirm] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const dirty = concept && (chapter !== (concept.chapter || '') || section !== (concept.section || concept.chapter || '') ||
+    title !== (concept.title || '') || stars !== Math.max(1, Math.min(3, concept.stars || 1)) ||
+    prereqs.length !== (concept.prereqs?.length ?? 0) || prereqs.some(id => !concept.prereqs?.includes(id)));
+  const close = () => {
+    if (saving) return;
+    if (dirty) setConfirm(true);
+    else onClose();
+  };
+  useDialogFocus(dialog, open && Boolean(concept));
+  const { zClass } = useOverlayLayer('concept-edit', 'concept-edit', open && Boolean(concept), close);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open && concept) {
+      setConfirm(false);
       setChapter(concept.chapter || '');
       setSection(concept.section || concept.chapter || '');
       setTitle(concept.title || '');
@@ -43,7 +57,7 @@ export function ConceptEditModal({
       setPrereqs(Array.isArray(concept.prereqs) ? [...concept.prereqs] : []);
       setFilter('');
     }
-  }, [open, concept]);
+  }, [open, course, concept?.id]);
 
   const handleSave = async () => {
     if (!concept) return;
@@ -84,11 +98,14 @@ export function ConceptEditModal({
   });
 
   return (
+    <>
+    {open && confirm && <DiscardDialog lang={lang} name="concept" onCancel={() => setConfirm(false)} onDiscard={onClose} />}
     <AnimatePresence>
       {open && concept ? (
         <div className={cn('fixed inset-0 flex items-center justify-center p-4', zClass)}>
-          <div className="fixed inset-0 bg-black/45" onClick={onClose} />
+          <div className="fixed inset-0 bg-black/45" data-modal-scrim="1" onClick={close} />
           <motion.div
+            ref={dialog} role="dialog" aria-modal="true"
             data-testid="concept-edit-modal"
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -105,7 +122,7 @@ export function ConceptEditModal({
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={close} disabled={saving} aria-label={lang === 'zh' ? '关闭' : 'Close'}
                 className="p-1 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
               >
                 <X className="size-4" />
@@ -224,7 +241,7 @@ export function ConceptEditModal({
             <div className="flex justify-end gap-2 border-t border-[var(--line)] px-5 py-3.5">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={close} disabled={saving}
                 className="rounded-xl border border-[var(--line)] px-4 py-2 text-xs font-medium text-[var(--mute)] cursor-pointer"
               >
                 {lang === 'zh' ? '取消' : 'Cancel'}
@@ -244,5 +261,6 @@ export function ConceptEditModal({
         </div>
       ) : null}
     </AnimatePresence>
+    </>
   );
 }

@@ -4,6 +4,8 @@ import {
   setExamLockedHandler, startModelJob, studyApi,
 } from '../api';
 import { createStudyStore } from '../workspaceStore';
+import { jobPhase, ownedLensJob, progressLabel } from '../jobLifecycle';
+import { livePacer } from '../liveClass';
 
 const nativeFetch = globalThis.fetch;
 const nativeSource = globalThis.EventSource;
@@ -46,7 +48,7 @@ describe('Jobs named SSE', () => {
       onDelta: d => events.push(d),
       onDone: result => events.push(result),
     });
-    expect(stream.url).toBe('/events/x%2Fy?format=sse');
+    expect(stream.url).toBe('/events/x%2Fy?format=sse&cursor=0');
     stream.emit('status', {
       state: 'paused', stage: 'evidence', evidence_hops: [{ tier: 'T0' }], progress: { current: 3 },
     });
@@ -84,11 +86,11 @@ describe('Jobs named SSE', () => {
       stream.dispatchEvent(new Event('error'));
     });
     expect(await done).toBe(7);
-    expect(calls).toEqual(Array(2).fill({ action: 'poll', job: 'a' }));
+    expect(calls).toEqual(Array(2).fill({ action: 'poll', job: 'a', cursor: 0 }));
     expect(stream.closes).toBe(1);
   });
 
-  it('aborts an in-flight poll and sends exactly one cancel', async () => {
+  it('detaches an in-flight poll without cancelling the server job', async () => {
     const controller = new AbortController();
     let signal: AbortSignal | null | undefined;
     const calls: string[] = [];
@@ -99,18 +101,17 @@ describe('Jobs named SSE', () => {
       signal = init?.signal;
       return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal?.reason)));
     }) as typeof fetch;
-    const handle = attachJobStream('x', {
+    attachJobStream('x', {
       onCancelled: () => calls.push('cancelled'),
       onError: () => calls.push('error'),
     }, { signal: controller.signal });
     stream.dispatchEvent(new Event('error'));
     controller.abort();
-    await handle.cancel();
     expect(signal?.aborted).toBe(true);
-    expect(calls).toEqual(['poll', 'cancel', 'cancelled']);
+    expect(calls).toEqual(['poll']);
   });
 
-  it('cancels a pending start by its assigned id and never retries a start', async () => {
+  it('detaches during pending start and never retries or cancels it', async () => {
     const controller = new AbortController();
     const calls: unknown[] = [];
     globalThis.fetch = (async (_url, init) => {
@@ -121,8 +122,7 @@ describe('Jobs named SSE', () => {
     await startModelJob('explain', {}, {}, { signal: controller.signal });
     await expect(startModelJob('explain', {}, {}, { signal: controller.signal })).rejects.toThrow();
     expect(calls).toEqual([
-      { action: 'start', task: 'explain', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-      { action: 'cancel', job: 'pending' },
+      { action: 'start', operation_id: expect.stringMatching(/^[a-f0-9]{32}$/), task: 'explain', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     ]);
   });
 
@@ -133,6 +133,153 @@ describe('Jobs named SSE', () => {
     stream.dispatchEvent(new MessageEvent('message', { data: '{' }));
     expect(events).toEqual(['ok', 'error']);
     expect(stream.closes).toBe(1);
+  });
+
+  it('resumes tutor_live by cursor after SSE loss and never repeats the last fragment', async () => {
+    const calls: unknown[] = [];
+    const paint: string[] = [];
+    const pacer = livePacer(s => paint.push(s), true, () => 0, () => {});
+    globalThis.fetch = (async (_, init) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return Response.json({ state: 'completed', delta: '甲乙丙', cursor: 3, snapshot: true, result: '甲乙丙' });
+    }) as typeof fetch;
+    const result = new Promise<string>((resolve, reject) => {
+      attachJobStream<string>('live', { onDelta: pacer.push, onDone: resolve, onError: reject });
+      stream.emit('delta', { delta: '甲', cursor: 1 });
+      stream.emit('delta', { delta: '乙', cursor: 2 });
+      stream.emit('delta', { delta: '乙', cursor: 2 });
+      stream.dispatchEvent(new Event('error'));
+      stream.emit('done', { state: 'completed', result: 'late' });
+    });
+    expect(await result).toBe('甲乙丙');
+    expect(paint).toEqual(['甲', '甲乙', '甲乙丙']);
+    expect(calls).toEqual([{ action: 'poll', job: 'live', cursor: 2 }]);
+  });
+
+  it('withdraws by operation_id before the start receipt without claiming immediate cancellation', async () => {
+    let release!: (v: Response) => void;
+    const events: string[] = [];
+    const calls: any[] = [];
+    globalThis.fetch = (async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      calls.push(body);
+      if (body.action === 'start') return new Promise<Response>(resolve => { release = resolve; });
+      return Response.json({ state: 'cancel_requested' });
+    }) as typeof fetch;
+    let pending!: import('../api').JobHandle;
+    const start = startModelJob('index', { course: 'Orbit' }, {
+      onStatus: frame => events.push(frame.state), onCancelled: () => events.push('cancelled'),
+    }, { onPending: h => { pending = h; } });
+    expect(pending.operationId).toMatch(/^[a-f0-9]{32}$/);
+    await pending.cancel();
+    expect(calls[0].operation_id).toEqual(pending.operationId);
+    expect(calls[1]).toEqual({ action: 'cancel', operation_id: pending.operationId });
+    expect(events).toEqual(['cancel_requested']);
+    release(Response.json({ job: 'pending', operation_id: pending.operationId, state: 'cancelled' }));
+    await start;
+    stream.emit('done', { state: 'cancelled' });
+    expect(events).toEqual(['cancel_requested', 'cancelled']);
+  });
+
+  it('keeps observing a rejected stop and reports the committed outcome exactly once', async () => {
+    const results: unknown[] = [];
+    globalThis.fetch = (async () => Response.json({ error: 'busy' }, { status: 503 })) as typeof fetch;
+    const handle = attachJobStream('task', {
+      onCancelled: () => results.push('cancelled'),
+      onDone: result => results.push(result),
+      onStatus: frame => results.push(frame.state),
+    });
+    await expect(handle.cancel()).rejects.toThrow('busy');
+    expect(stream.closes).toBe(0);
+    globalThis.fetch = (async () => Response.json({ state: 'committing' })) as typeof fetch;
+    await handle.cancel();
+    stream.emit('done', { state: 'completed', result: { version: 9 } });
+    stream.emit('done', { state: 'cancelled' });
+    expect(results).toEqual(['committing', { version: 9 }]);
+  });
+
+  it('recovers a lost start receipt by operation_id without resending the model input', async () => {
+    const calls: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      calls.push(body);
+      if (body.action === 'start') throw new TypeError('connection lost');
+      return Response.json({ job: 'original', state: 'running', operation_id: body.operation_id });
+    }) as typeof fetch;
+    const handle = await startModelJob('tutor_live', { course: 'A', message: 'private draft' }, {});
+    expect(handle.jobId).toBe('original');
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({ action: 'poll', operation_id: calls[0].operation_id, cursor: 0 });
+    handle.close();
+  });
+
+  it('recovers after losing both start and first receipt lookup without duplicating a turn', async () => {
+    const calls: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      calls.push(body);
+      if (calls.length < 3) throw new TypeError('network process restarting');
+      return Response.json({ job: 'committed', state: 'completed', operation_id: body.operation_id });
+    }) as typeof fetch;
+    const received: unknown[] = [];
+    const handle = await startModelJob('tutor_live', { course: 'A', message: 'private' },
+      { onDone: reply => received.push(reply) });
+    expect(calls.map(c => c.action)).toEqual(['start', 'poll', 'poll']);
+    for (const request of calls.slice(1)) {
+      expect(request).toEqual({ action: 'poll', operation_id: calls[0].operation_id, cursor: 0 });
+    }
+    stream.emit('done', { state: 'completed', result: { turn: 13 } });
+    expect(received).toEqual([{ turn: 13 }]);
+    handle.close();
+  });
+
+  it('keeps a same-origin control slot with seven subscriptions', async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (_, init) => {
+      const { action, job } = JSON.parse(String(init?.body));
+      calls.push(action + job);
+      if (action === 'cancel') return Response.json({ state: 'cancel_requested' });
+      return new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener('abort', () => reject(init?.signal?.reason)));
+    }) as typeof fetch;
+    const handles = Array.from({ length: 7 }, (_, i) => attachJobStream(String(i), {}));
+    try {
+      await handles[0].cancel();
+      expect(calls).toEqual(['poll4', 'cancel0']);
+    } finally { handles.reverse().forEach(h => h.close()); }
+  });
+
+  it('separates requested pause from acknowledgment and displays batch retry budget', () => {
+    expect(jobPhase({ state: 'running', pause_requested: true })).toBe('pause_requested');
+    expect(jobPhase({ state: 'running', pause_requested: true, paused: true })).toBe('paused');
+    expect(jobPhase({ state: 'running' }, 'cancel_requested')).toBe('cancel_requested');
+    expect(jobPhase({ state: 'running' }, 'committing')).toBe('committing');
+    expect(progressLabel({ stage: 'retry', current: 2, total: 3, file: 'rate_limit',
+      retry_seconds: 8, remaining_seconds: 380 }, 'zh')).toBe('服务限流 · 8 秒后重试 · 剩余 380 秒');
+    expect(progressLabel({ stage: 'queue', current: 4, total: 0, file: '', remaining_seconds: 42 }, 'en'))
+      .toBe('Queue position 4 · 42s left');
+  });
+
+  it('targets lens cancellation by course, owner, operation and registered job id', () => {
+    const a = { task: 'lens_run', course: 'A', lensId: 'first', operationId: 'request-a', jobId: 'a' };
+    const b = { ...a, lensId: 'second', operationId: 'request-b', jobId: 'b' };
+    const jobs = { a, b } as Record<string, import('../types').ActiveJobState>;
+    expect(ownedLensJob(jobs, 'A', 'second', 'request-b')).toBe(b);
+    expect(ownedLensJob(jobs, 'A', 'second', 'request-a')).toBeUndefined();
+    expect(ownedLensJob(jobs, 'A', 'second')).toBeUndefined();
+    expect(ownedLensJob(jobs, 'B', 'second', 'request-b')).toBeUndefined();
+    expect(ownedLensJob({ a: jobs.b }, 'A', 'second', 'request-b')).toBeUndefined();
+  });
+
+  it('coalesces 1600 fragments with a replacement snapshot into a single paint', () => {
+    const painted: string[] = [];
+    let frame!: FrameRequestCallback;
+    const pacer = livePacer(text => painted.push(text), false, cb => { frame = cb; return 1; }, () => {});
+    pacer.push('old');
+    pacer.push('新', true);
+    for (let i = 0; i < 1600; i++) pacer.push('字');
+    frame(16);
+    expect(painted).toEqual(['新' + '字'.repeat(1600)]);
   });
 });
 

@@ -174,6 +174,10 @@ def check_picker(folder):
                     break
                 time.sleep(0.1)
             (dialog,) = dialogs
+            # Longer than the bridge's 12s lease. The shell's modal message
+            # pump must renew it, while a missing bridge must never do so.
+            assert not cancelled.wait(13)
+            assert ct.windll.user32.IsWindowVisible(dialog)
             assert ct.windll.user32.PostMessageW(dialog, 0x10, 0, 0)
             assert cancelled.wait(5)
             print("Native pickFolder() opened and returned null on cancellation")

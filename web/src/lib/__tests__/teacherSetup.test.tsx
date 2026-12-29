@@ -5,7 +5,8 @@ import { LocalSetupGuide } from '../../components/preferences/LocalSetupGuide';
 import { ModelCombobox } from '../../components/preferences/ModelCombobox';
 import { ConnectionRecovery, connectionIssue } from '../../components/preferences/ConnectionRecovery';
 import {
-  detectedModels, modelOptions, presetIdForUrl, teacherDestination, teacherStatus, teacherTestPassed,
+  deriveTeacherConnection, describeConnectionStates, detectedModels, modelOptions, presetIdForUrl,
+  teacherDestination, teacherStatus, teacherTestPassed,
 } from '../teacherSetup';
 import type { DoctorEntry, DoctorResult, ProviderPreset, SettingsConfig } from '../types';
 
@@ -29,6 +30,25 @@ const props = { disabled: false, onConfigured: noop, onAdvanced: noop, onLocalGu
 const jargon = /回环|JSON|stdio|\bCLI\b|Ollama|嵌入模型|Token 预算|MCP|127\.0\.0\.1|localhost/i;
 
 describe('teacher routing', () => {
+  it('keeps agy reply format unknown after timeout even with a stale sign-in report', () => {
+    const teacher = { ...config, core: 'agy', core_model: 'gemini-4-neon-medium' };
+    const stale: DoctorResult = { agy: { ...entry, auth_status: 'unauthenticated' } };
+    for (const last_error of ['timeout', 'queue_timeout']) {
+      const connection = {
+        provider: 'agy', model: teacher.core_model, binary_detected: true, config_saved: true,
+        connection_reachable: false, protocol_ok: null, turn_ready: false,
+        last_error, checked_at: null, last_turn_at: null,
+      };
+      const latest = deriveTeacherConnection(teacher, stale, 'reasoning', connection);
+      expect(latest).toMatchObject({ protocol_ok: null, last_error, turn_ready: false });
+      const dimensions = describeConnectionStates(latest!, 'zh');
+      const reply = dimensions.find(item => item.key === 'protocol_ok');
+      expect(reply?.state).toBe('unknown');
+      expect(reply?.detail).toContain('超时');
+      expect(reply?.detail).not.toContain('回复格式异常');
+    }
+  });
+
   it('uses the tutor route, gives indexing and grading independent defaults, and respects explicit off', () => {
     expect(teacherStatus(null, report, 'zh').configured).toBe(false);
     const roles = { ...config, reasoning_provider: 'codex', index_provider: 'local', index_model: model,

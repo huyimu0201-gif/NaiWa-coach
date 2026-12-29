@@ -1,11 +1,14 @@
 """Resumable semantic indexing, with no model calls outside explicit AI mode."""
 
 from hashlib import sha256
+from inspect import signature
 import json
+from math import ceil
 import re
 from threading import Event
+from time import monotonic
 
-from . import cards, indexing, material_tier, outline, providers, structured
+from . import cards, indexing, index_scope, material_tier, operations, outline, providers, structured
 from .providers.wire import error_code
 
 V5_SCHEMA = """
@@ -26,13 +29,45 @@ REDUCE = (
     + """
 这是分章的 Reduce 阶段。综合多个 Map 结果和前批已有目录 catalog。
 消除同义概念，统一章节、小节和先修顺序，优先复用已有目录中的准确名称。
-从基础到进阶按学科先修关系编排，章节名不得使用资料类型、文件名或文件夹名。
+按基础概念、核心考点、综合应用和案例的顺序编排，尊重先修关系。
+章名和考点名简短，去掉编号、版本和装饰前后缀，禁止使用资料类型、文件名或文件夹名。
 pages 标明本批每页的主题。全部 id 必须覆盖，禁止增添其他 id。"""
 )
 
 
 RETRY_DELAYS = (1, 3)
 MIN_BATCH = 4
+
+
+class RetryBudget:
+    """Per-batch retry admission. Never interrupt a running model call."""
+
+    def __init__(self, data, progress):
+        self.progress = progress
+        self.attempts = len(RETRY_DELAYS) + 1
+        self.deadline = monotonic() + (
+            providers.attempt_budget(data, "index") * self.attempts + 8 * sum(RETRY_DELAYS)
+        )
+
+    def wait(self, issue, attempt, cancel):
+        delay = issue.delay(attempt)
+        remaining = self.deadline - monotonic()
+        if remaining <= delay:
+            raise issue
+        if self.progress:
+            args = ("retry", attempt + 2, self.attempts, issue.details["error_code"])
+            metrics = dict(retry_seconds=delay, remaining_seconds=ceil(remaining))
+            # The CLI and legacy embedders expose only the four positional fields.
+            try:
+                signature(self.progress).bind(*args, **metrics)
+            except (ValueError, TypeError):
+                self.progress(*args)
+            else:
+                self.progress(*args, **metrics)
+        if cancel.wait(delay):
+            raise ValueError("Cancelled") from None
+        if monotonic() >= self.deadline:
+            raise issue
 
 
 class Unavailable(Exception):
@@ -117,10 +152,14 @@ def _provider_failure(warning, code):
 
 
 def generate_json(data, payload, cancel, instruction, *, details=None):
+    if scope := index_scope.current():
+        scope.check_request(payload, instruction)
     try:
         response = providers.run(
             data, "index", payload, cancel, instruction=instruction
         )
+    except index_scope.Changed:
+        raise
     except TimeoutError as exc:
         raise _provider_error("Request timeout") from exc
     except ConnectionError as exc:
@@ -205,25 +244,21 @@ def _validated(nodes, pages):
         raise Unavailable(reason, split=True) from exc
 
 
-def _batch(db, data, course, stage, pages, catalog, cancel, counts, pending):
+def short_request(stage, pages, catalog):
+    return dict(stage=stage, pages=pages, **({"catalog": catalog} if stage == "reduce" else {}))
+
+
+def _batch(db, data, course, stage, pages, catalog, cancel, counts, pending, progress=None):
     instruction = MAP if stage == "map" else REDUCE
-    payload = dict(stage=stage)
-    if stage == "reduce":
-        payload["catalog"] = catalog
-    try:
-        profile = providers.generation_profile(data, "index")
-    except (ValueError, TypeError, OSError) as exc:
-        raise Unavailable("索引模型配置不可用") from exc
+    scope = index_scope.current()
 
     def key_for(part, *, complete=False):
         # Open work can transfer to a new provider. Only after publication do
         # replies become part of the original model-specific response cache.
-        fingerprint = dict(
-            payload,
-            pages=[dict(p, id=i) for i, p in enumerate(part)],
+        fingerprint = short_request(
+            stage, [dict(p, id=i) for i, p in enumerate(part)], catalog,
         )
-        if complete:
-            fingerprint["model_profile"] = profile
+        fingerprint["profile"] = scope.cache if complete or scope.confirmed else scope.parser
         raw = instruction + json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         return (
             course,
@@ -232,6 +267,8 @@ def _batch(db, data, course, stage, pages, catalog, cancel, counts, pending):
         )
 
     def saved(part):
+        if scope.force:
+            return None
         for key in (key_for(part), key_for(part, complete=True)):
             row = db.execute(
                 "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?",
@@ -268,19 +305,19 @@ def _batch(db, data, course, stage, pages, catalog, cancel, counts, pending):
             return nodes
 
         if not started_split(part):
+            budget = RetryBudget(data, progress)
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if cancel.is_set():
                     raise ValueError("Cancelled")
                 try:
                     nodes = _generate(
-                        data, dict(payload, pages=part), cancel, instruction
+                        data, short_request(stage, part, catalog), cancel, instruction
                     )
                 except Unavailable as exc:
                     if cancel.is_set():
                         raise ValueError("Cancelled") from None
                     if exc.retry and attempt < len(RETRY_DELAYS):
-                        if cancel.wait(exc.delay(attempt)):
-                            raise ValueError("Cancelled") from None
+                        budget.wait(exc, attempt, cancel)
                         continue
                     if exc.split and len(part) >= MIN_BATCH * 2:
                         break
@@ -345,14 +382,14 @@ def _nodes(nodes, allowed):
         if not isinstance(node, dict):
             continue
         try:
-            title = structured.clean_field(node.get("title"))
-            chapter = structured.clean_field(node.get("chapter"))
-            section = structured.clean_field(node.get("section") or chapter)
+            title = indexing.subject_label(structured.clean_field(node.get("title")))
+            chapter = indexing.subject_label(structured.clean_field(node.get("chapter")))
+            section = indexing.subject_label(structured.clean_field(node.get("section") or chapter))
             stars = structured.integer(node.get("stars", 2))
         except ValueError:
             continue
         if (
-            indexing.generic(chapter)
+            indexing.generic(chapter) or indexing.generic(title)
             or max(map(len, (title, chapter, section))) > 240
             or not 1 <= stars <= 3
         ):
@@ -371,11 +408,11 @@ def _nodes(nodes, allowed):
         parents = node.get("prereqs", node.get("prerequisites", []))
         if not isinstance(parents, list):
             parents = [parents]
-        parents = [p.strip() for p in parents if isinstance(p, str)]
+        parents = [indexing.subject_label(p) for p in parents if isinstance(p, str)]
         item = dict(
             title=title,
             chapter=chapter,
-            section=section,
+            section=section if not indexing.generic(section) else chapter,
             stars=stars,
             pages=pages,
             prereqs=parents,
@@ -428,13 +465,16 @@ def build(db, data, course, args, progress=None, cancel=None):
     cancel = cancel or Event()
     from . import course_compiler
 
-    # A single short handout fits the original one-map/one-reduce protocol.
-    # Mixed sources, banks and larger courses require the global vocabulary.
-    if course_compiler.needed(db, course):
-        return course_compiler.compile_course(db, data, course, args, progress, cancel)
+    with index_scope.bind(db, data, course, args, cancel) as scope:
+        if scope.large:
+            return course_compiler.compile_course(db, data, course, args, progress, cancel)
+        return _short(db, data, course, args, progress, cancel, scope)
+
+
+def _short(db, data, course, args, progress, cancel, scope):
     counts = dict(new_batches=0, reused_batches=0)
     pending = {}
-    pages = _summaries(db, course)
+    pages = scope.source
     total = len(pages)
     trace = [dict(kind="page", page_id=p["id"], num=p["num"]) for p in pages[:8]] or [
         dict(kind="local")
@@ -448,6 +488,12 @@ def build(db, data, course, args, progress=None, cancel=None):
     def fallback(warning, *, paused=False, **details):
         if cancel.is_set():
             raise ValueError("Cancelled")
+        if scope.confirmed:
+            return dict(
+                mode="ai", requested_mode="ai", published=False, pages=total, paused=True,
+                warning=warning.split("，已回退")[0] + "，保留原有课程目录。",
+                trace=trace, **details, **counts,
+            )
         result = indexing.build(db, course, "auto", progress)
         return dict(
             result,
@@ -470,7 +516,7 @@ def build(db, data, course, args, progress=None, cancel=None):
         check("map", 0, total)
         for i in range(0, total, indexing.BATCH):
             batch = pages[i : i + indexing.BATCH]
-            nodes = _batch(db, data, course, "map", batch, [], cancel, counts, pending)
+            nodes = _batch(db, data, course, "map", batch, [], cancel, counts, pending, progress)
             for p in batch:
                 topics = [
                     {k: v for k, v in n.items() if k != "pages"}
@@ -489,7 +535,7 @@ def build(db, data, course, args, progress=None, cancel=None):
                 for n in list(merged.values())[-32:]
             ]
             nodes = _batch(
-                db, data, course, "reduce", batch, catalog, cancel, counts, pending
+                db, data, course, "reduce", batch, catalog, cancel, counts, pending, progress
             )
             indexing._combine(merged, nodes, {p["id"] for p in batch})
             check("reduce", i + len(batch), total)
@@ -502,11 +548,11 @@ def build(db, data, course, args, progress=None, cancel=None):
         )
 
     check("publish", 0, 1)
+    scope.check()
     db.execute("BEGIN IMMEDIATE")
     try:
-        if _summaries(db, course) != pages:
-            raise ValueError("Sources changed while indexing")
-        result = outline.replace(
+        scope.check(route=False)
+        final = outline.replace(
             db,
             course,
             validate_batch(list(merged.values()), pages),
@@ -519,19 +565,20 @@ def build(db, data, course, args, progress=None, cancel=None):
         )
         if cancel.is_set():
             raise ValueError("Cancelled")
-        db.commit()
+        result = dict(
+            mode="ai", paused=False, published=True, pages=total,
+            concepts=len(final["concepts"]), batches=sum(counts.values()), trace=trace,
+            warning="", **counts,
+            **{key: final[key] for key in ("id_map", "pending_ids", "undo_id") if key in final},
+        )
+        operations.publish_index(db, course, result)
+    except index_scope.Changed:
+        db.rollback()
+        raise
     except ValueError:
         db.rollback()
+        if scope.confirmed or cancel.is_set():
+            raise
         return fallback("资料已变化或分章先修关系冲突，已回退到本地自动分章。")
-    check("publish", 1, 1)
-    return dict(
-        mode="ai",
-        paused=False,
-        published=True,
-        pages=total,
-        concepts=len(result["concepts"]),
-        batches=sum(counts.values()),
-        trace=trace,
-        warning="",
-        **counts,
-    )
+    progress("publish", 1, 1, "")
+    return result

@@ -4,7 +4,7 @@ from pathlib import Path
 from datetime import date
 import threading
 from contextlib import closing
-from . import __version__
+from . import __version__, build_identity
 from .db import connect, config
 from .embeddings import retrieval_policy
 from .ingest import empty_stats, ingest, roots, source_dir
@@ -12,7 +12,7 @@ from .search import page, search
 from . import indexing, learn, little, memory, mock_exam, outline, srs, tutor, vision
 from .graph import graph
 from . import ai_index, course_lifecycle, evidence, lenses, papers, sprint, time_machine
-from . import material_health, verification, study_settings
+from . import classroom, material_health, verification, study_settings
 
 
 class DraftError(ValueError):
@@ -103,6 +103,10 @@ def _catalog(db, course, action, args):
         return indexing.tree(db, course)
     if action == "graph":
         return graph(db, course, args)
+    if action == "logic_canvas":
+        from . import logic_canvas
+
+        return logic_canvas.read(db, course, local=args.get("force") or args.get("local_only") or args.get("offline"))
     return outline.overview(
         db, course, action == "panorama", args.get("offset", 0), args=args
     )
@@ -135,7 +139,7 @@ def handle(data, action, course="", *, _pool=None, **args):
 
         return check_update()
     if action == "settings":
-        return providers.settings(data) | {"current_version": __version__}
+        return providers.settings(data) | {"current_version": __version__, "build_identity": build_identity()}
     if action in ("local_tools", "mcp_info", "mcp_test"):
         from . import local_tools
 
@@ -151,7 +155,7 @@ def handle(data, action, course="", *, _pool=None, **args):
 
         if action == "provider_presets":
             return presets.identify(args.get("api_key", ""), preset=args.get("preset"))
-        return presets.configure(data, args) | {"current_version": __version__}
+        return presets.configure(data, args) | {"current_version": __version__, "build_identity": build_identity()}
     if action == "save":
         saved = providers.save(
             data,
@@ -160,7 +164,7 @@ def handle(data, action, course="", *, _pool=None, **args):
             api_key_url=args.get("api_key_url"),
             api_key_provider=args.get("api_key_provider", "openai"),
         )
-        return saved | {"current_version": __version__}
+        return saved | {"current_version": __version__, "build_identity": build_identity()}
     if action == "doctor":
         return providers.doctor(data=data, **_doctor_options(args))
     if action == "ingest_preview":
@@ -202,8 +206,24 @@ def handle(data, action, course="", *, _pool=None, **args):
             from .study_cards import scope
 
             return dict(locked=bool(lock), exam=lock, scope_id=scope(db, course))
-        if action in ("tree", "graph", "outline", "panorama"):
+        if action in ("tree", "graph", "logic_canvas", "outline", "panorama"):
             return _catalog(db, course, action, args)
+        if action in classroom.ACTIONS:
+            return classroom.dispatch(db, course, action, args)
+        if action == "sample_trial":
+            from .demo_data import demo
+
+            db.execute("BEGIN IMMEDIATE")
+            demo(db, "Atlas")
+            if not db.execute("SELECT 1 FROM local_demos WHERE course='Atlas'").fetchone():
+                raise ValueError("A personal course already uses the sample name")
+            row = db.execute(
+                "SELECT id FROM concepts WHERE course='Atlas' AND active ORDER BY id LIMIT 1"
+            ).fetchone()
+            if not row:
+                raise LookupError("Sample unavailable")
+            db.commit()
+            return tutor.dispatch(db, data, "Atlas", "tutor_live", dict(id=row[0], offline=True))
         if course:
             sprint.guard(db, course, action, args)
         if action in ("study_settings", "study_feedback"):
@@ -250,8 +270,46 @@ def handle(data, action, course="", *, _pool=None, **args):
             db.execute("BEGIN IMMEDIATE")
             setup(db, course, args)
             return dict(ok=True)
+        if action == "index_preview":
+            from . import index_scope
+
+            db.execute("BEGIN")
+            sprint.guard(db, course, action, args)
+            check_course(db, course)
+            return index_scope.preview(db, data, course, args)
+        if action in ("cheatsheet_preview", "cheatsheet"):
+            from . import cheatsheet
+
+            check_course(db, course)
+            return cheatsheet.request(db, data, course, args, preview=action == "cheatsheet_preview")
         if action in INDEX_TASKS:
             return import_course(db, data, course, action, args)
+        if action == "search_evidence" and ("offset" in args or "page_size" in args):
+            query = args["query"]
+            offset, size = args.get("offset", 0), args.get("page_size", 25)
+            if (not isinstance(query, str) or not query.strip() or len(query) > 500
+                    or "\0" in query or "concept_id" in args or type(offset) is not int
+                    or offset < 0 or type(size) is not int or not 1 <= size <= 100):
+                raise ValueError("Invalid page search")
+            db.execute("BEGIN")
+            if course:
+                check_course(db, course)
+                sprint.guard(db, course, action, args)
+            scopes = db.execute(
+                "SELECT name,status,term FROM courses WHERE ?='' OR name=? ORDER BY name",
+                (course, course),
+            )
+            hits, total = [], 0
+            for name, status, term in scopes:
+                if mock_exam.closed_lock(db, name):
+                    continue
+                count = []
+                batch = search(db, name, query, limit=size - len(hits),
+                               offset=max(0, offset - total), counts=count)
+                hits.extend(dict(row, course=name, status=status, term=term) for row in batch)
+                total += count[0]
+            return dict(results=hits, offset=offset, total=total,
+                        truncated=offset + len(hits) < total, evidence_hops=[])
         if action in ("search", "search_evidence") and not course:
             query = args["query"]
             if (
@@ -290,6 +348,19 @@ def handle(data, action, course="", *, _pool=None, **args):
             verification.expose_page(db, course, pid)
             return page(db, course, pid) | page_context(db, course, pid)
         if action == "info":
+            if "anchor_offset" in args:
+                offset = args["anchor_offset"]
+                if type(offset) is not int or not 0 <= offset < 2**63:
+                    raise ValueError("Invalid page index offset")
+                db.execute("BEGIN")
+                sprint.guard(db, course, action, args)
+                index = """SELECT min(p.id) id,p.anchor,p.filename,p.num FROM active_pages p
+                           WHERE p.course=? AND p.anchor!='' AND NOT EXISTS (
+                               SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
+                           GROUP BY p.anchor"""
+                total = db.execute("SELECT count(*) FROM (" + index + ")", (course,)).fetchone()[0]
+                rows = db.execute(index + " ORDER BY id LIMIT 20 OFFSET ?", (course, offset))
+                return dict(anchors=[dict(r) for r in rows], total=total)
             anchors = [
                 dict(r)
                 for r in db.execute(
@@ -328,7 +399,24 @@ def handle(data, action, course="", *, _pool=None, **args):
             readonly = action in ("remediation_queue", "error_profile", "error_context")
             db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
             sprint.guard(db, course, action, args)
-            return verification.dispatch(db, course, action, args)
+            if action == "verification_submit" and isinstance(args.get("token"), str) and db.execute(
+                """SELECT 1 FROM tutor_sessions WHERE course=?
+                   AND json_extract(lesson_json,'$.retest.token')=? LIMIT 1""",
+                (course, args["token"]),
+            ).fetchone():
+                raise ValueError("Submit this retest in its classroom")
+            try:
+                return verification.dispatch(db, course, action, args)
+            except verification.StaleCheck:
+                # Close only the obsolete reservation. No attempt or rating
+                # is created, even when the request was "skip".
+                db.execute(
+                    """UPDATE verification_trials SET outcome='stale_check'
+                       WHERE course=? AND token=? AND outcome IS NULL""",
+                    (course, args["token"]),
+                )
+                db.commit()
+                raise
         if action == "audio_brief":
             from .audio_brief import generate
 
@@ -550,6 +638,8 @@ def model(data, task, course="", cancel=None, on_delta=None, **kwargs):
                 ):
                     raise ValueError("Question changed")
                 result = study(db, course, task, **kwargs)
+                from .operations import begin_commit
+                begin_commit()
             else:
                 result = _model(data, task, course, event, on_delta, **kwargs)
             if not result.get("error"):
@@ -585,12 +675,29 @@ def _practice_lens(db, data, course, args, **options):
 
 
 def _model(data, task, course, event, on_delta, **kwargs):
-    from . import providers
+    from . import providers, operations
 
+    if task == "logic_canvas_generate":
+        from . import logic_canvas
+
+        if event.is_set():
+            raise ValueError("Cancelled")
+        with closing(connect(data)) as db, db:
+            canvas = _catalog(db, course, "logic_canvas", kwargs)
+            db.commit()  # Release the lazy index snapshot before inference.
+            return logic_canvas.generate(db, data, canvas, kwargs, event)
+    if task == "cheatsheet":
+        from . import cheatsheet
+
+        with closing(connect(data)) as db, db:
+            check_course(db, course)
+            return cheatsheet.request(db, data, course, kwargs, cancel=event)
     if task == "scan_transcribe":
         with closing(connect(data)) as db, db:
             check_course(db, course)
-            return material_health.transcribe(db, data, course, kwargs, event)
+            result = material_health.transcribe(db, data, course, kwargs, event)
+            operations.begin_commit()
+            return result
     if task in ("lens_run", "little_ask", "vision_solve", "page_recognize"):
         with closing(connect(data)) as db, db:
             check_course(db, course)
@@ -611,6 +718,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
             if event.is_set():
                 db.rollback()
                 return dict(error="Cancelled")
+            operations.begin_commit()
             if result.get("lens_id") or (task == "little_ask" and result.get("turns")):
                 db.commit()
                 if on_delta:
@@ -647,6 +755,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
             if event.is_set():
                 db.rollback()
                 return dict(error="Cancelled")
+            operations.begin_commit()
             return result
     if task in learn.TASKS:
         return learn.request(data, course, task, event, on_delta=on_delta, **kwargs)
@@ -741,6 +850,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
             db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, task, kwargs)
             mastery.used_hint(db, course, state["id"], previous_attempt)
+            operations.begin_commit()
         if on_delta:
             on_delta(cue)
         return dict(
@@ -783,6 +893,7 @@ def _model(data, task, course, event, on_delta, **kwargs):
             db.execute("BEGIN IMMEDIATE")
             sprint.guard(db, course, "explain", kwargs)
             mastery.used_hint(db, course, state["id"], previous_attempt)
+            operations.begin_commit()
     return result
 
 
@@ -799,12 +910,20 @@ def import_course(
     mode = args.get("index_mode", "auto")
     if mode not in ("auto", "directory", "ai"):
         raise ValueError("Invalid index mode")
+    confirmed = "preview_token" in args
+    if confirmed and (
+        action != "index" or mode != "ai" or args.get("offline")
+        or args.get("recognize_scans") or args.get("paper_source")
+        or args.get("_tier_batch") or args.get("_scan_import")
+    ):
+        raise ValueError("Index scope changed. 请重新确认分章范围。")
     if (
         args.get("recognize_scans") is not None
         and type(args["recognize_scans"]) is not bool
     ):
         raise ValueError("Expected boolean recognize_scans")
     totals = {} if action in ("index", "paper_split") else empty_stats()
+    ingest_config = config(data) if action in ("ingest", "sync") else None
     if action == "ingest":
         if ("paths" in args) == ("path" in args):
             raise ValueError("Choose one or more folders")
@@ -817,6 +936,7 @@ def import_course(
             raise ValueError("Invalid folders")
         folders = [source_dir(db, p) for p in paths]
         db.execute("BEGIN IMMEDIATE")
+        sprint.guard(db, course, action, args)
         if type(args.get("new_only", False)) is not bool:
             raise ValueError("Expected boolean new_only")
         if (
@@ -839,6 +959,11 @@ def import_course(
         folders = [Path(available[i]) for i in chosen]
     tier_batch = args.pop("_tier_batch", [])
     if action in ("ingest", "sync"):
+        def check_publish():
+            if cancel is not None and cancel.is_set():
+                raise ValueError("Cancelled")
+            sprint.guard(db, course, action, args)
+
         for root in dict.fromkeys(folders):
             if action == "sync" and not Path(root).is_dir():
                 totals["missing_folders"] = totals.get("missing_folders", 0) + 1
@@ -847,7 +972,8 @@ def import_course(
                 db,
                 root,
                 course,
-                config(data),
+                ingest_config,
+                check_publish=check_publish,
                 safe=args.get("safe") if action == "ingest" else None,
                 verify_hash=action == "sync" or args.get("verify_hash", False),
                 progress=progress,
@@ -876,6 +1002,7 @@ def import_course(
                 task="paper_split" if split else "index",
                 course=course,
                 index_mode=mode,
+                _incremental=action in ("ingest", "sync"),
                 recognize_scans=args.get("recognize_scans"),
                 offline=bool(args.get("offline")),
                 **(
@@ -884,12 +1011,13 @@ def import_course(
                     else {}
                 ),
                 **({"_tier_batch": tier_batch} if mode == "ai" and tier_batch else {}),
+                **({k: args[k] for k in ("preview_token", "force_recompute") if k in args}),
             )
         )
     # A paper-only request must never send unrelated course images to a model.
     # Only the continuation of an import can also cover public material here.
     scans = None
-    if action != "paper_split" or args.get("_scan_import"):
+    if not confirmed and (action != "paper_split" or args.get("_scan_import")):
         scans = vision.recognize_pending(db, data, course, args, progress, cancel)
     if scans:
         totals["scan_recognition"] = scans
@@ -913,7 +1041,10 @@ def import_course(
     if mode == "ai":
         index = ai_index.build(db, data, course, args, progress, cancel)
     else:
-        index = indexing.build(db, course, mode, progress)
+        index = indexing.build(
+            db, course, mode, progress, cancel=cancel,
+            reoutline=action == "index" and not args.get("_incremental"),
+        )
     from . import legal_freshness
 
     legal_freshness.index_pending(db, course)

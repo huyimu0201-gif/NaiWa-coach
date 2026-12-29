@@ -394,7 +394,7 @@ def _pack(tasks, budget):
     return dict(minutes=budget, planned_minutes=budget - remaining, queue=items)
 
 
-def build(db, course, args, *, calendar=False, now=None):
+def build(db, course, args, *, calendar=False, now=None, batch_order=None):
     """Allocate a rolling budget. Do not mutate due dates or erase progress."""
     now = now or datetime.now(UTC)
     zone = mastery.user_zone(args.get("timezone"))
@@ -426,6 +426,9 @@ def build(db, course, args, *, calendar=False, now=None):
     budget = ENERGY.get(energy, minutes)
     if "minutes" in args:
         budget = min(budget, minutes)
+    if batch_order is not None:
+        # Reorder a private copy before limiting minutes, never the shared ranking.
+        tasks = sorted(tasks, key=batch_order)
     pack = _pack(tasks, budget)
     result = dict(
         course=course,

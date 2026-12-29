@@ -53,6 +53,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
   const [rows, setRows] = useState(defaults);
   const [dual, setDual] = useState(false);
   const [fill, setFill] = useState(false);
+  const [allowShort, setAllowShort] = useState(false);
   const blueprint = useMemo(() => validateBlueprintDraft(rows), [rows]);
   const questions = custom ? blueprint.totalCount : Number(count);
   const valid = custom ? blueprint.valid : /^[1-9]\d{0,2}$/.test(count) && questions <= 100;
@@ -69,6 +70,7 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
       if (creating || !valid) return;
       onCreate({
         course, mode, duration_min: minutes, count: questions, total_points: points,
+        ...(closed && !custom && { allow_short: allowShort }),
         dual_grade: dualAvailable && dual, ...(custom && { blueprint: blueprint.groups }),
       }, modelAvailable && fill);
     }}>
@@ -102,6 +104,11 @@ export function ExamSetup({ course, lang, creating, modelAvailable, dualAvailabl
         </label>}
         {!valid && <p className="nw-error" role="alert">{zh ? '请输入正整数。题量为 1–100 道，总分不超过 10,000。'
           : 'Use positive whole numbers. Choose 1–100 questions and at most 10,000 points.'}</p>}
+        {closed && <div className="nw-exam-ai">
+          <p className="nw-help">{zh ? '闭卷开考前会核对题量，排除无答案题和复述练习。' : 'A closed paper requires keyed questions. Recall prompts are excluded.'}</p>
+          {!custom && <label><input type="checkbox" checked={allowShort} onChange={e => setAllowShort(e.target.checked)} />
+            {zh ? '可用题目不足时，接受较短试卷（至少一题）' : 'Accept a shorter paper if needed (at least one question)'}</label>}
+        </div>}
         {modelAvailable || dualAvailable ? <div className="nw-exam-ai">
           {modelAvailable && <label><input type="checkbox" checked={fill} onChange={e => setFill(e.target.checked)} />
             {zh ? '题库不足时，用推理模型补题' : 'Let the reasoning model fill gaps'}</label>}

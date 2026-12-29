@@ -72,6 +72,9 @@ export function connectionIssue(error: unknown, lang: Lang, errorCode?: string) 
   if (code === 'timeout') {
     return issue('timeout', 'Request timeout', '这次等得有点久，AI 老师还没回复。', 'The AI tutor took too long to reply.');
   }
+  if (code === 'queue_timeout') {
+    return issue('busy', 'Queue timeout', '排队已超时，本次未启动模型，请稍后重试。', 'The queue expired before the model started. Retry later.');
+  }
   if (code === 'network' || code === 'transport') {
     return issue('network', 'Network error', '连接中断了，请检查网络后再试。', 'The connection dropped. Check your network and try again.');
   }

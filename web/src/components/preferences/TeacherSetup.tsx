@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, CircleCheck, Cloud, HardDrive, Monitor, Radio, RefreshCw, SlidersHorizontal } from 'lucide-react';
-import { apiPost } from '@/lib/api';
+import { apiPost, type TeacherConnection } from '@/lib/api';
 import { MASCOT_ASSETS } from '@/lib/assets';
 import type { DoctorEntry, DoctorResult, Lang, SettingsConfig } from '@/lib/types';
 import {
-  detectedModels, localProviders, providerInfo, toolName, teacherDestination, teacherStatus,
+  deriveTeacherConnection,
+  describeConnectionStates,
+  detectedModels,
+  localProviders,
+  providerInfo,
+  toolName,
+  teacherDestination,
+  teacherStatus,
+  type TeacherSettingsLike,
 } from '@/lib/teacherSetup';
 import { toast } from '@/components/ui/sonner';
 import { ConnectionRecovery } from './ConnectionRecovery';
@@ -17,7 +25,7 @@ import { roleIsCustom } from './modelPrivacy';
 import '@/styles/teacher-setup.css';
 
 type Props = {
-  settings: SettingsConfig;
+  settings: TeacherSettingsLike;
   report: DoctorResult | null;
   lang: Lang;
   disabled: boolean;
@@ -27,13 +35,14 @@ type Props = {
   onRoles?: () => void;
   onSavingChange?: (saving: boolean) => void;
   onVerified?: (provider: string) => void;
+  onConnection?: (connection: TeacherConnection) => void;
   onRescan?: () => Promise<void>;
   scanning?: boolean;
 };
 
 export function TeacherSetup({
   settings, report, lang, disabled, onConfigured, onAdvanced, onLocalGuide, onRoles, onSavingChange, onVerified,
-  onRescan, scanning,
+  onConnection, onRescan, scanning,
 }: Props) {
   const zh = lang === 'zh';
   const teacher = teacherStatus(settings, report, lang);
@@ -64,14 +73,24 @@ export function TeacherSetup({
   const [saveError, setSaveError] = useState<unknown>(null);
   const summary = useRef<HTMLElement>(null);
   const locked = disabled || saving;
+  const [liveConn, setLiveConn] = useState<TeacherConnection | null>(null);
+  const connection = deriveTeacherConnection(settings, report, 'reasoning', liveConn ?? settings.connection ?? null);
+  const dimensions = connection && connection.provider !== 'offline' ? describeConnectionStates(connection, lang) : [];
   const ready = teacher.ready;
-  const login = providerInfo(report, teacher.provider)?.auth_status === 'unauthenticated';
+  const login = providerInfo(report, teacher.provider)?.auth_status === 'unauthenticated'
+    || connection?.last_error === 'not_signed_in';
 
   useEffect(() => {
     setModel(null);
     setSelection(settings.core);
     setSaveError(null);
+    setLiveConn(null);
   }, [settings]);
+
+  const handleConnectionUpdate = (conn: TeacherConnection) => {
+    setLiveConn(conn);
+    onConnection?.(conn);
+  };
 
   function savingChange(next: boolean) {
     setSaving(next);
@@ -130,10 +149,22 @@ export function TeacherSetup({
           </div>
           <img alt="" src={ready ? MASCOT_ASSETS.cheer : MASCOT_ASSETS.thinking} />
         </div>
+        {dimensions.length > 0 && (
+          <div className="nw-sheet nw-conn-matrix" data-testid="teacher-connection-matrix" aria-label={zh ? '连接五项状态' : '5-state connection status'}>
+            {dimensions.map(dim => (
+              <div key={dim.key} className="nw-conn-row" data-testid={`conn-state-${dim.key}`}>
+                <span className="nw-conn-dot" data-state={dim.state} aria-hidden="true" />
+                <span className="nw-conn-label">{dim.label}</span>
+                <span className="nw-conn-badge" data-state={dim.state}>{dim.detail}</span>
+              </div>
+            ))}
+          </div>
+        )}
         {teacher.configured && (
           <div className="nw-teacher-test">
             <ConnectionActions lang={lang} draft={settings} role="reasoning" testId="test-teacher"
-              label={zh ? '测试已保存的老师' : 'Test saved teacher'} onVerified={onVerified} disabled={locked} />
+              label={zh ? '测试已保存的老师' : 'Test saved teacher'} onVerified={onVerified}
+              onConnection={handleConnectionUpdate} disabled={locked} />
             <small>{zh ? '只发一句测试消息，不带课件。服务商可能收费。'
               : 'Sends a short test message without course files. Fees may apply.'}</small>
           </div>
@@ -166,7 +197,7 @@ export function TeacherSetup({
         </button>
       </div>
       {device ? (
-        <section className="nw-form-card">
+        <section className="nw-form-card" data-unsaved={Boolean(model && value !== (settings.core_model ?? '')) || undefined}>
           <SectionTitle icon={Monitor} action={onRescan && (
             <button type="button" className="nw-form-button" disabled={locked} data-testid="teacher-rescan"
               onClick={() => { setRefreshed({}); void onRescan(); }}>
@@ -199,6 +230,7 @@ export function TeacherSetup({
               disabled={locked} />
             <ConnectionActions lang={lang} testId="teacher-device-test" disabled={locked} role="core"
               draft={{ ...settings, ...effort.draft }}
+              onConnection={handleConnectionUpdate}
               onRefresh={entry => setRefreshed(prev => ({ ...prev, [sourceKey]: entry }))} />
             {local === 'local' && !defaultModel && <p className="nw-form-note">
               {zh ? '尚未检测到对话模型。请先安装一款对话模型，再刷新列表。'
@@ -230,7 +262,7 @@ export function TeacherSetup({
         </section>
       ) : (
         <ProviderQuickSetup settings={settings} report={report} lang={lang} disabled={locked}
-          onConfigured={configured} onSavingChange={savingChange} />
+          onConfigured={configured} onConnection={handleConnectionUpdate} onSavingChange={savingChange} />
       )}
       <button type="button" className="nw-form-button plain" disabled={locked} onClick={onAdvanced}
         data-testid="teacher-manual">

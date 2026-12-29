@@ -9,10 +9,13 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, GripVertical, Lock, Pencil, RefreshCw, Search, Star, Wand2, X } from 'lucide-react';
+import { studyApi, type Progression } from '@/lib/api';
 import { playSound } from '@/lib/prismSound';
 import { warmOverlay } from '@/lib/overlayModules';
 import { isVerifiedMastery } from '@/lib/i18n';
+import { applySublistReorderToFlatOrder } from '@/lib/tutorStudio';
 import type { ConceptSummary, Lang, OutlineResponse, TreeResponse } from '@/lib/types';
+import { toast } from '@/components/ui/sonner';
 
 type Row = Pick<ConceptSummary, 'id' | 'title' | 'stars' | 'locked'>;
 type Chapter = { title: string; sections: Array<{ title: string; concepts: Row[] }> };
@@ -108,13 +111,22 @@ const ConceptRow = memo(function ConceptRow({ selected, item, summary, onChoose,
   );
 });
 
-// A stable component boundary keeps the focused row and DnD subscriptions
-// intact as a reply, hint, or background refresh updates the lesson.
-export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMerge, onClose, ...rows }: RowProps & {
+/**
+ * Authoritative flat-order aware outline (#26, #25).
+ * Displays chapters/sections sorted by the server-persisted `progression.order` and saves
+ * manual drag-reorders via `studyApi.outlineOrder()` so "下一节" always follows visible order.
+ */
+export function TutorOutline({
+  course, tree, outline, conceptMap, onIndex, onMerge, onClose,
+  progression, scopeId, onOrderChanged, ...rows
+}: RowProps & {
   course: string;
   tree: TreeResponse | null;
   outline: OutlineResponse | null;
   conceptMap: Map<number, ConceptSummary>;
+  progression?: Progression | null;
+  scopeId?: string;
+  onOrderChanged?: (next: Progression) => void;
   onIndex: () => void;
   onMerge: () => void;
   onClose?: () => void;
@@ -123,7 +135,8 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
   const zh = lang === 'zh';
   const [search, setSearch] = useState('');
   const [closed, setClosed] = useState<Record<string, boolean>>({});
-  const [order, setOrder] = useState<Record<string, number[]>>({});
+  const [localOrder, setLocalOrder] = useState<Record<string, number[]>>({});
+  const [savingOrder, setSavingOrder] = useState(false);
   const [offset, setOffset] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const lastScrolledSelected = useRef<number | null>(null);
@@ -136,11 +149,16 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
 
   useEffect(() => {
     try {
-      setOrder(JSON.parse(localStorage.getItem(`cc_tree_order_${course}`) || '{}') ?? {});
+      setLocalOrder(JSON.parse(localStorage.getItem(`cc_tree_order_${course}`) || '{}') ?? {});
     } catch {
-      setOrder({});
+      setLocalOrder({});
     }
   }, [course]);
+
+  const flatRank = useMemo(() => {
+    const seq = progression?.order ?? [];
+    return seq.length > 0 ? new Map(seq.map((id, i) => [id, i])) : null;
+  }, [progression?.order]);
 
   const query = search.trim().toLocaleLowerCase();
   const matches = useMemo(() => {
@@ -155,19 +173,21 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
     })).filter(chapter => chapter.sections.length);
   }, [chapters, query]);
 
-  // One window across all chapters. Per-chapter limits would still mount
-  // thousands of sortable contexts on courses with many short sections.
   const groups = useMemo(() => {
     let count = 0;
     const all = matches.map(chapter => {
       const single = chapter.sections.length === 1 && chapter.sections[0].title === chapter.title;
       const sections = chapter.sections.map(section => {
         const key = chapter.title + '::' + (single ? 'default' : section.title);
-        const sequence = Array.isArray(order[key]) ? order[key] : [];
-        const rank = new Map(sequence.map((id, i) => [id, i]));
-        const concepts = sequence.length
-          ? [...section.concepts].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
-          : section.concepts;
+        const localSeq = Array.isArray(localOrder[key]) ? localOrder[key] : [];
+        const concepts = flatRank
+          ? [...section.concepts].sort((a, b) => (flatRank.get(a.id) ?? Infinity) - (flatRank.get(b.id) ?? Infinity))
+          : localSeq.length
+            ? (() => {
+                const rank = new Map(localSeq.map((id, i) => [id, i]));
+                return [...section.concepts].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+              })()
+            : section.concepts;
         const start = count;
         count += concepts.length;
         return { ...section, key, start, concepts };
@@ -175,10 +195,12 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
       return { ...chapter, sections, single };
     });
     return { all, count };
-  }, [matches, order]);
+  }, [matches, localOrder, flatRank]);
+
   useEffect(() => {
     setOffset(current => Math.min(current, PAGE_SIZE * Math.max(0, Math.ceil(groups.count / PAGE_SIZE) - 1)));
   }, [groups.count]);
+
   useEffect(() => {
     if (query || !rows.selected) return;
     for (const group of groups.all) for (const section of group.sections) {
@@ -209,21 +231,57 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
     });
     return () => cancelAnimationFrame(raf);
   }, [rows.selected, offset, closed, query]);
+
   const visible = useMemo(() => groups.all.map(chapter => ({
     ...chapter, sections: chapter.sections.filter(s => s.start < offset + PAGE_SIZE && s.start + s.concepts.length > offset),
   })).filter(c => c.sections.length), [groups, offset]);
 
-  function reorder(key: string, ordered: Row[], { active, over }: DragEndEvent) {
-    if (!over || active.id === over.id || query) return;
+  async function reorder(key: string, ordered: Row[], { active, over }: DragEndEvent) {
+    if (!over || active.id === over.id || query || savingOrder) return;
     const from = ordered.findIndex(item => item.id === active.id);
     const to = ordered.findIndex(item => item.id === over.id);
     if (from === -1 || to === -1) return;
-    const updated = { ...order, [key]: arrayMove(ordered, from, to).map(item => item.id) };
-    setOrder(updated);
+    const nextSectionIds = arrayMove(ordered, from, to).map(item => item.id);
+    playSound('pebble');
+
+    // Authoritative flat server order (#26)
+    const effectiveScope = scopeId;
+    if (progression && effectiveScope) {
+      const baseFlat = progression.order.length
+        ? progression.order
+        : groups.all.flatMap(ch => ch.sections.flatMap(sec => sec.concepts.map(c => c.id)));
+      const nextFlat = applySublistReorderToFlatOrder(baseFlat, nextSectionIds);
+      setSavingOrder(true);
+      try {
+        const saved = await studyApi.outlineOrder(course, rows.selected ?? undefined, {
+          order: nextFlat,
+          order_revision: progression.order_revision,
+          scope_id: effectiveScope,
+        });
+        onOrderChanged?.(saved);
+      } catch (err) {
+        // Re-read authoritative order on revision conflict without silent drift
+        try {
+          const latest = await studyApi.outlineOrder(course, rows.selected ?? undefined);
+          onOrderChanged?.(latest);
+        } catch { /* ignore */ }
+        toast.warning(
+          err instanceof Error
+            ? err.message
+            : (zh ? '目录顺序已被更新，已重新同步最新顺序。' : 'Outline order changed; refreshed latest order.'),
+        );
+      } finally {
+        setSavingOrder(false);
+      }
+      return;
+    }
+
+    // Fallback when rendered standalone without scopeId/progression
+    const updated = { ...localOrder, [key]: nextSectionIds };
+    setLocalOrder(updated);
     try {
       localStorage.setItem(`cc_tree_order_${course}`, JSON.stringify(updated));
-    } catch { /* The in-memory order remains usable if storage is restricted. */ }
-    playSound('pebble');
+    } catch { /* ignore */ }
   }
 
   function toggle(key: string, title: string) {
@@ -282,7 +340,7 @@ export function TutorOutline({ course, tree, outline, conceptMap, onIndex, onMer
                   <div key={key} className="study-tree-section">
                     {!single && toggle(key, section.title)}
                     {(single || !closed[key]) && (
-                      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => reorder(key, concepts, event)}>
+                      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => void reorder(key, concepts, event)}>
                         <SortableContext items={items} strategy={verticalListSortingStrategy}>
                           {items.map(item =>
                             <ConceptRow {...rows} key={item.id} item={item} summary={conceptMap.get(item.id)} />,

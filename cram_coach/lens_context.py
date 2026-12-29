@@ -4,7 +4,7 @@ import re
 import time
 from collections import Counter
 
-from . import engine, memory, problem_first, retrieval, rubric, srs
+from . import engine, memory, problem_first, retrieval, rubric, source_refs, verification
 from .lens_catalog import DAILY_TASKS
 
 WINDOW = 7 * 86400
@@ -183,21 +183,23 @@ def _errors(db, course, cid, qid):
     return [
         dict(r)
         for r in db.execute(
-            """WITH failures AS (
+            memory._TRACES + """, failures AS (
             SELECT a.qid,coalesce(nullif(a.mistake_tag,''),'guessed') tag
-            FROM attempts a WHERE a.course=? AND (a.score<100 OR a.uncertain)
+            FROM attempts a WHERE a.course=:course AND (a.score<100 OR a.uncertain)
             AND NOT EXISTS(SELECT 1 FROM review_logs WHERE attempt_id=a.id)
+            AND NOT EXISTS(SELECT 1 FROM traces t WHERE t.attempt_id=a.id AND t.resolved)
             UNION ALL
             SELECT s.question_id,coalesce(l.mistake_tag,'flagged')
             FROM review_logs l JOIN srs_cards s ON s.id=l.card_id
-            WHERE s.course=? AND (l.mistake_tag IS NOT NULL OR l.flagged OR l.mastery_level<=2)
+            WHERE s.course=:course AND (l.mistake_tag IS NOT NULL OR l.flagged OR l.mastery_level<=2)
+            AND NOT EXISTS(SELECT 1 FROM traces t WHERE t.kind='review' AND t.source_id=l.id AND t.resolved)
         )
         SELECT q.id question_id, substr(q.stem,1,240) stem,f.tag,count(*) frequency
         FROM failures f JOIN active_questions q ON q.id=f.qid
         JOIN concept_pages m ON m.page_id=q.page_id
-        WHERE q.course=? AND m.concept_id=? AND (q.concept_id IS NULL OR q.concept_id=?)
-        GROUP BY q.id,f.tag ORDER BY (q.id IS ?) DESC,frequency DESC,q.id LIMIT 4""",
-            (course, course, course, cid, cid, qid),
+        WHERE q.course=:course AND m.concept_id=:cid AND (q.concept_id IS NULL OR q.concept_id=:cid)
+        GROUP BY q.id,f.tag ORDER BY (q.id IS :qid) DESC,frequency DESC,q.id LIMIT 4""",
+            dict(course=course, cid=cid, qid=qid),
         )
     ]
 
@@ -221,17 +223,10 @@ def build(
     if question:
         pid = question["page_id"]
     context = memory.context(db, course)
-    if lens_id == "borrow_solutions":
-        context["preferences"] = list(
-            map(
-                dict,
-                db.execute(
-                    """SELECT kind,substr(text,1,240) text FROM memories WHERE course IS NULL
-            AND layer='L3' AND NOT mastered ORDER BY (kind='analogy') DESC,id DESC LIMIT 6"""
-                ),
-            )
-        )
-    weak = srs._radar(db, course)["weak_points"]
+    # The historical radar includes retired mistakes. A teaching request must
+    # use the same active counts as the rest of the classroom.
+    weak = [dict(concept_id=key, count=count) for key, count in memory.weakness_counts(db, course)]
+    weak.sort(key=lambda item: (-item["count"], item["concept_id"]))
     nodes = _nodes(db, course, weak, context)
     topic = args.get("topic", "")
     if visible is not None and cid in nodes and nodes[cid]["title"] not in visible:
@@ -250,6 +245,12 @@ def build(
         lens_id == "zpd_daily",
     )
     cid = node["id"]
+    context = memory.context(db, course, cid)
+    if lens_id == "borrow_solutions":
+        context["preferences"] = list(map(dict, db.execute(
+            """SELECT id,kind,substr(text,1,240) text FROM memories WHERE course IS NULL
+               AND layer='L3' AND NOT mastered ORDER BY (kind='analogy') DESC,id DESC LIMIT 6"""
+        )))
     message = args.get("message", "")
     target = args.get("compare_target", "")
     stem = (
@@ -296,6 +297,7 @@ def build(
     if not pages:
         raise LookupError("No coverage")
     primary = pages[0]
+    pool = verification.teaching_pool(db, course)
     formulas = []
     if visible is not None:
         # In a staged lesson only previously displayed evidence may be used.
@@ -320,9 +322,14 @@ def build(
         formula = rule if re.search(r"[=＝≈∑≤≥→∫]|公式|定理|\\frac", rule) else ""
         if formula:
             ref = _source(src, cid, formula)
-            formulas.append(dict(ref, formula=formula))
-            if all(p["page_id"] != src["id"] for p in sources):
-                sources.append(ref)
+            # Formula sheets outside the current topic are also subject to
+            # scan, hidden-answer and holdout protections.
+            if source_refs.bind(db, course, ref, pool=pool)["span"] is not None:
+                formulas.append(dict(ref, formula=formula))
+                if all(p["page_id"] != src["id"] for p in sources):
+                    sources.append(ref)
+            else:
+                formula = ""
     compare_quote = related = ""
     if other_pages:
         related = other["title"]
@@ -365,4 +372,9 @@ def build(
         round=turn,
         staged=visible is not None,
     )
-    return clean_values(material), seen, hidden
+    material = clean_values(material)
+    for field in ("sources", "formulas"):
+        material[field] = [
+            source_refs.bind(db, course, row, pool=pool) for row in material[field]
+        ]
+    return material, seen, hidden

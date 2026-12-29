@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Archive, ArrowRight, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronDown, ChevronRight, Clock3, Layers, ListChecks, Lock, Play,
-  RefreshCw, ShieldCheck, Sparkles,
+  Archive, ArrowRight, BellRing, BookOpen, CalendarDays, ChartNoAxesCombined, ChevronDown, ChevronRight, Clock3,
+  FileEdit, Layers, ListChecks, Lock, Play, RefreshCw, RotateCcw, ShieldCheck, Sparkles, X,
 } from 'lucide-react';
-import { apiPost, studyApi } from '@/lib/api';
+import { apiPost, studyApi, type StudyBatch } from '@/lib/api';
 import { isVerifiedMastery, KNOWLEDGE_TYPE_META } from '@/lib/i18n';
-import { lessonPath, maxBudget, minBudget, validMinutes } from '@/lib/today';
+import { lessonPath, maxBudget, minBudget, titleOf, validMinutes } from '@/lib/today';
 import { toast } from '@/components/ui/sonner';
+import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { useWorkspace } from '@/lib/workspaceStore';
 import { MaterialPicker } from '@/components/MaterialPicker';
 import type {
@@ -91,7 +92,7 @@ export function DashboardView(props: DashboardProps) {
   const {
     course, courses, dashboard, outline, loading, loadingDemo = false, dataVersion,
     onRefresh, onJumpToTutor, onJumpToFsrs, onCoursesChanged, onPlan, openingPlan,
-    onResumeExam, onManage, onStartDemo, onSelectConcept, onOpenMock, onRunLens, lang,
+    onResumeStudy, onResumeExam, onManage, onStartDemo, onSelectConcept, onOpenMock, onRunLens, lang,
   } = props;
   const zh = lang === 'zh';
   const info = courses.find(c => c.name === course);
@@ -108,6 +109,15 @@ export function DashboardView(props: DashboardProps) {
   });
   const [edit, setEdit] = useState(false);
   const [remediation, setRemediation] = useState<RemediationQueueResponse | null>(null);
+  const [batch, setBatch] = useState<StudyBatch | null>(null);
+  const [examReminderDismissed, setExamReminderDismissed] = useState<boolean>(() => {
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(`naiwa.exam-reminder-dismissed.${course}.${today}`) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [showChapters, setShowChapters] = useState(false);
   const [showPractice, setShowPractice] = useState(false);
   const [showInsights, setShowInsights] = useState(false);
@@ -118,6 +128,34 @@ export function DashboardView(props: DashboardProps) {
 
   const titles = useMemo(() => new Map((outline?.concepts ?? []).map(c => [c.id, c.title])), [outline]);
   const refresh = useCallback(() => { void onRefresh(budget); }, [onRefresh, budget]);
+
+  useEffect(() => {
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      setExamReminderDismissed(
+        typeof sessionStorage !== 'undefined' && sessionStorage.getItem(`naiwa.exam-reminder-dismissed.${course}.${today}`) === '1',
+      );
+    } catch {
+      setExamReminderDismissed(false);
+    }
+  }, [course]);
+
+  useEffect(() => {
+    if (!ready) { setBatch(null); return; }
+    let alive = true;
+    studyApi.studyBatch(course, budget, !examReminderDismissed)
+      .then(res => { if (alive) setBatch(res); })
+      .catch(() => { if (alive) setBatch(null); });
+    return () => { alive = false; };
+  }, [course, ready, budget, examReminderDismissed, dataVersion]);
+
+  const dismissExamReminder = () => {
+    setExamReminderDismissed(true);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      sessionStorage.setItem(`naiwa.exam-reminder-dismissed.${course}.${today}`, '1');
+    } catch { /* ignore */ }
+  };
 
   useEffect(() => {
     if (!ready) { setRemediation(null); return; }
@@ -235,13 +273,63 @@ export function DashboardView(props: DashboardProps) {
     };
   }, [budget, dashboard, remediation, nextPath, orderedConcepts, outline?.new_concept_ids, zh, onJumpToFsrs, onSelectConcept]);
 
+  const activeResume = batch?.resume ?? dashboard?.resume ?? null;
+  const activeDrafts = batch?.drafts ?? [];
+  const resumeMeta = useMemo(() => {
+    if (!activeResume && activeDrafts.length === 0) return null;
+    if (activeResume) {
+      const kind: 'tutor' | 'practice' | 'review' =
+        activeResume.kind === 'tutor' ? 'tutor'
+          : activeResume.kind === 'practice' ? 'practice' : 'review';
+      const label = kind === 'tutor' ? (zh ? '问老师' : 'Ask Teacher')
+        : kind === 'practice' ? (zh ? '分步刷题' : 'Practice') : (zh ? '到期复习' : 'Review');
+      const concept = kind === 'tutor' ? outline?.concepts.find(c => c.id === activeResume.target_id) : undefined;
+      return {
+        kind,
+        targetId: activeResume.target_id,
+        label,
+        title: concept ? `${concept.chapter ? `${concept.chapter} · ` : ''}${concept.title}` : label,
+        updatedAt: 'updated_at' in activeResume ? activeResume.updated_at : undefined,
+      };
+    }
+    const latestDraft = activeDrafts[0];
+    return {
+      kind: 'tutor' as const,
+      targetId: latestDraft.session_id,
+      label: zh ? '未提交草稿' : 'Unsent draft',
+      title: zh ? `问老师 · ${activeDrafts.length} 条未发送草稿` : `Ask Teacher · ${activeDrafts.length} draft(s)`,
+      updatedAt: latestDraft.updated_at,
+    };
+  }, [activeResume, activeDrafts, outline, zh]);
+
+  const boundedQueue = useMemo(() => {
+    if (!batch?.queue?.length) return [];
+    const cap = batch.stop_after > 0 ? batch.stop_after : batch.queue.length;
+    return batch.queue.slice(0, cap);
+  }, [batch]);
+
+  const batchLeadTitle = boundedQueue[0] ? titleOf(boundedQueue[0], titles, zh) : null;
+
+  const startBoundedBatch = () => {
+    if (boundedQueue.length > 0) {
+      void onPlan(boundedQueue);
+      return;
+    }
+    primaryAction.run();
+  };
+
   const days = dashboard?.days;
   const exam = dashboard?.active_exam;
   const dateLabel = new Date().toLocaleDateString(zh ? 'zh-CN' : 'en', { weekday: 'long', month: 'long', day: 'numeric' });
-  const examLabel = days == null ? (zh ? '设置考期' : 'Set exam date')
+  const examLabelText = days == null ? (zh ? '设置考期' : 'Set exam date')
     : days === 0 ? (zh ? '今天考试' : 'Exam today')
       : days < 0 ? (zh ? '考后复习' : 'After exam')
         : zh ? `距考试 ${days} 天` : `${days}d to exam`;
+  const examLabelNode = days != null && days > 0 ? (
+    zh
+      ? <>距考试 <NumberFlow value={days} /> 天</>
+      : <><NumberFlow value={days} suffix="d" /> to exam</>
+  ) : examLabelText;
 
   return (
     <div className="nw-page nw-today nw-today-calm" data-testid="dashboard-view">
@@ -252,8 +340,8 @@ export function DashboardView(props: DashboardProps) {
         </div>
         {ready && (
           <div className="nw-actions">
-            <button ref={editButton} title={info?.exam || undefined} data-testid="set-exam-date" className="nw-btn quiet" onClick={() => setEdit(v => !v)} aria-expanded={edit}>
-              <CalendarDays />{examLabel}<ChevronDown />
+            <button ref={editButton} title={info?.exam || undefined} aria-label={examLabelText} data-testid="set-exam-date" className="nw-btn quiet" onClick={() => setEdit(v => !v)} aria-expanded={edit}>
+              <CalendarDays />{examLabelNode}<ChevronDown />
             </button>
             <button data-testid="dashboard-refresh" className="nw-icon" onClick={refresh} disabled={loading} aria-label={zh ? '刷新' : 'Refresh'}>
               <RefreshCw className={loading ? 'animate-spin' : ''} />
@@ -322,34 +410,142 @@ export function DashboardView(props: DashboardProps) {
             </div>
           </div>
 
+          {/* Continue where you left off (#60): actually consumes onResumeStudy + batch.resume/drafts */}
+          {resumeMeta && (
+            <section className="nw-sheet nw-resume-card" data-testid="today-resume-card">
+              <div className="nw-batch-header">
+                <div>
+                  <p className="nw-eyebrow">
+                    <RotateCcw size={13} aria-hidden />
+                    {zh ? '继续上次' : 'Continue where you left off'} · {resumeMeta.label}
+                  </p>
+                  <h2 className="nw-focus-title">{resumeMeta.title}</h2>
+                </div>
+                <button
+                  type="button"
+                  className="nw-btn primary"
+                  data-testid="today-resume-cta"
+                  onClick={() => onResumeStudy(resumeMeta.kind, resumeMeta.targetId)}
+                >
+                  <Play fill="currentColor" size={14} />
+                  {zh ? '继续上次' : 'Resume'}
+                </button>
+              </div>
+              {activeDrafts.length > 0 && (
+                <div className="nw-resume-drafts" data-testid="today-resume-drafts">
+                  <FileEdit size={13} aria-hidden />
+                  <span>
+                    {zh
+                      ? `保留了 ${activeDrafts.length} 条未提交作答/提问草稿，回到原线程即可接着写。`
+                      : `${activeDrafts.length} unsent draft(s) saved — pick up right where you stopped.`}
+                  </span>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Dismissible exam-day short retest reminder (#77): never overwrites FSRS due dates */}
+          {!examReminderDismissed && batch && batch.exam_retest_card_ids.length > 0 && (
+            <section className="nw-sheet nw-exam-reminder" data-testid="today-exam-reminder" role="region" aria-label={zh ? '考前短测提醒' : 'Exam-day review reminder'}>
+              <div className="nw-batch-header">
+                <div className="flex items-start gap-2">
+                  <BellRing size={16} className="shrink-0 mt-0.5 text-[var(--warn)]" aria-hidden />
+                  <div>
+                    <strong>
+                      {zh
+                        ? `考前热身提醒：${batch.exam_retest_card_ids.length} 张远期卡片可顺手复测`
+                        : `Exam-day warm-up: ${batch.exam_retest_card_ids.length} scheduled card(s)`}
+                    </strong>
+                    <p className="nw-caption">
+                      {zh
+                        ? '这是独立的考前短测建议，不会改写你的长期记忆排程日期。'
+                        : 'Optional exam-day warm-up. Dismissing or running it never overwrites long-term FSRS dates.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="nw-actions">
+                  <button
+                    type="button"
+                    className="nw-btn"
+                    data-testid="exam-reminder-start"
+                    onClick={() => onJumpToFsrs('fsrs')}
+                  >
+                    {zh ? '顺手热身' : 'Quick warm-up'}
+                  </button>
+                  <button
+                    type="button"
+                    className="nw-icon"
+                    data-testid="exam-reminder-dismiss"
+                    aria-label={zh ? '关闭考前提醒' : 'Dismiss exam reminder'}
+                    onClick={dismissExamReminder}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           {outline && !orderedConcepts.length && !dashboard.due_count && !remediation?.total ? (
             <section className="nw-sheet nw-empty-course" data-testid="today-empty-course">
               <h2>{zh ? '添加资料，开始第一节课' : 'Add materials for your first lesson'}</h2>
               <MaterialPicker lang={lang} variant="append" appendTo={course}
                 onSelect={selection => panel.set({ kind: 'importer', tab: 'import', selection })} />
             </section>
-          ) : <section className="nw-sheet nw-focus-hero" data-testid="today-primary-card">
+          ) : <section className="nw-sheet nw-focus-hero nw-batch-card" data-testid="today-primary-card">
             <div className="nw-focus-copy">
-              <p className="nw-eyebrow">
-                <span className="nw-aperture nw-aperture--xs" data-state="idle" aria-hidden="true">
-                  <span className="nw-aperture-halo" />
-                  <span className="nw-aperture-ring" />
-                  <span className="nw-aperture-core" />
-                  <span className="nw-aperture-iris" />
-                </span>
-                {primaryAction.eyebrow}
+              <div className="nw-batch-header">
+                <p className="nw-eyebrow">
+                  <span className="nw-aperture nw-aperture--xs" data-state="idle" aria-hidden="true">
+                    <span className="nw-aperture-halo" />
+                    <span className="nw-aperture-ring" />
+                    <span className="nw-aperture-core" />
+                    <span className="nw-aperture-iris" />
+                  </span>
+                  {batch && boundedQueue.length > 0
+                    ? (zh ? `${budget} 分钟有界小批次 · 预计 ${batch.planned_minutes} 分钟` : `${budget}-min bounded batch · ~${batch.planned_minutes} min`)
+                    : primaryAction.eyebrow}
+                </p>
+                {batch?.goal && (
+                  <span className="nw-chip" data-testid="today-batch-goal">
+                    {zh ? `目标：${batch.goal}` : `Goal: ${batch.goal}`}
+                  </span>
+                )}
+              </div>
+              <h2 className="nw-focus-title" data-testid="next-lesson">
+                {batchLeadTitle || primaryAction.title}
+              </h2>
+              <p className="nw-focus-desc" data-testid="today-batch-reason">
+                {batch?.reason || primaryAction.detail}
               </p>
-              <h2 className="nw-focus-title" data-testid="next-lesson">{primaryAction.title}</h2>
-              <p className="nw-focus-desc">{primaryAction.detail}</p>
+              {batch && boundedQueue.length > 0 && (
+                <div className="nw-batch-meta">
+                  <span className="nw-batch-stop-banner" data-testid="today-batch-stop">
+                    {zh
+                      ? `本轮共 ${batch.stop_after} 项（预计 ${batch.planned_minutes} / ${batch.minutes} 分钟），做完即停，可随时继续`
+                      : `${batch.stop_after} task(s) (~${batch.planned_minutes} / ${batch.minutes} min) — stops cleanly when finished`}
+                  </span>
+                  {!batch.practice_available && (
+                    <span className="nw-caption">
+                      {zh ? '本批次以阅读与自测为主，暂不含可独立核验原题。' : 'Reading & self-check batch (no verified local questions in this set).'}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="nw-actions">
                 <button
                   type="button"
                   className="nw-btn primary nw-focus-cta"
                   data-testid="dashboard-primary-cta"
-                  onClick={primaryAction.run}
+                  disabled={openingPlan}
+                  onClick={startBoundedBatch}
                 >
                   <Play fill="currentColor" size={15} />
-                  {primaryAction.cta}
+                  {openingPlan
+                    ? (zh ? '正在准备批次…' : 'Preparing batch…')
+                    : boundedQueue.length > 0
+                      ? (zh ? `开始本轮（${batch?.stop_after ?? boundedQueue.length} 项）` : `Start ${batch?.stop_after ?? boundedQueue.length}-task batch`)
+                      : primaryAction.cta}
                 </button>
               </div>
             </div>
@@ -376,8 +572,23 @@ export function DashboardView(props: DashboardProps) {
           <p className="nw-caption" data-testid="today-review-breakdown" aria-live="polite">
             {loading || !remediation
               ? (zh ? '待复习总数暂未更新' : 'Review total pending')
-              : zh ? `${dashboard.due_count + remediation.due_count} 项 = ${dashboard.due_count} 张到期闪卡 + ${remediation.due_count} 个待补救考点`
-                : `${dashboard.due_count + remediation.due_count} reviews = ${dashboard.due_count} due cards + ${remediation.due_count} topics to revisit`}
+              : (
+                <NumberFlowGroup>
+                  {zh ? (
+                    <>
+                      <NumberFlow value={dashboard.due_count + remediation.due_count} /> 项 ={' '}
+                      <NumberFlow value={dashboard.due_count} /> 张到期闪卡 +{' '}
+                      <NumberFlow value={remediation.due_count} /> 个待补救考点
+                    </>
+                  ) : (
+                    <>
+                      <NumberFlow value={dashboard.due_count + remediation.due_count} /> reviews ={' '}
+                      <NumberFlow value={dashboard.due_count} /> due cards +{' '}
+                      <NumberFlow value={remediation.due_count} /> topics to revisit
+                    </>
+                  )}
+                </NumberFlowGroup>
+              )}
           </p>
           <div className="nw-today-tracks">
           <section className="nw-sheet nw-capabilities nw-due-track" data-testid="today-due-track">
@@ -386,7 +597,9 @@ export function DashboardView(props: DashboardProps) {
                 <Layers size={17} />
                 <strong>{zh ? '间隔复习' : 'Spaced review'}</strong>
               </div>
-              <span className="nw-cap-count">{zh ? `${dashboard.due_count} 张到期` : `${dashboard.due_count} due`}</span>
+              <span className="nw-cap-count" aria-label={zh ? `${dashboard.due_count} 张到期` : `${dashboard.due_count} due`}>
+                <NumberFlow value={dashboard.due_count} suffix={zh ? ' 张到期' : ' due'} />
+              </span>
             </div>
             <p className="nw-caption">{dashboard.due_count > 0
               ? (zh ? '复习练过的题和学过的考点，按回忆情况安排下一次复习。' : 'Your recall today sets the next review date.')
@@ -402,9 +615,18 @@ export function DashboardView(props: DashboardProps) {
                 <ShieldCheck size={17} className="text-[var(--good)]" />
                 <strong>{zh ? '掌握进度' : 'Verified topics'}</strong>
               </div>
-              <span className="nw-cap-count">
-                {zh ? `已独立掌握 ${verifiedConcepts.length} / ${orderedConcepts.length} 个考点`
+              <span
+                className="nw-cap-count"
+                aria-label={zh ? `已独立掌握 ${verifiedConcepts.length} / ${orderedConcepts.length} 个考点`
                   : `${verifiedConcepts.length} / ${orderedConcepts.length} verified`}
+              >
+                <NumberFlowGroup>
+                  {zh ? (
+                    <>已独立掌握 <NumberFlow value={verifiedConcepts.length} /> / <NumberFlow value={orderedConcepts.length} /> 个考点</>
+                  ) : (
+                    <><NumberFlow value={verifiedConcepts.length} /> / <NumberFlow value={orderedConcepts.length} /> verified</>
+                  )}
+                </NumberFlowGroup>
               </span>
             </div>
             {verifiedConcepts.length > 0 ? (
@@ -457,6 +679,7 @@ export function DashboardView(props: DashboardProps) {
                     <FocusPlan
                       course={course}
                       lang={lang}
+                      budget={budget}
                       dataVersion={dataVersion}
                       onPlan={onPlan}
                       openingPlan={openingPlan}
@@ -479,7 +702,7 @@ export function DashboardView(props: DashboardProps) {
                   <div className="nw-today-insights">
                     <StudyProgress dashboard={dashboard} courses={courses}
                       streak={forecast?.course === course ? forecast.review_streak : undefined}
-                      {...{lang, onSelectConcept, onResumeExam, onOpenMock, onRunLens}} />
+                      {...{lang, onSelectConcept, onResumeStudy, onResumeExam, onOpenMock, onRunLens}} />
                     <ForecastPanel stats={forecast?.course === course ? forecast : undefined} error={forecastError} {...{lang, course}}
                       onRefresh={() => { setForecastVersion(v => v + 1); refresh(); }}
                       onSetExam={() => { setEdit(true); editButton.current?.scrollIntoView({ block: 'nearest' }); }} />

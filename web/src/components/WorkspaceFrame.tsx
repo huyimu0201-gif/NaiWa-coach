@@ -1,25 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft, BookOpen, Brain, CalendarCheck2, Camera, ChevronDown, CircleHelp,
-  ClipboardCheck, FileSpreadsheet, FolderPlus, GraduationCap, LibraryBig, Menu,
-  BookOpenText, MoreHorizontal, Network, Palette, PanelLeftOpen, Search, Settings2, Smartphone,
-  Sparkles, Wrench,
+  ArrowLeft, BookOpen, BookOpenText, CalendarCheck2, ChevronDown, CircleHelp,
+  FolderPlus, GraduationCap, LibraryBig, Menu, MoreHorizontal, Palette, PanelLeftOpen,
+  Search, Settings2, Smartphone,
 } from 'lucide-react';
+import type { TeacherConnection } from '@/lib/api';
 import { DemoReturn } from './DemoReturn';
 import { DynamicIsland } from './DynamicIsland';
 import { StudyModeSwitch } from './StudyControls';
 import { FocusControl, TopUtilities } from './TopUtilities';
-import { useWorkspace } from '@/lib/workspaceStore';
+import { NumberFlow } from './ui/NumberFlow';
+import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { warmOverlay } from '@/lib/overlayModules';
 import { prefetchRouteData } from '@/lib/queryCache';
-import { PRIMARY_NAV_ITEMS } from '@/lib/streamStability';
 import { isNativeDesktop } from '@/lib/desktop';
 import type { BackupHealth, CoachMode, CourseInfo, Lang, MainView, ThemeName } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
-
-const PRIMARY_NAV_COUNT = PRIMARY_NAV_ITEMS.length;
-void PRIMARY_NAV_COUNT;
 
 type MenuName = 'nav' | 'more' | 'appearance' | 'focus' | 'jobs' | 'course';
 type Props = {
@@ -27,9 +24,10 @@ type Props = {
   course: string; courses: CourseInfo[]; view: MainView; dueCount: number; remediationCount?: number;
   courseLocked: boolean; archived: boolean; zen: boolean; inWorkspace: boolean; health: BackupHealth | null;
   sectionTitle?: string;
-  liveActivity?: boolean;
   modelStatus?: string;
   modelReady?: boolean;
+  connection?: TeacherConnection | null;
+  canBack?: boolean;
   onOpenReview?: (tab: 'fsrs' | 'remediation') => void;
   onHome: () => void; onSelectCourse: (name: string) => Promise<void>;
   onChangeCoachMode: (mode: CoachMode) => void;
@@ -43,29 +41,31 @@ type Props = {
 };
 
 function activePrimaryNav(view: MainView): 'dashboard' | 'tutor' | 'library' | 'practice' {
-  if (view === 'tutor') return 'tutor';
-  if (view === 'library' || view === 'graph') return 'library';
-  if (view === 'practice' || view === 'mock' || view === 'vision') return 'practice';
+  if (view === 'tutor' || view === 'vision') return 'tutor';
+  if (view === 'practice' || view === 'mock' || view === 'graph') return 'practice';
+  if (view === 'library') return 'library';
   return 'dashboard';
 }
 
+// Strictly 4 top-level lanes with sequential Alt+1..4 shortcuts (#84, #99).
 const RAIL_LANES = [
-  { id: 'dashboard', zh: '今天', en: 'Today', hintZh: '今日冲刺', hintEn: 'Today sprint', shortcut: 'Alt+1', Icon: CalendarCheck2 },
-  { id: 'tutor', zh: '分步课堂', en: 'Classroom', hintZh: '交互板书', hintEn: 'Stepwise lesson', shortcut: undefined, Icon: GraduationCap },
-  { id: 'practice', zh: '复习', en: 'Review', hintZh: '复习与刷题', hintEn: 'Review & drill', shortcut: 'Alt+3', Icon: BookOpen },
-  { id: 'library', zh: '课程', en: 'Courses', hintZh: '课件与模考', hintEn: 'Courses & exams', shortcut: 'Alt+2', Icon: LibraryBig },
+  { id: 'dashboard', zh: '今天', en: 'Today', hintZh: '今日学习', hintEn: 'Today', shortcut: 'Alt+1', Icon: CalendarCheck2 },
+  { id: 'tutor', zh: '问老师', en: 'Ask Teacher', hintZh: '问老师 · 单线程课堂', hintEn: 'Ask Teacher studio', shortcut: 'Alt+2', Icon: GraduationCap },
+  { id: 'practice', zh: '复习', en: 'Review', hintZh: '复习、模考与图谱', hintEn: 'Review, exams & map', shortcut: 'Alt+3', Icon: BookOpen },
+  { id: 'library', zh: '课程', en: 'Courses', hintZh: '课件、速查与备份', hintEn: 'Courses, sheets & backups', shortcut: 'Alt+4', Icon: LibraryBig },
 ] as const;
 
 export function WorkspaceFrame(props: Props) {
   const {
     lang, course, courses, zen, inWorkspace, theme, onToggleLang, onTheme, archived,
-    onHome, onNavigate, onBack, backLabel, view, courseLocked, dueCount, remediationCount = 0,
-    onSelectCourse, jobs, liveActivity, modelStatus, modelReady, onOpenReview,
+    onHome, onNavigate, onBack, backLabel, canBack = false, view, courseLocked, dueCount, remediationCount = 0,
+    onSelectCourse, jobs, modelStatus, modelReady, connection, onOpenReview,
   } = props;
   const ui = useWorkspace();
+  const lessonBusy = useStore(ui.liveActivity);
+  const liveActivity = view === 'tutor' && lessonBusy;
   const zh = lang === 'zh';
   const [menu, setMenu] = useState<MenuName | null>(null);
-  const [toolsOpen, setToolsOpen] = useState(false);
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
   );
@@ -76,8 +76,9 @@ export function WorkspaceFrame(props: Props) {
     return () => width.removeEventListener('change', update);
   }, []);
   const button = useRef<HTMLElement | null>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const toggle = (name: MenuName) => {
-    button.current = document.activeElement as HTMLElement;
+    if (name !== 'focus' || !button.current?.isConnected) button.current = document.activeElement as HTMLElement;
     setMenu(v => v === name ? null : name);
   };
   useOverlayLayer('workspace-controls', 'popover', !!menu, () => {
@@ -91,7 +92,12 @@ export function WorkspaceFrame(props: Props) {
         setMenu(null);
       }
     };
-    const unsubscribe = ui.panel.subscribe(() => setMenu(null));
+    const unsubscribe = ui.panel.subscribe(() => {
+      // A lazy drawer opens after its menu item is gone. Give it a stable
+      // keyboard return target before React removes that item.
+      if (ui.panel.get()) button.current?.focus({ preventScroll: true });
+      setMenu(null);
+    });
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
     return () => {
@@ -105,6 +111,7 @@ export function WorkspaceFrame(props: Props) {
   useEffect(() => ui.focusRequested.subscribe(() => {
     if (ui.focusRequested.get()) {
       ui.focusRequested.set(false);
+      button.current = moreButton.current;
       setMenu('focus');
     }
   }), [ui]);
@@ -119,6 +126,7 @@ export function WorkspaceFrame(props: Props) {
   };
   const primaryActive = activePrimaryNav(view);
   const isSubView = view === 'tutor' || view === 'graph' || view === 'mock' || view === 'vision';
+  const showBack = !courseLocked && (canBack || isSubView);
   const reviewBadge = dueCount + remediationCount;
 
   const brand = (
@@ -135,20 +143,19 @@ export function WorkspaceFrame(props: Props) {
     </button>
   );
 
-  // 4 clear primary study lanes + collapsible power toolbox + Settings at bottom-left.
-  // Keeping PRIMARY_NAV_ITEMS intact and mounting secondary tool buttons only when expanded
-  // preserves SSR calm and zero permanent-rail clutter.
+  // Strictly 4 primary lanes + quiet Settings & Manual at bottom-left (#99).
+  // Mock exam & Knowledge graph live under Review; Cheatsheet under Courses;
+  // Vision attach inside Ask Teacher; Lens Studio & Memory management inside Settings.
   const navigation = (
     <>
-      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav nw-nav-lanes" data-testid="primary-nav">
+      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav nw-nav-lanes nw-lane-nav" data-testid="primary-nav">
         {RAIL_LANES.map((lane) => {
           const Icon = lane.Icon;
-          const primaryMeta = PRIMARY_NAV_ITEMS.find((p) => p.id === lane.id);
-          const label = primaryMeta ? (zh ? primaryMeta.zh : primaryMeta.en) : (zh ? lane.zh : lane.en);
+          const label = zh ? lane.zh : lane.en;
           const disabled =
             (lane.id !== 'library' && !course) ||
             (courseLocked && lane.id !== 'dashboard') ||
-            (archived && (lane.id === 'practice' || lane.id === 'tutor'));
+            (archived && lane.id === 'tutor');
           const current = primaryActive === lane.id;
           return (
             <button
@@ -156,8 +163,8 @@ export function WorkspaceFrame(props: Props) {
               key={lane.id}
               aria-current={current ? 'page' : undefined}
               title={lane.id === 'practice' && zh && !archived
-                ? `${reviewBadge} 项 = ${dueCount} 张到期闪卡 + ${remediationCount} 个待补救考点 · Alt+3`
-                : lane.shortcut ? `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}` : (zh ? lane.hintZh : lane.hintEn)}
+                ? `${reviewBadge} 项 = ${dueCount} 张到期闪卡 + ${remediationCount} 个待补救考点 · ${lane.shortcut}`
+                : `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}`}
               aria-keyshortcuts={lane.shortcut}
               data-testid={`nav-${lane.id}`}
               aria-label={label}
@@ -174,64 +181,24 @@ export function WorkspaceFrame(props: Props) {
             >
               <Icon />
               <span>{label}</span>
-              {lane.id === 'practice' && reviewBadge > 0 && !archived && <small>{reviewBadge}</small>}
+              {lane.id === 'practice' && reviewBadge > 0 && !archived && <small><NumberFlow value={reviewBadge} /></small>}
             </button>
           );
         })}
       </nav>
       <div className="nw-nav nw-rail-bottom">
-        <div className="nw-rail-toolbox" data-open={toolsOpen}>
-          <button
-            type="button"
-            className="nw-rail-tools-toggle"
-            data-testid="rail-more-tools"
-            aria-expanded={toolsOpen}
-            disabled={courseLocked}
-            title={zh ? '更多工具 (速查表、图谱、识图、记忆、透镜、手机配对、使用手册)' : 'More tools'}
-            onClick={() => setToolsOpen((v) => !v)}
-          >
-            <Wrench />
-            <span>{zh ? '更多工具' : 'More tools'}</span>
-            <ChevronDown className="nw-rail-tools-chevron" aria-hidden />
-          </button>
-          {toolsOpen && (
-            <div className="nw-rail-tools-list" role="group" aria-label={zh ? '常用工具' : 'Study tools'}>
-              {enabled && (
-                <>
-                  <button type="button" className="nw-rail-tool-btn" onClick={() => nav('graph')} aria-current={view === 'graph' ? 'page' : undefined}>
-                    <Network /><span>{zh ? '知识图谱' : 'Knowledge map'}</span>
-                  </button>
-                  {!archived && (
-                    <>
-                      <button type="button" className="nw-rail-tool-btn" onClick={() => nav('vision')} aria-current={view === 'vision' ? 'page' : undefined}>
-                        <Camera /><span>{zh ? '识图解题' : 'Vision solver'}</span>
-                      </button>
-                      <button type="button" className="nw-rail-tool-btn" onClick={() => nav('mock')} aria-current={view === 'mock' ? 'page' : undefined}>
-                        <ClipboardCheck /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
-                      </button>
-                    </>
-                  )}
-                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('cheatsheet')} onClick={() => ui.panel.set({ kind: 'cheatsheet' })}>
-                    <FileSpreadsheet /><span>{zh ? '速查表' : 'Cheatsheet'}</span>
-                  </button>
-                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('memory')} onClick={() => ui.panel.set({ kind: 'memory' })}>
-                    <Brain /><span>{zh ? '学情记忆' : 'Study memory'}</span>
-                  </button>
-                  <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('studio')} onClick={() => ui.panel.set({ kind: 'studio' })}>
-                    <Sparkles /><span>{zh ? '认知透镜' : 'Lenses'}</span>
-                  </button>
-                </>
-              )}
-              <button type="button" className="nw-rail-tool-btn" onMouseEnter={() => warmOverlay('lanPairing')} onClick={() => ui.panel.set({ kind: 'lanPairing' })}>
-                <Smartphone /><span>{zh ? '手机配对' : 'Phone sync'}</span>
-              </button>
-              <button type="button" className="nw-rail-tool-btn" aria-keyshortcuts="F1" title={zh ? '使用手册 · F1' : 'Manual · F1'}
-                onMouseEnter={() => warmOverlay('manual')} onClick={() => { setMenu(null); ui.manualOpen.set(true); }}>
-                <BookOpenText /><span>{zh ? '使用手册' : 'Manual'}</span>
-              </button>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          aria-keyshortcuts="F1"
+          title={zh ? '使用手册 · F1' : 'Manual · F1'}
+          aria-label={zh ? '使用手册' : 'Manual'}
+          disabled={courseLocked}
+          onMouseEnter={() => warmOverlay('manual')}
+          onClick={() => { setMenu(null); ui.manualOpen.set(true); }}
+        >
+          <BookOpenText />
+          <span>{zh ? '手册' : 'Manual'}</span>
+        </button>
         <button
           type="button"
           data-testid="util-settings"
@@ -291,7 +258,7 @@ export function WorkspaceFrame(props: Props) {
                 <PanelLeftOpen />
               </button>
             )}
-            {isSubView && !courseLocked && (
+            {showBack && (
               <button
                 type="button"
                 className="nw-btn quiet nw-back-btn"
@@ -363,6 +330,7 @@ export function WorkspaceFrame(props: Props) {
           live={liveActivity}
           model={modelStatus}
           modelReady={modelReady}
+          connection={connection}
           hasCourse={enabled && !archived}
           courseName={courseLabel || undefined}
           due={enabled && !archived ? dueCount : 0}
@@ -391,6 +359,7 @@ export function WorkspaceFrame(props: Props) {
             onClick={search}
             onMouseEnter={() => warmOverlay('command')}
             aria-keyshortcuts="Control+K Meta+K"
+            data-shortcut={zh ? "搜索 · Ctrl+K" : "Search · Ctrl+K"}
             aria-label={zh ? '搜索' : 'Search'}
             title={zh ? '搜索考点、讲义与命令 (Ctrl+K)' : 'Search topics & materials (Ctrl+K)'}
           >
@@ -401,43 +370,35 @@ export function WorkspaceFrame(props: Props) {
         )}
 
         {inWorkspace && !courseLocked && (
-          <div data-menu="more" className="nw-pop-anchor">
+          <div data-menu={menu === 'focus' ? 'focus' : 'more'} className="nw-pop-anchor">
             <button
               type="button"
               className="nw-icon"
-              data-testid="topbar-more"
-              aria-expanded={menu === 'more'}
+              data-testid="topbar-more" ref={moreButton}
+              aria-expanded={menu === 'more' || menu === 'focus'}
               aria-label={zh ? '更多' : 'More'}
-              title={zh ? '外观、专注与工具' : 'Appearance, focus & tools'}
+              title={zh ? '导入、手机同步与专注' : 'Import, phone sync & focus'}
               onClick={() => toggle('more')}
             >
               <MoreHorizontal />
             </button>
-            {menu === 'more' && (
-              <section className="nw-popover nw-more-pop">
-                <div className="nw-more-actions">
-                  {enabled && (
-                    <button type="button" className="nw-btn quiet" data-testid="util-import" onClick={() => { setMenu(null); newImport(); }}>
-                      <FolderPlus />{zh ? '导入课程资料' : 'Import materials'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="nw-btn quiet"
-                    data-testid="util-lanPairing"
-                    onMouseEnter={() => warmOverlay('lanPairing')}
-                    onClick={() => { setMenu(null); ui.panel.set({ kind: 'lanPairing' }); }}
-                  >
-                    <Smartphone />{zh ? '手机离线带走' : 'Take offline on phone'}
-                  </button>
-                  {enabled && !archived && (
-                    <div className="nw-more-focus">
-                      <FocusControl lang={lang} open={false} toggle={() => toggle('focus')} />
-                    </div>
-                  )}
-                </div>
-              </section>
-            )}
+            <FocusControl lang={lang} open={menu === 'focus'} more={menu === 'more'}
+              enabled={enabled && !archived} toggle={() => toggle('focus')}>
+              {enabled && (
+                <button type="button" className="nw-btn quiet" data-testid="util-import" onClick={() => { setMenu(null); newImport(); }}>
+                  <FolderPlus />{zh ? '导入课程资料' : 'Import materials'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="nw-btn quiet"
+                data-testid="util-lanPairing"
+                onMouseEnter={() => warmOverlay('lanPairing')}
+                onClick={() => { setMenu(null); ui.panel.set({ kind: 'lanPairing' }); }}
+              >
+                <Smartphone />{zh ? '手机离线带走' : 'Take offline on phone'}
+              </button>
+            </FocusControl>
           </div>
         )}
 
@@ -457,12 +418,6 @@ export function WorkspaceFrame(props: Props) {
             {menu === 'appearance' && <TopUtilities theme={theme} lang={lang} onTheme={onTheme} onToggleLang={onToggleLang} />}
           </div>
         )}
-        {menu === 'focus' && enabled && !archived && (
-          <div data-menu="focus" className="nw-pop-anchor">
-            <FocusControl lang={lang} open={true} toggle={() => setMenu(null)} />
-          </div>
-        )}
-
         {!inWorkspace && (
           <>
             <button type="button" className="nw-icon" data-testid="welcome-library-btn"

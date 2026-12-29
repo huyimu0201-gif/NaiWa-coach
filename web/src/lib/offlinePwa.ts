@@ -19,6 +19,7 @@ export async function requestPersistence(): Promise<boolean> {
 export type PocketCourse = { name: string; locked: boolean; scope_id?: string; previousName?: string };
 export type PocketDraft = {
   response: string;
+  openBook?: boolean;
   originalOrder?: boolean;
   confidence: number | null;
   evidence?: {
@@ -286,7 +287,9 @@ export async function savePocketDraft(course: string, date: string, key: string,
       if (draft.evidence) throw new Error('Answer already locked');
       return;
     }
-    state.drafts[key] = draft;
+    // A reconnect or a second tab cannot turn an offline draft into a
+    // closed-book attempt by overwriting the last edit or rating it later.
+    state.drafts[key] = state.drafts[key]?.openBook ? { ...draft, openBook: true } : draft;
     tx.objectStore('progress').put(state);
   });
   if (draft.evidence) emit('progress');
@@ -316,10 +319,11 @@ export async function recordPocketRating(input: MobileEventInput, key: string, d
     if (missed && (state.drafts[key]?.evidence || missed.evidence?.score !== 0)) {
       throw new Error('Answer already locked');
     }
-    const draft = missed ?? state.drafts[key];
+    const draft = missed && state.drafts[key]?.openBook ? { ...missed, openBook: true } : missed ?? state.drafts[key];
     if (state.completed[key] || !draft?.evidence || draft.evidence.occurred_at !== input.occurred_at) {
       throw new Error('Answer changed');
     }
+    if (draft.openBook) event.closed_book = false;
     const local: Local = { undo: { key, date, draft }, readyAt: Date.now() + undoGrace };
     tx.objectStore('outbox').add({ ...event, local });
     state.completed[key] = event.event_id;
@@ -338,13 +342,16 @@ export async function undoPocketRating(eventId: string) {
     const store = tx.objectStore('outbox');
     const row: Queued | undefined = await result(store.index('event_id').get(eventId));
     const undo = row?.local?.undo;
-    if (!row || !undo || row.local?.sent) return false;
-    const state = await progress(tx, row.course, undo.date);
-    if (state.completed[undo.key] !== eventId) return false;
-    delete state.completed[undo.key];
-    // Undo only the rating. A revealed or mismatched attempt stays locked.
-    state.drafts[undo.key] = undo.draft;
-    tx.objectStore('progress').put(state);
+    if (!row || !undo || row.local?.sent || row.local?.held) return false;
+    const state: PocketProgress | undefined = await result(tx.objectStore('progress').get(row.course));
+    if (!state || state.scope_id !== row.scope_id) return false;
+    // Once the round has restarted, this event is still retractable but no
+    // longer owns the current answer. Never overwrite a newer draft or date.
+    if (state.date === undo.date && state.completed[undo.key] === eventId) {
+      delete state.completed[undo.key];
+      state.drafts[undo.key] = undo.draft;
+      tx.objectStore('progress').put(state);
+    }
     store.delete(row.sequence);
     return true;
   });
@@ -352,19 +359,12 @@ export async function undoPocketRating(eventId: string) {
   return undone;
 }
 
-export async function restartPocketRound(course: string, date: string, keys: string[]) {
-  await transaction(['progress', 'snapshots', 'outbox'], 'readwrite', async tx => {
+export async function restartPocketRound(course: string, date: string, keys: string[], scope?: string) {
+  await transaction(['progress', 'snapshots'], 'readwrite', async tx => {
     const state = await liveProgress(tx, course, date);
-    const ids = new Set(keys.map(key => state.completed[key]));
+    if (scope !== undefined && state.scope_id !== scope) throw new Error('Review pack changed');
     for (const key of keys) delete state.completed[key];
     tx.objectStore('progress').put(state);
-    const store = tx.objectStore('outbox');
-    for (const row of await result<Queued[]>(store.getAll())) {
-      if (row.local?.undo && ids.has(row.event_id)) {
-        delete row.local.undo;
-        store.put(row);
-      }
-    }
   });
   emit('progress');
 }
@@ -393,11 +393,13 @@ export async function heldEvents() {
   return (await allRows()).filter(row => row.local?.held).map(payload);
 }
 
-export async function pocketQueueInfo(course: string, date: string) {
+export async function pocketQueueInfo(course: string, date: string, scope?: string) {
   const rows = await allRows();
   const pending = rows.filter(row => !row.local?.held);
-  const last = pending.filter(row => row.course === course && row.local?.undo?.date === date).at(-1);
+  const local = pending.filter(row => row.course === course && (!scope || row.scope_id === scope));
+  const last = local.filter(row => row.local?.undo && !row.local.sent).at(-1);
   return {
+    course, date, scope, courseCount: local.length,
     count: pending.length, held: rows.length - pending.length,
     paused: rows.filter(row => row.local?.held === 'absent').length,
     undo: last ? { id: last.event_id, key: last.local!.undo!.key } : null,

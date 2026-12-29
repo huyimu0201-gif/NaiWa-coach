@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, BookOpen, Check, ShieldCheck, Loader2, Smartphone } from 'lucide-react';
-import { apiPost, startDoctorJob, studyApi } from '@/lib/api';
+import { DiscardDialog } from './ui/DiscardDialog';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUpRight, BookOpen, Brain, Check, ShieldCheck, Loader2, Smartphone, Sparkles } from 'lucide-react';
+import { apiPost, startDoctorJob, studyApi, type TeacherConnection } from '@/lib/api';
 import type { DoctorEntry, DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
 import { resolveDefaults } from '@/lib/modelConnection';
 import { playSound } from '@/lib/prismSound';
@@ -10,7 +11,14 @@ import { ConnectionOptions, copyCommand, type ProbeScope } from './preferences/C
 import { PrivacyOptions, RoleOptions } from './preferences/ModelRoutes';
 import { changedSettings, CLI_NAMES, sameEndpoint, validEndpoint } from './preferences/modelPrivacy';
 import type { TeachingTask } from '@/lib/teacher';
-import { presetIdForUrl, teacherDestination, teacherStatus } from '@/lib/teacherSetup';
+import {
+  clearRouteTestCache,
+  mergeLocalToolsReport,
+  presetIdForUrl,
+  teacherDestination,
+  teacherStatus,
+  type TeacherSettingsLike,
+} from '@/lib/teacherSetup';
 import { TopUtilities, type UtilitiesProps } from './TopUtilities';
 import { TeacherSetup } from './preferences/TeacherSetup';
 import { AdvancedMenu, type ExpertPage } from './preferences/AdvancedMenu';
@@ -28,8 +36,21 @@ interface UpdateResult {
   message?: string;
 }
 
-function VersionSection({ version, lang }: { version: string; lang: Lang }) {
+type BuildIdentity = {
+  channel: 'test' | 'release';
+  commit: string;
+  dirty: boolean;
+  built_at: string;
+  assets_sha256: string;
+  host_sha256: string;
+};
+
+function VersionSection({ settings, lang }: {
+  settings: SettingsConfig & { build_identity?: BuildIdentity | null };
+  lang: Lang;
+}) {
   const zh = lang === 'zh';
+  const build = settings.build_identity;
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<UpdateResult | null>(null);
   const [error, setError] = useState('');
@@ -54,8 +75,22 @@ function VersionSection({ version, lang }: { version: string; lang: Lang }) {
           {checking ? (zh ? '正在检查…' : 'Checking…') : (zh ? '检查新版本' : 'Check for updates')}
         </button>
       }>
-        NaiWa Coach {version}
+        NaiWa Coach {settings.current_version}
       </SectionTitle>
+      <div className="nw-form-help">
+        {build ? (
+          <details>
+            <summary>
+              {build.channel === 'release' ? (zh ? '正式版' : 'Release') : (zh ? '测试构建' : 'Test build')}
+              {' · '}{build.commit.slice(0, 12)}{build.dirty ? (zh ? '（含本地修改）' : ' (modified)') : ''}
+              {' · '}{build.built_at}
+            </summary>
+            <code className="block break-all select-all">Git {build.commit}</code>
+            <code className="block break-all select-all">{zh ? '资源' : 'Assets'} SHA-256 {build.assets_sha256}</code>
+            <code className="block break-all select-all">{zh ? '桌面宿主' : 'Host'} SHA-256 {build.host_sha256}</code>
+          </details>
+        ) : (zh ? '当前环境没有匹配的桌面构建清单。' : 'No matching desktop build manifest.')}
+      </div>
       <div role="status" className="nw-form-help">
         {error || (result?.message && (zh ? result.message : 'Could not get release information from GitHub.')) || (result?.has_update ? (
           <div className="nw-form-stack">
@@ -119,21 +154,24 @@ export function EffectiveRoutes({ summary, zh }: { summary?: RuntimeSummary | nu
 type SettingsTab = 'teacher' | 'privacy' | 'devices' | 'general' | 'advanced';
 
 export function SettingsDrawer({
-  open, onClose, settings, doctor, onDoctorUpdate, onSettingsUpdated,
-  onManual, onReplayOnboarding, onOpenLanPairing, onOpenLibrary, lang, appearance, prompt,
+  open, onClose, guardRef, settings, doctor, onDoctorUpdate, onSettingsUpdated,
+  onManual, onReplayOnboarding, onOpenLanPairing, onOpenLibrary, onOpenMemory, onOpenLensStudio, lang, appearance, prompt,
 }: {
   open: boolean;
   appearance?: Omit<UtilitiesProps, 'lang'>;
   prompt?: TeachingTask | null;
+  guardRef?: React.Ref<(leave: () => void) => void>;
   onClose: () => void;
-  settings: SettingsConfig | null;
+  settings: TeacherSettingsLike | null;
   doctor: DoctorResult | null;
   onDoctorUpdate: (res: DoctorResult) => void;
-  onSettingsUpdated: (s: SettingsConfig) => void;
+  onSettingsUpdated: (s: TeacherSettingsLike) => void;
   onManual?: () => void;
   onReplayOnboarding?: () => void;
   onOpenLanPairing?: () => void;
   onOpenLibrary?: () => void;
+  onOpenMemory?: () => void;
+  onOpenLensStudio?: () => void;
   lang: Lang;
 }) {
   const zh = lang === 'zh';
@@ -152,7 +190,6 @@ export function SettingsDrawer({
   const [expert, setExpert] = useState<ExpertPage>('menu');
   const fields = useRef<HTMLFieldSetElement>(null);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
-  const jump = (page: ExpertPage) => { setTab('advanced'); setExpert(page); };
   useLayoutEffect(() => {
     const page = fields.current?.closest('.nw-form-page');
     if (page) page.scrollTop = 0;
@@ -165,6 +202,7 @@ export function SettingsDrawer({
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [probing, setProbing] = useState<ProbeScope | null>(null);
   const [pendingReport, setPendingReport] = useState<DoctorResult | null>(null);
   const [error, setError] = useState('');
@@ -174,26 +212,39 @@ export function SettingsDrawer({
     setTab('teacher');
     setExpert('menu');
     setError('');
+    setPendingLeave(null);
   }, [open]);
 
+  // Connection checks refresh the parent object. Only a new editing session
+  // or the initial settings response should initialise the local form.
   useEffect(() => {
     setDraft(settings);
     setApiKey('');
     setClearKey(false);
+    setPendingLeave(null);
     setProbing(null);
     setPendingReport(null);
     return () => {
       probeController.current?.abort();
       probeController.current = null;
     };
-  }, [open, settings]);
+  }, [open, Boolean(settings)]);
 
+  const dirty = !!apiKey || clearKey || !!(settings && draft && Object.keys(changedSettings(settings, draft)).length);
+  const guard = (leave: () => void, changingTab = false) => {
+    if (saving || pendingLeave) return;
+    // Nested provider forms own their drafts. Read only their boolean marker.
+    if ((!changingTab && dirty) || fields.current?.querySelector('[data-unsaved=true]')) {
+      setPendingLeave(() => leave);
+    } else leave();
+  };
+  useImperativeHandle(guardRef, () => guard);
+  const jump = (page: ExpertPage) => guard(() => { setTab('advanced'); setExpert(page); }, true);
   if (!draft || !settings) return null;
 
   const report = pendingReport ?? doctor;
   const preset = draft.custom_openai ? undefined : presets.find(p => p.id === presetIdForUrl(draft.base_url));
   const hasKey = !clearKey && (!!apiKey || (settings.has_api_key && sameEndpoint(draft.base_url, settings.base_url)));
-  const dirty = !!apiKey || clearKey || !!Object.keys(changedSettings(settings, draft)).length;
   const disabled = !!probing || saving;
 
   const updateReport = (provider: string, entry?: DoctorEntry) => {
@@ -242,10 +293,11 @@ export function SettingsDrawer({
     setError('');
     try {
       const values = changedSettings(settings, next);
-      const updated = await apiPost<SettingsConfig>('save', {
+      const updated = await apiPost<TeacherSettingsLike>('save', {
         values,
         ...(clearKey || apiKey ? { api_key: clearKey ? '' : apiKey, api_key_url: next.base_url } : {}),
       });
+      clearRouteTestCache();
       const updatedReport = { ...report };
       if (apiKey || clearKey || Object.keys(values).some(k => /^(?:core|reasoning|base_url|local_url)|_path$/.test(k))) {
         for (const [name, entry] of Object.entries(updatedReport)) {
@@ -256,6 +308,7 @@ export function SettingsDrawer({
       setDraft(updated);
       setApiKey('');
       setClearKey(false);
+      setPendingLeave(null);
       onSettingsUpdated(updated);
       playSound('snap');
       const override = Object.entries(values).some(([k, v]) => updated[k as keyof SettingsConfig] !== v);
@@ -321,7 +374,8 @@ export function SettingsDrawer({
     }
   };
 
-  const configured = (updated: SettingsConfig) => {
+  const configured = (updated: TeacherSettingsLike) => {
+    clearRouteTestCache();
     const next = { ...doctor };
     delete next.openai;
     delete next.anthropic;
@@ -334,6 +388,7 @@ export function SettingsDrawer({
     setDraft(updated);
     setApiKey('');
     setClearKey(false);
+    setPendingLeave(null);
     setError('');
     onSettingsUpdated(updated);
   };
@@ -344,11 +399,17 @@ export function SettingsDrawer({
     setProbing('local');
     setError('');
     try {
-      const tools = await apiPost<DoctorResult>('local_tools', {}, undefined, controller.signal);
+      // Never erase a known sign-in failure when rescanning local binaries (#63).
+      const [tools, latestSettings] = await Promise.all([
+        studyApi.teacherTools(),
+        studyApi.teacherSettings().catch(() => null),
+      ]);
       if (controller.signal.aborted) return;
-      const merged = { ...doctor, ...tools };
-      delete merged.recommendation;
+      const merged = mergeLocalToolsReport(doctor, tools);
       onDoctorUpdate(merged);
+      if (latestSettings?.connection) {
+        onSettingsUpdated({ ...settings, connection: latestSettings.connection });
+      }
       toast.success(zh ? '本机工具列表已更新' : 'Local tool list refreshed');
     } catch {
       if (!controller.signal.aborted) setError(zh ? '无法重新扫描本机工具。' : 'Could not scan local tools.');
@@ -359,18 +420,42 @@ export function SettingsDrawer({
       }
     }
   };
+  const handleConnection = (conn: TeacherConnection) => {
+    const id = conn.provider === 'local' ? 'ollama' : conn.provider;
+    const prev = doctor?.[id];
+    const authStatus: DoctorEntry['auth_status'] = conn.last_error === 'not_signed_in'
+      ? 'unauthenticated'
+      : conn.connection_reachable === true ? 'authenticated' : prev?.auth_status ?? 'unknown';
+    // Connection test pass NEVER grants turn_ready on its own (#64).
+    onDoctorUpdate({
+      ...doctor,
+      [id]: {
+        flags: [],
+        security: '',
+        ...prev,
+        available: conn.binary_detected ?? prev?.available ?? true,
+        verified: Boolean(conn.turn_ready),
+        auth_status: authStatus,
+        ...(conn.turn_ready && conn.model ? { verified_model: conn.model } : {}),
+      },
+    });
+    onSettingsUpdated({ ...settings, connection: conn });
+  };
   const verified = (provider: string) => {
     const current = teacherStatus(settings, doctor, lang);
     if (!provider) {
       const name = current.provider === 'local' ? 'ollama' : current.provider;
       const info = doctor?.[name];
-      if (info) onDoctorUpdate({ ...doctor, [name]: { ...info, verified: false, auth_status: 'unknown' } });
+      if (info) onDoctorUpdate({ ...doctor, [name]: { ...info, verified: false } });
       return;
     }
     const id = provider === 'local' ? 'ollama' : provider;
+    const existingConn = settings.connection;
+    // Preserve honest turn_ready: only mark verified if backend confirmed turn_ready or no TeacherConnection object exists.
+    const turnReady = existingConn ? Boolean(existingConn.turn_ready) : false;
     onDoctorUpdate({ ...doctor, [id]: {
-      flags: [], security: '', ...doctor?.[id], available: true, verified: true, auth_status: 'authenticated',
-      verified_model: current.model,
+      flags: [], security: '', ...doctor?.[id], available: true, verified: turnReady, auth_status: 'authenticated',
+      ...(turnReady ? { verified_model: current.model } : {}),
     } });
   };
   const refreshSearch = async () => {
@@ -407,10 +492,10 @@ export function SettingsDrawer({
     apiKey: clearKey ? '' : apiKey || undefined };
   const routeOptions = { ...common, hasKey, onConnections: () => jump('connections'),
     onDetect: refreshSearch, detecting: !!probing };
-  const close = () => { if (!saving) onClose(); };
+  const close = () => guard(onClose);
   const action = (id: string, label: string, go?: () => void) => go && (
     <button type="button" className="nw-form-button" data-testid={'settings-' + id + '-btn'}
-      disabled={dirty || saving} onClick={() => { close(); go(); }}>{label}<ArrowUpRight size={15} aria-hidden /></button>
+      disabled={saving} onClick={() => guard(() => { onClose(); go(); })}>{label}<ArrowUpRight size={15} aria-hidden /></button>
   );
   const schoolTabs = [
     { id: 'teacher', label: zh ? 'AI 老师' : 'AI teacher', compact: 'Tutor' },
@@ -426,11 +511,14 @@ export function SettingsDrawer({
       maxWidthClass="max-w-[720px]" panelClassName="nw-form nw-settings">
       <Panel<SettingsTab> name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
         tabs={prompt ? guidedTabs : schoolTabs}
-        active={tab} onTab={value => { setTab(value); setExpert('menu'); }} onClose={close} locked={saving}
+        active={tab} onTab={value => guard(() => { setTab(value); setExpert('menu'); }, true)} onClose={close} locked={saving}
         footer={<>
           {onManual && <button type="button" className="nw-form-button" data-testid="settings-manual-btn"
             disabled={saving} onClick={onManual}>{zh ? '查看完整使用手册' : 'View full manual'}</button>}
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
+          {pendingLeave && <DiscardDialog lang={lang} name="settings"
+            onCancel={() => setPendingLeave(null)}
+            onDiscard={() => { setPendingLeave(null); pendingLeave(); }} />}
           <span role="status" className="nw-form-change">
             {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…')
               : dirty ? (zh ? '尚未保存' : 'Unsaved changes') : ''}
@@ -456,7 +544,7 @@ export function SettingsDrawer({
             <EffectiveRoutes summary={summary} zh={zh} />
             <TeacherSetup lang={lang} settings={settings} report={doctor} disabled={disabled || dirty}
               onRescan={rescan} scanning={!!probing}
-              onConfigured={configured} onVerified={verified} onSavingChange={setSaving}
+              onConfigured={configured} onVerified={verified} onConnection={handleConnection} onSavingChange={setSaving}
               onRoles={() => jump('roles')} onAdvanced={() => jump('connections')} onLocalGuide={() => jump('local')} />
           </>}
           {tab === 'privacy' && <>
@@ -470,6 +558,17 @@ export function SettingsDrawer({
                 {teacherDestination('openai', '', draft.base_url, lang)}</p>}
               {action('library', zh ? '课程与时间机器' : 'Courses & backups', onOpenLibrary)}
             </section>
+            {onOpenMemory && (
+              <section className="nw-form-card" data-testid="settings-memory-card">
+                <SectionTitle icon={Brain} action={action('open-memory', zh ? '管理学情记忆' : 'Manage study memory', onOpenMemory)}>
+                  {zh ? '学情记忆与跨课偏好' : 'Study memory & preferences'}
+                </SectionTitle>
+                <p className="nw-form-help">
+                  {zh ? '按课程隔离薄弱点与答题记录；仅你主动添加的讲解偏好会跨课共享，可随时更正或标记已攻克。'
+                    : 'Weaknesses stay isolated per course; only explicit explanation preferences are shared across courses.'}
+                </p>
+              </section>
+            )}
             <PrivacyOptions {...routeOptions} section="privacy" />
           </>}
           {tab === 'devices' && <section className="nw-form-card">
@@ -485,9 +584,20 @@ export function SettingsDrawer({
                 {zh ? '使用指南与离线示例课' : 'Guide & offline lessons'}
               </SectionTitle>
             </section>
-            <VersionSection version={draft.current_version} lang={lang} />
+            <VersionSection settings={draft} lang={lang} />
           </>}
           {tab === 'advanced' && <>
+            {expert === 'menu' && onOpenLensStudio && (
+              <section className="nw-form-card" data-testid="settings-lens-studio-card">
+                <SectionTitle icon={Sparkles} action={action('open-lens-studio', zh ? '打开认知透镜工作室' : 'Open Lens Studio', onOpenLensStudio)}>
+                  {zh ? '认知透镜与个人指令模板' : 'Thinking lenses & prompt templates'}
+                </SectionTitle>
+                <p className="nw-form-help">
+                  {zh ? '在「问老师」里可直接输入指令触发；需要管理、导入或导出自定义模板时再进入工作室。'
+                    : 'Use slash commands directly inside Ask Teacher; open the studio to manage or export custom templates.'}
+                </p>
+              </section>
+            )}
             {expert === 'menu' && <section className="nw-form-card" data-testid="settings-data-directory">
               <SectionTitle>{zh ? '本机数据位置（只读）' : 'Local data folder (read only)'}</SectionTitle>
               <p className="select-all break-all">{typeof summary?.local_data_directory?.path === 'string'

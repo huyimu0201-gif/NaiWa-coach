@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useOverlayLayer } from '@/lib/overlayStack';
 import { Eye, ImagePlus, Plus, Redo2, Trash2, Undo2, X } from 'lucide-react';
 import { apiPost, MAX_UPLOAD_BYTES } from '@/lib/api';
 import { drawingKey, fingerprint, loadDrawing, removeDrawing, saveDrawing } from '@/lib/drawingStore';
@@ -25,10 +26,21 @@ export default function OcclusionEditor({ course, scopeId, lang, source, image: 
   const [error, setError] = useState('');
   const host = useRef<HTMLElement>(null);
   const { image, failed } = usePicture(file && acceptable(file) ? file : undefined);
+  const changed = useRef(false);
+  const layerId = useId();
+  function requestClose() {
+    if (host.current?.querySelector('fieldset:disabled')) return;
+    if ((changed.current || (file && !seed)) && !window.confirm(zh
+      ? '还有未加入复习的图片或草稿。确认关闭制卡？取消可继续编辑。'
+      : 'An image or draft has not been added to review. Close the editor? Cancel to keep editing.')) return;
+    onClose();
+  }
+  useOverlayLayer(layerId, 'popover', true, requestClose);
   useEffect(() => {
     const root = host.current;
-    if (seed || !root) return;
+    if (!root) return;
     root.focus({ preventScroll: true });
+    if (seed) return;
     const paste = (event: ClipboardEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !event.clipboardData || event.defaultPrevented ||
@@ -66,7 +78,7 @@ export default function OcclusionEditor({ course, scopeId, lang, source, image: 
       aria-label={zh ? '图像遮挡制卡' : 'Make image occlusion cards'}>
       <header className="nw-board-row">
         <strong>{zh ? '图像遮挡制卡' : 'Image occlusion'}</strong>
-        <button type="button" aria-label={zh ? '关闭制卡' : 'Close editor'} onClick={onClose}><X size={17} /></button>
+        <button type="button" aria-label={zh ? '关闭制卡' : 'Close editor'} onClick={requestClose}><X size={17} /></button>
       </header>
       {!seed && <label className="nw-file">
         <ImagePlus size={19} aria-hidden />{file ? (zh ? '更换图片' : 'Change image') : (zh ? '选择插图或截图' : 'Choose a diagram or screenshot')}
@@ -80,15 +92,16 @@ export default function OcclusionEditor({ course, scopeId, lang, source, image: 
       {(failed || error) && <p role="alert">{error || (zh ? '图片过大或无法解码，请尝试较小的截图。' : 'Image too large or unreadable. Try a smaller crop.')}</p>}
       {file && image && identity && !error &&
         <EditLayer key={JSON.stringify([scopeId, identitySource, identity])} course={course} source={source}
-          lang={lang} scopeId={scopeId} raster={image} file={file} identity={identity} onClose={onClose} onSaved={onSaved} />}
+          lang={lang} scopeId={scopeId} raster={image} file={file} identity={identity} onClose={requestClose}
+          onDirty={() => { changed.current = true; }} onSaved={onSaved} />}
       <small>{zh ? '遮挡和答案只存入本地课程。每个区域独立排期，不做视觉识别。'
         : 'Each region gets its own schedule. Saved locally without visual recognition.'}</small>
     </section>
   );
 }
 
-function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSaved }: Props & {
-  file: Blob; raster: HTMLImageElement; identity: string;
+function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSaved, onDirty }: Props & {
+  file: Blob; raster: HTMLImageElement; identity: string; onDirty: () => void;
 }) {
   const zh = lang === 'zh';
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -112,6 +125,7 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
     void loadDrawing<Draft>(key).catch(() => {
       if (active) setFailed(true);
     }).then(saved => {
+      if (active && saved) onDirty();
       if (active) setDraft(saved || {
         front: zh ? '问号处是什么？' : 'What is under the question mark?', mode: 'all', boxes: start([]),
       });
@@ -127,6 +141,7 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
 
   function update(patch: Partial<Draft>) {
     if (saving.current) return;
+    onDirty();
     const next = { ...draft!, ...patch };
     setDraft(next);
     setError('');

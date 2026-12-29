@@ -241,7 +241,7 @@ def _page(page, zh, cid=None):
 def _card(db, course, row, zh, pool):
     cid = row["id"]
     latest = db.execute(
-        "SELECT mistake_tag FROM review_logs WHERE card_id=? ORDER BY review_time_ms DESC,id DESC LIMIT 1",
+        "SELECT mistake_tag FROM review_logs WHERE card_id=? ORDER BY review_time_ms DESC,event_order DESC,id DESC LIMIT 1",
         (cid,),
     ).fetchone()
     tag = latest[0] if latest else ""
@@ -305,7 +305,7 @@ def _card(db, course, row, zh, pool):
     return _turn(front, back, zh, page=page, cid=cid, tag=tag)
 
 
-def _candidates(db, course, today, zh, timezone):
+def _candidates(db, course, today, zh, timezone, concept_id=None):
     from .verification import Pool
 
     pool = Pool(db, course)
@@ -315,24 +315,30 @@ def _candidates(db, course, today, zh, timezone):
         ):
             yield _card(db, course, card, zh, pool)
         return
+    scope = (course, concept_id, concept_id, _LIMIT)
     for q in db.execute(
         _QUESTIONS
-        + " AND q.parent IS NULL AND q.label='' ORDER BY q.frequency DESC,q.id LIMIT ?",
-        (course, _LIMIT),
+        + """ AND q.parent IS NULL AND q.label=''
+            AND (? IS NULL OR q.concept_id=? OR (q.concept_id IS NULL AND
+                q.page_id IN (SELECT page_id FROM concept_pages WHERE concept_id=?)))
+            ORDER BY q.frequency DESC,q.id LIMIT ?""",
+        (course, concept_id, concept_id, concept_id, _LIMIT),
     ):
         if q["id"] not in pool.held:
             yield None if q["id"] in pool.rejected else _question(q, zh)
     for card in db.execute(
         """SELECT * FROM available_cards WHERE course=? AND question_id IS NULL
+           AND (? IS NULL OR concept_id=?)
            ORDER BY due_at,id LIMIT ?""",
-        (course, _LIMIT),
+        scope,
     ):
         yield _card(db, course, card, zh, pool)
     for page in db.execute(
         _PUBLIC_PAGES
         + """ AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.page_id=p.id)
+            AND (? IS NULL OR p.id IN (SELECT page_id FROM concept_pages WHERE concept_id=?))
             ORDER BY p.id LIMIT ?""",
-        (course, _LIMIT),
+        scope,
     ):
         yield _page(page, zh)
 
@@ -375,6 +381,14 @@ def generate(db, course, args):
         raise ValueError("Invalid brief options")
     if "scope_id" in args:
         study_cards.check_scope(db, course, args)
+    concept_id = args.get("concept_id")
+    if concept_id is not None:
+        if source != "course" or type(concept_id) is not int or not 0 < concept_id < 2**63:
+            raise ValueError("Invalid topic brief")
+        if not db.execute(
+            "SELECT 1 FROM concepts WHERE course=? AND active AND id=?", (course, concept_id)
+        ).fetchone():
+            raise LookupError("Unknown topic")
     timezone = mastery.user_zone(args.get("timezone")).key
     zh = lang == "zh"
     intro = (
@@ -436,7 +450,7 @@ def generate(db, course, args):
         length += duration
         return True
 
-    for item in _candidates(db, course, source == "today", zh, timezone):
+    for item in _candidates(db, course, source == "today", zh, timezone, concept_id):
         if not isinstance(item, dict):
             skipped[item or "unanswerable"] += 1
             continue

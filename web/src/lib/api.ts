@@ -1,4 +1,5 @@
 import { QueryCache } from './queryCore';
+import { operationId, traceOperation } from './jobLifecycle';
 import { getLocalTimezone } from './utils';
 import type {
   BackupHealth, BlindTestResponse, ConfigureProviderInput, CourseErratumInput, CourseErratumResponse,
@@ -10,8 +11,9 @@ import type {
   MobileEvent, MobileSnapshot, NodeDigest, SyncEventsResult,
   CourseImportResult, DashboardResponse, DoctorResult, DrillOptions, EvidenceSearch,
   ExamLockInfo, FileTier, GraphResponse, HomeSummary, IngestPreview, JobFrame, JobProgress, JobStatus,
-  Lang, LensBundle, LensImportResult, MaterialTier, MediaItem, OverviewResponse, PracticeSrsMeta, PracticeState,
-  ReviewInput, SnapshotRestoreResult, SrsCard, StudyMode, T0Attempt, T0Mastery,
+  Lang, LensBundle, LensImportResult, LensRunResponse, MaterialTier, MediaItem, OverviewResponse, PracticeSrsMeta, PracticeState,
+  GraphNodeData, ReviewInput, SnapshotRestoreResult, SrsCard, StudyMode, T0Attempt, T0Mastery,
+  TutorResponse, TutorTurn, VerificationCheck, VisionSolution,
 } from './types';
 
 export class ApiError extends Error {
@@ -71,7 +73,7 @@ const conditionalReads = new Set([
   'exam_readiness', 'priority_queue',
 ]);
 const zonedRequests = new Set([
-  'outline', 'placement', 'tutor_live',
+  'outline', 'placement', 'tutor_live', 'study_batch',
   'verification_start', 'blind_test', 'verification_submit', 'remediation_queue', 'error_profile',
   'audio_brief', 't0_attempt', 't0_mastery', 'practice', 'practice_reveal', 'status', 'next',
   'review', 'grade', 'review_queue', 'flashcards', 'submit-intuition', 'confidence', 'drill',
@@ -97,7 +99,8 @@ async function request<T>(
   const task = action === 'start' ? params.task : action;
   const timezone = typeof task === 'string' && zonedRequests.has(task) && params.timezone === undefined
     ? getLocalTimezone() : undefined;
-  const body = JSON.stringify({ action, ...params, ...(timezone && { timezone }) });
+  const body = JSON.stringify({ action, ...params, ...(timezone && { timezone }),
+    ...(action === 'start' && !params.operation_id && { operation_id: operationId() }) });
   const epoch = validatorEpoch;
   const timedPlan = action === 'graph' && !!params.plan;
   const prior = timedPlan ? undefined : validators.get(body);
@@ -143,11 +146,11 @@ async function request<T>(
 // Only read-only navigation data is eligible for stale replay.
 const navigation = new Set(['tree', 'graph', 'outline', 'review_queue', 'mistake_radar']);
 const reads = new Set([
-  'active_jobs', 'legal_status', 'question_bank', 'pages',
+  'logic_canvas', 'active_jobs', 'legal_status', 'question_bank', 'pages', 'tutor_thread', 'source_resolve', 'study_batch',
   'remediation_queue', 'error_profile', 'material_health', 'provider_presets', 'local_tools', 'mcp_info', 'mcp_test', 'error_context',
   'courses', 'info', 'settings', 'lens_list', 'overview', 'dashboard', 'exam_lock', 'poll',
   'audio_brief', 'source_context', 'resolve_citation', 'doctor', 'check_update', 'pause', 'resume', 'concept', 'page', 'status', 'tutor_state',
-  'folders', 'issues', 'paper_sources', 'ingest_preview', 'mock_get', 'mock_disputes',
+  'folders', 'issues', 'paper_sources', 'ingest_preview', 'index_preview', 'mock_get', 'mock_disputes',
   'file_tiers', 't0_mastery', 'search_evidence', 'home_summary', 'lens_export',
   'exam_readiness', 'priority_queue', 'panorama', 'backup_health', 'snapshot_list', 'course_trash',
 ]);
@@ -218,7 +221,7 @@ export async function apiPost<T = unknown>(
     (action !== 'coach_mode' && !reads.has(action) && !navigation.has(action));
   if (writes) clearStudyCache(course);
   const data = await request<T>(action, params, true, signal);
-  if (writes || (action === 'poll' && (data as {state?: string})?.state === 'done')) clearStudyCache(course);
+  if (writes || (action === 'poll' && ['done', 'completed'].includes((data as {state: string})?.state))) clearStudyCache(course);
   return data;
 }
 
@@ -234,7 +237,198 @@ async function route<T>(path: string, course?: string, body?: object, signal?: A
 
 // The action form of file-tier and home-summary uses the same guards and
 // response schema as the direct routes, plus the shared invalidation path.
+// Offsets are Unicode code points, end exclusive. Only verified spans can be reopened.
+export type SourceSpan = { start: number; end: number; field?: 'anchor' };
+export type SourceReference = {
+  file_id: number | null; page_id: number; source_revision: string; span: SourceSpan | null;
+  verified: boolean; quote: string; cite?: string; filename?: string; num?: number;
+  tier?: string; match: 'exact' | 'related' | 'page' | 'unverified'; partial?: boolean;
+  references?: SourceReference[];
+};
+export type SourceLocator = Pick<SourceReference, 'file_id' | 'page_id' | 'source_revision' | 'span'>
+  & Partial<SourceReference>;
+export type LogicNode = Pick<GraphNodeData,
+  'id' | 'title' | 'chapter' | 'status' | 'mastery_level' | 'fsrs_due_count'> & {
+  cluster_id: string;
+  exam_weight: 'core' | 'key' | 'context';
+  weight_reason: string;
+  logic_summary: string;
+  source_ref: SourceLocator | null;
+};
+export interface LogicEdge {
+  id: string;
+  source: number;
+  target: number;
+  relation: 'prereq' | 'contrast' | 'cause' | 'system' | 'apply';
+  label: string;
+  rationale: string;
+  cross_chapter: boolean;
+}
+export interface LogicCanvasData {
+  course: string;
+  scope_id: string;
+  source_revision: string;
+  generated_at: string;
+  mode: 'ai' | 'fallback';
+  stale: boolean;
+  exam_focus_detected: boolean;
+  clusters: { id: string; title: string }[];
+  nodes: LogicNode[];
+  edges: LogicEdge[];
+}
+export type VersionedSearch = Omit<EvidenceSearch, 'results'> & {
+  results: Array<EvidenceSearch['results'][number] & SourceLocator & Pick<SourceReference, 'verified' | 'match'>>;
+};
+export type TeacherSelection = SourceReference | { turn_id: number; span: SourceSpan; quote: string };
+export interface ContextManifest {
+  sent: boolean; shared_preferences: boolean;
+  requests: Array<{
+    task: string; request: string; provider: string; model: string; destination: string | null;
+    material_sha256: string; characters: number; fields: string[]; selection: boolean;
+    sources: Array<Partial<SourceReference> & { characters: number }>;
+    images: number; history_count: number; mistake_count: number;
+    memory: Record<string, Array<number | null>>; intake_fields: string[];
+  }>;
+}
+export interface TeacherConnection {
+  provider: string; model: string; binary_detected: boolean | null; config_saved: boolean;
+  connection_reachable: boolean | null; protocol_ok: boolean | null; turn_ready: boolean;
+  last_error: string | null; checked_at: string | null; last_turn_at: string | null;
+}
+export type TeacherSettings = SettingsConfig & {
+  connection: TeacherConnection;
+  vision_route: { provider: string; destination: string; model: string; profile: string; budget: number };
+};
+export interface Progression {
+  order: number[]; order_revision: string; next_concept_id: number | null; complete: boolean;
+}
+type Scope = { course: string; scope_id: string };
+type Exercise = NonNullable<TutorResponse['live']>['check'] & { source?: SourceLocator };
+export type ThreadMeta = TutorTurn['meta'] & {
+  context_manifest?: ContextManifest | null; collapsible?: boolean; exercise?: Exercise;
+  citations?: SourceReference[]; coverage?: 'unknown' | 'course'; selection?: TeacherSelection;
+  parent_turn_id?: number; solution_id?: number; media_id?: number; attempt?: number; outcome?: string;
+  plan?: boolean;
+  assisted?: boolean; independent?: boolean; revealed?: boolean; hint_count?: number;
+};
+export type TeacherState = Omit<TutorResponse, 'turns' | 'live'> & {
+  scope_id: string; conversation_id: string; context_manifest: ContextManifest | null;
+  progression: Progression; solution_id?: number; verification?: VerificationSubmitResult;
+  source_changes: { baseline_known: boolean; added_file_ids: number[]; removed_file_ids: number[] };
+  available?: boolean; reason?: string;
+  turns: Array<TutorTurn & { meta: ThreadMeta }>;
+  live: NonNullable<TutorResponse['live']> & {
+    attempt: number; practice_only: boolean; sources: SourceReference[]; check: Exercise;
+    retest: (VerificationCheck & { assisted: boolean; attempt: number }) | null;
+  };
+};
+export type TeacherImage = VisionSolution & { citations?: SourceReference[]; context_manifest?: ContextManifest };
+export type TeacherLens = Omit<LensRunResponse, 'sources'> & {
+  sources: SourceReference[]; formulas: SourceReference[]; context_manifest: ContextManifest;
+};
+export type TeacherResult = TeacherState | { read_only: true } |
+  (VisionSolution & { keep_draft: true; context_manifest: ContextManifest });
+export type ThreadInput = Scope & { session_id: number; last_turn_id: number; check_id: string;
+  offline?: boolean; route_token?: string; defer_check?: boolean; lang?: Lang; mistake_tag?: string;
+  operation_id?: string } & (
+  | { intent: 'ask'; message: string; parent_turn_id?: number; selection?: TeacherSelection;
+      after_operation_id?: string; file_id?: number; page_id?: number; on_check?: boolean }
+  | { intent: 'image'; media_id: number; message?: string; diagnose?: boolean; route_token: string }
+  | { intent: 'retest_submit'; closed_book: boolean } & VerificationSubmitInput
+  | { intent: 'recall_answer'; recall_id: number; message: string }
+  | { intent: 'recall_skip'; recall_id: number }
+  | { intent: 'answer'; message: string }
+  | { intent: Exclude<import('./liveClass').LiveIntent, 'ask' | 'answer' | 'recall_answer' | 'recall_skip'> | 'retest'; message?: string }
+);
+export type ConversationStats = { conversation_id: string; rounds: number;
+  error_causes: Record<string, number>; revision: { legacy?: number; tutor?: number } };
+export type Discussion = ConversationStats & {
+  collapsed: boolean; citations: SourceReference[];
+  messages: Array<{
+    source: 'concept_messages' | 'tutor_turns'; source_id: number; concept_id: number;
+    session_id: number | null; created_at: string | null; role: string; content: string;
+    step: number | null; kind: string; meta: ThreadMeta; citations: SourceReference[];
+  }>;
+};
+export type TutorThread = Scope & Discussion & { progression: Progression };
+export type TeacherDigest = Omit<NodeDigest, 'conversation'> & {
+  conversation: Discussion & { collapsed: true }; core_reference: SourceReference | null;
+};
+export type DraftKey = Scope & { session_id: number; check_id: string; attempt: number;
+  purpose: 'answer' | 'ask' | 'recall' | 'retest'; parent_turn_id?: number; anchor?: string };
+export type DraftRecord = DraftKey & { text: string; revision: number; cursor: number; updated_at: string };
+export type StudyBatch = Scope & Pick<PriorityQueue, 'minutes' | 'planned_minutes' | 'queue'> & {
+  goal: string; reason: string; stop_after: number; practice_available: boolean; exam_retest_card_ids: number[];
+  resume: { kind: string; target_id: number; updated_at: string } | null;
+  drafts: Omit<DraftRecord, 'course' | 'scope_id' | 'text' | 'cursor'>[];
+};
+export type RepairPath = { scope_id: string; concept_id: number; path: number[];
+  weak_ids: number[]; signals: Record<string, Record<string, number>>; planned_minutes: number; queue: PriorityQueue['queue'] };
+export type TeacherTrace = ConversationStats & Omit<RepairPath, 'queue' | 'planned_minutes'> & {
+  omitted: number; related: boolean;
+  steps: Array<{ id: number; references: Record<'core' | 'condition' | 'formula', SourceReference | null> }>;
+  questions: Array<SourceReference & { question_id: number; concept_id: number; score: number | null }>;
+};
+type HealthIssue = MaterialHealthIssue | 'empty' | 'low_density' | 'stale_draft' | 'erratum';
+export type HealthReport<C extends number | undefined = number | undefined> =
+  Omit<MaterialHealthResponse, 'concept' | 'pages'> & {
+    concept: C extends number
+      ? Omit<NonNullable<MaterialHealthResponse['concept']>, 'warnings'> & { warnings: HealthIssue[] }
+      : null;
+    summary: { readable_pages: number; empty_pages: number; low_density_pages: number; stale_drafts: number };
+    pages: Array<MaterialHealthResponse['pages'][number] & {
+      page_state: 'text' | 'empty' | 'low_density' | 'scan' | 'restricted' | 'pending_review';
+    }>;
+  };
+export type ScanReview = { course: string; id: number } & (
+  | { review: 'read' | 'retry'; offline?: boolean }
+  | { review: 'confirm' | 'reject'; draft_revision: string; text?: string; offline: true }
+);
+export type ScanResult = { id: number; status: 'pending_review' | 'confirmed' | 'rejected';
+  draft_revision: string; verified: boolean; text: string; provider: string } |
+  { code: string; warning: string; error_code: string };
+type Edition = { year: string; status: 'updated' | 'current' | 'unchecked' | 'repealed';
+  reason?: string; source: SourceReference | null; page_count: number };
+export type LegalGroups = { grouped: true; anomaly_count: number; has_more: boolean;
+  total: number; offset: number; old_syllabus: boolean;
+  items: Array<Edition & { title: string; article: string; page_id: number; editions: Edition[] }> };
+
 export const studyApi = {
+  teacherSettings: () => apiPost<TeacherSettings>('settings'),
+  teacherTools: () => apiPost<Record<string, { binary_detected: boolean; auth_status: string;
+    connection?: TeacherConnection }>>('local_tools'),
+  testTeacher: (draft: (Partial<SettingsConfig> & { api_key?: string }) | undefined, callbacks: JobStreamCallbacks<{
+    provider: string; text: string; latency_ms: number; warning: string; error_code?: string;
+    connection: TeacherConnection;
+  }>, opts?: JobStreamOptions) => startModelJob('test_teacher', { draft }, callbacks, opts),
+  sampleTrial: () => apiPost<TeacherState>('sample_trial'),
+  teacherState: (course: string, id: number) =>
+    apiPost<TeacherState | { read_only: true }>('tutor_live', { course, id, offline: true, allow_read_only: true }),
+  teacherTurn: (input: ThreadInput, callbacks: JobStreamCallbacks<TeacherResult>, opts?: JobStreamOptions) =>
+    startModelJob<TeacherResult>('tutor_live', { ...input, defer_check: input.defer_check ?? true }, callbacks, opts),
+  thread: (course: string, concept_id: number, signal?: AbortSignal) =>
+    apiPost<TutorThread>('tutor_thread', { course, concept_id }, undefined, signal),
+  draft: (key: DraftKey, change?: { revision: number; text: string; cursor?: number }) =>
+    apiPost<Scope & { draft: Omit<DraftRecord, 'scope_id'> | null }>('tutor_draft', { ...key, ...change }),
+  outlineOrder: (course: string, concept_id?: number, change?: Pick<Progression, 'order' | 'order_revision'> & { scope_id: string }) =>
+    apiPost<Scope & Progression>('outline_order', { course, concept_id, ...change }),
+  resolveSource: (course: string, reference: SourceLocator, scope_id?: string) =>
+    apiPost<SourceReference>('source_resolve', { course, scope_id, reference }),
+  studyBatch: (course: string, minutes: number, exam_reminder = true) =>
+    apiPost<StudyBatch>('study_batch', { course, minutes, exam_reminder }),
+  saveImageCard: (course: string, solution_id: number) =>
+    apiPost<TeacherImage>('vision_save', { course, solution_id }),
+  logicCanvas: (course: string, signal?: AbortSignal) =>
+    apiPost<LogicCanvasData>('logic_canvas', { course }, undefined, signal),
+  teacherTrace: (course: string, concept_id: number, scope_id?: string, signal?: AbortSignal) =>
+    apiPost<TeacherTrace>('graph', { course, concept_id, scope_id, trace: true }, undefined, signal),
+  repairPath: (course: string, concept_id: number, scope_id?: string) =>
+    apiPost<RepairPath>('graph', { course, concept_id, scope_id, trace: true, plan: 'repair' }),
+  scanReview: (input: ScanReview, callbacks: JobStreamCallbacks<ScanResult>, opts?: JobStreamOptions) =>
+    startModelJob<ScanResult>('scan_transcribe',
+      { ...input, offline: input.offline ?? (input.review === 'read') }, callbacks, opts),
+  legalGroups: (course: string, options: { anomalies_only?: boolean; offset?: number; limit?: number; concept_id?: number } = {}) =>
+    apiPost<LegalGroups>('legal_status', { course, grouped: true, ...options }),
   backupHealth: (retry = false) => apiPost<BackupHealth>('backup_health', { retry }),
   listSnapshots: () => apiPost<BackupHealth>('snapshot_list'),
   createSnapshot: () => apiPost<{ ok: true; snapshot: LocalSnapshot }>('snapshot_create'),
@@ -261,9 +455,9 @@ export const studyApi = {
   setEvergreen: (course: string, target: EvergreenTarget, evergreen: boolean) =>
     route<EvergreenResult>('/api/course/evergreen', course, { course, ...target, evergreen }),
   nodeDigest: (course: string, conceptId: number) =>
-    route<NodeDigest>('/api/course/node-digest?' + new URLSearchParams({ course, concept_id: String(conceptId) }), course),
+    route<TeacherDigest>('/api/course/node-digest?' + new URLSearchParams({ course, concept_id: String(conceptId) }), course),
   summarizeNodeDigest: (course: string, conceptId: number) =>
-    route<NodeDigest>('/api/course/node-digest/summarize', course, { course, concept_id: conceptId }),
+    route<TeacherDigest>('/api/course/node-digest/summarize', course, { course, concept_id: conceptId }),
   lanInfo: () => route<LanInfo>('/api/lan/info'),
   pairLan: (pin: string) => route<{ ok: true }>('/api/lan/pair', undefined, { pin }),
   mobileSnapshot: (course: string, timezone?: string, signal?: AbortSignal) =>
@@ -301,7 +495,7 @@ export const studyApi = {
   grade: (course: string, answer: string, options: Partial<Omit<ReviewInput, 'card_id'>> & { lang?: Lang } = {}) =>
     apiPost<PracticeState>('grade', { course, answer, ...options }),
   searchEvidence: (course: string, query: string, concept_id?: number) =>
-    apiPost<EvidenceSearch>('search_evidence', { course, query, concept_id, embedding_destination: '' }),
+    apiPost<VersionedSearch>('search_evidence', { course, query, concept_id, embedding_destination: '' }),
   exportLenses: (id?: string) => apiPost<LensBundle>('lens_export', { id }),
   importLenses: (bundle: LensBundle) => apiPost<LensImportResult>('lens_import', { bundle }),
 
@@ -327,16 +521,15 @@ export const studyApi = {
     course: string,
     input: { id: number; tag: ErrorProfileTag | null } | { concept_id: number; tag: ErrorProfileTag },
   ) => apiPost<ErrorProfileResponse>('correct_error', { course, ...input }),
-  materialHealth: (
-    course: string,
-    opts: { concept_id?: number; limit?: number; offset?: number; issue?: MaterialHealthIssue } = {},
-  ) => apiPost<MaterialHealthResponse>('material_health', { course, ...opts }),
+  materialHealth: <C extends number | undefined = undefined>(
+    course: string, opts: { concept_id?: C; limit?: number; offset?: number; issue?: HealthIssue } = {},
+  ) => apiPost<HealthReport<C>>('material_health', { course, ...opts }),
   courseErratum: (course: string, input: CourseErratumInput) =>
     apiPost<CourseErratumResponse>('course_erratum', { course, ...input }),
   providerPresets: (opts: { api_key?: string; preset?: string } = {}) =>
     apiPost<ProviderPresetsResponse>('provider_presets', opts),
   configureProvider: (input: ConfigureProviderInput) =>
-    apiPost<SettingsConfig>('configure_provider', { ...input }),
+    apiPost<TeacherSettings>('configure_provider', { ...input }),
 };
 
 export async function fetchPagePreview(
@@ -403,11 +596,11 @@ export async function uploadMedia(course: string, file: Blob): Promise<MediaItem
 }
 
 export interface JobStreamCallbacks<T> {
-  onStatus?: (frame: JobStatus) => void;
+  onStatus?: (frame: JobStatus & { after_operation_id?: string }) => void;
   onRunning?: () => void;
   onPaused?: (progress?: JobProgress) => void;
   onProgress?: (progress: JobProgress, state: 'running' | 'paused') => void;
-  onDelta?: (delta: string) => void;
+  onDelta?: (delta: string, replace?: boolean) => void;
   onDone?: (result: T) => void;
   onCancelled?: () => void;
   onError?: (err: Error, result?: T) => void;
@@ -416,12 +609,15 @@ export interface JobStreamCallbacks<T> {
 export interface JobStreamOptions {
   isIndexJob?: boolean;
   existingJob?: string;
+  operationId?: string;
+  onPending?: (handle: JobHandle) => void;
   signal?: AbortSignal;
   course?: string;
 }
 
 export interface JobHandle {
   jobId: string;
+  operationId?: string;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   cancel: () => Promise<void>;
@@ -435,7 +631,7 @@ type JobSnapshot<T> = Exclude<JobFrame<T>, { delta: string }> & {
 
 export async function pollJob<T = Record<string, unknown>>(jobId: string, signal?: AbortSignal) {
   const snap = await request<JobSnapshot<T>>('poll', { job: jobId }, true, signal);
-  if (snap.state === 'done') clearStudyCache();
+  if (snap.state === 'done' || snap.state === 'completed') clearStudyCache();
   return snap;
 }
 
@@ -446,12 +642,68 @@ export async function startModelJob<T = Record<string, unknown>>(
   opts?: JobStreamOptions,
 ): Promise<JobHandle> {
   opts?.signal?.throwIfAborted();
-  // Keep the start response even when aborted in flight. We need its id to
-  // cancel the server job, and must never retry this POST.
-  const jobId = opts?.existingJob ?? (await apiPost<{ job: string }>('start', { task, ...params })).job;
-  return attachJobStream<T>(jobId, callbacks, {
-    ...opts, course: typeof params.course === 'string' ? params.course : opts?.course,
+  const course = typeof params.course === 'string' ? params.course : opts?.course;
+  if (opts?.existingJob) return attachJobStream<T>(opts.existingJob, callbacks, { ...opts, course });
+  const id = opts?.operationId ?? (typeof params.operation_id === 'string' ? params.operation_id : operationId());
+  traceOperation(id, 'start');
+  let detached = false;
+  let accepted: JobHandle | undefined;
+  const wait = async () => { throw new Error('等待任务受理 / Waiting for acceptance'); };
+  opts?.onPending?.({
+    operationId: id, jobId: id, pause: wait, resume: wait,
+    close() { detached = true; accepted?.close(); },
+    async cancel() {
+      if (accepted) return accepted.cancel();
+      const receipt = await apiPost<JobFrame<T>>('cancel', { operation_id: id });
+      // The start receipt and stream own completion, even for a job that
+      // finished before the start reply reached this view.
+      if (!detached && !opts.signal?.aborted && 'state' in receipt &&
+          (receipt.state === 'cancel_requested' || receipt.state === 'committing')) {
+        callbacks.onStatus?.(receipt);
+      }
+    },
   });
+  type Ticket = { job: string; operation_id?: string; state?: string };
+  let ticket: Ticket;
+  try {
+    // Losing the receipt must never trigger another start or cancel.
+    ticket = await apiPost<Ticket>('start', { task, ...params, operation_id: id });
+  } catch (error) {
+    if (error instanceof ApiError || opts?.signal?.aborted || detached) {
+      traceOperation(id, opts?.signal?.aborted || detached ? 'detached' : 'failed');
+      throw error;
+    }
+    // A network process restart can lose both the start reply and the first
+    // lookup. Retry only that idempotent lookup, never the submitted payload.
+    for (let attempt = 0; ; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
+      if (opts?.signal?.aborted || detached) {
+        traceOperation(id, 'detached');
+        throw error;
+      }
+      try {
+        ticket = await apiPost<Ticket>('poll', { operation_id: id, cursor: 0 }, undefined, opts?.signal);
+        break;
+      } catch (lookup) {
+        if (attempt === 3 || opts?.signal?.aborted || detached ||
+            (lookup instanceof ApiError && lookup.status < 500)) {
+          traceOperation(id, 'detached');
+          throw error;
+        }
+      }
+    }
+  }
+  if (!ticket.job) {
+    traceOperation(id, 'failed');
+    throw new Error('Missing job receipt');
+  }
+  if (ticket.operation_id && ticket.operation_id !== id) traceOperation(id, 'detached');
+  const actual = ticket.operation_id || id;
+  traceOperation(actual, 'accepted');
+  accepted = attachJobStream<T>(ticket.job, callbacks, {
+    ...opts, course, operationId: actual, signal: detached ? AbortSignal.abort() : opts?.signal,
+  });
+  return accepted;
 }
 
 export async function startDoctorJob<T = DoctorResult>(
@@ -473,6 +725,21 @@ export async function startDoctorJob<T = DoctorResult>(
   return attachJobStream<T>(jobId, callbacks, opts);
 }
 
+// HTTP/1.1 browsers typically allow six same-origin connections. Reserve
+// capacity for control requests without changing or limiting model work.
+let openStreams = 0;
+const MAX_STREAMS = 4;
+let activePolls = 0;
+const waitingPolls = new Set<() => void>();
+
+function resumePolls() {
+  while (openStreams + activePolls < MAX_STREAMS + 1 && waitingPolls.size) {
+    const next = waitingPolls.values().next().value!;
+    waitingPolls.delete(next);
+    next();
+  }
+}
+
 export function attachJobStream<T = Record<string, unknown>>(
   jobId: string,
   callbacks: JobStreamCallbacks<T>,
@@ -480,31 +747,45 @@ export function attachJobStream<T = Record<string, unknown>>(
 ): JobHandle {
   let source: EventSource | undefined;
   let closed = false;
+  let cursor = 0;
+  let stopping: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const polling = new AbortController();
 
-  function close() {
+  function releaseStream() {
+    if (!source) return;
+    source.close();
+    source = undefined;
+    openStreams--;
+    resumePolls();
+  }
+
+  function finish(phase: 'detached' | 'completed' | 'failed' | 'cancelled') {
     if (closed) return;
     closed = true;
-    source?.close();
-    source = undefined;
+    traceOperation(opts.operationId, phase);
+    releaseStream();
     clearTimeout(timer);
+    waitingPolls.delete(startPoll);
     polling.abort();
-    opts.signal?.removeEventListener('abort', abort);
+    opts.signal?.removeEventListener('abort', close);
   }
+
+  function close() { finish('detached'); }
 
   async function cancel() {
     if (closed) return;
-    close();
-    const stop = apiPost('cancel', { job: jobId });
-    callbacks.onCancelled?.();
-    await stop;
+    stopping ??= apiPost<JobFrame<T>>('cancel', { job: jobId }).then(frame => {
+      // Cancellation is only a receipt until a terminal state arrives.
+      if ('state' in frame && (frame.state === 'completed' || frame.state === 'done') && !('result' in frame)) return;
+      receive(frame);
+    }).finally(() => { stopping = undefined; });
+    await stopping;
   }
-  function abort() { void cancel().catch(() => {}); }
 
   function fail(error: unknown, result?: T) {
     if (closed) return;
-    close();
+    finish('failed');
     const err = error instanceof Error ? error : new Error(String(error));
     if (err instanceof ApiError && err.isExamLocked) maybeNotifyExamLocked(423, err.payload, opts.course);
     callbacks.onError?.(err, result);
@@ -512,39 +793,64 @@ export function attachJobStream<T = Record<string, unknown>>(
 
   function receive(frame: JobFrame<T>) {
     if (closed) return;
-    if ('delta' in frame) {
+    if (frame.delta !== undefined) {
       if (typeof frame.delta !== 'string') throw new Error('Invalid delta');
-      callbacks.onDelta?.(frame.delta);
-    } else if (frame.state === 'cancelled') {
-      close();
+      if (frame.cursor === undefined || frame.cursor > cursor) {
+        if (frame.cursor !== undefined) cursor = frame.cursor;
+        callbacks.onDelta?.(frame.delta, frame.snapshot);
+      }
+    }
+    if (!('state' in frame)) {
+      if (frame.delta === undefined) throw new Error('Missing job state');
+      return;
+    }
+    if (frame.state === 'cancelled') {
+      finish('cancelled');
       callbacks.onCancelled?.();
-    } else if (frame.state === 'done') {
+    } else if (frame.state === 'done' || frame.state === 'completed' || frame.state === 'failed') {
       clearStudyCache(opts.course);
-      const reason = frame.error || (frame.result as { error?: string } | null)?.error;
+      const reason = frame.error || (frame.result as { error?: string } | null)?.error ||
+        (frame.state === 'failed' ? 'Job failed' : undefined);
       if (reason) {
         fail(new ApiError(reason, reason === 'exam_locked' ? 423 : 500, frame.result), frame.result);
         return;
       }
-      close();
+      finish('completed');
       callbacks.onDone?.(frame.result);
-    } else if (frame.state === 'running' || frame.state === 'paused') {
+    } else if (frame.state === 'running' || frame.state === 'paused' ||
+               frame.state === 'accepted' || frame.state === 'cancel_requested' || frame.state === 'committing') {
       callbacks.onStatus?.(frame);
-      if (frame.progress) callbacks.onProgress?.(frame.progress, frame.state);
-      if (frame.state === 'running') callbacks.onRunning?.();
-      else callbacks.onPaused?.(frame.progress);
+      const paused = frame.state === 'paused' || frame.paused;
+      if (frame.progress) callbacks.onProgress?.(frame.progress, paused ? 'paused' : 'running');
+      if (paused) callbacks.onPaused?.(frame.progress);
+      else if (frame.state === 'running' && !frame.pause_requested) callbacks.onRunning?.();
     } else throw new Error('Invalid job state');
   }
 
-  // Poll the same job only. Reopening the EventSource would replay deltas.
-  async function poll(failures = 0) {
+  // Reserve a control slot even when multiple long streams fail together.
+  let failures = 0;
+  function poll() {
+    if (closed) return;
+    waitingPolls.add(startPoll);
+    resumePolls();
+  }
+  function startPoll() {
+    activePolls++;
+    void pollOnce().finally(() => {
+      activePolls--;
+      resumePolls();
+    });
+  }
+  async function pollOnce() {
     if (closed) return;
     let snap;
     try {
-      snap = await request<JobSnapshot<T>>('poll', { job: jobId }, true, polling.signal);
+      snap = await request<JobSnapshot<T>>('poll', { job: jobId, cursor }, true, polling.signal);
+      failures = 0;
     } catch (error) {
       if (closed) return;
       if (failures >= 3 || (error instanceof ApiError && error.status < 500)) return fail(error);
-      timer = setTimeout(() => void poll(failures + 1), 500 * 2 ** failures);
+      timer = setTimeout(poll, 500 * 2 ** failures++);
       return;
     }
     try { receive(snap); }
@@ -556,40 +862,42 @@ export function attachJobStream<T = Record<string, unknown>>(
     if (closed || !source) return;
     const data = (event as MessageEvent).data;
     if (event.type === 'error' && !data) {
-      source.close();
-      source = undefined;
+      releaseStream();
       void poll();
       return;
     }
     try {
       const frame = JSON.parse(data);
       if (event.type === 'error' && frame.state !== 'cancelled') {
-        frame.state = 'done';
+        frame.state = 'failed';
         frame.error ||= frame.result?.error || 'Job failed';
       }
       receive(frame);
     } catch (error) { fail(error); }
   }
 
-  if (opts.signal?.aborted) abort();
+  if (opts.signal?.aborted) close();
   else {
-    opts.signal?.addEventListener('abort', abort, { once: true });
+    opts.signal?.addEventListener('abort', close, { once: true });
     try {
-      source = new EventSource(`/events/${encodeURIComponent(jobId)}?format=sse`);
-      for (const type of ['status', 'delta', 'done', 'error', 'message']) {
-        source.addEventListener(type, message);
+      if (openStreams >= MAX_STREAMS || openStreams + activePolls >= MAX_STREAMS + 1) poll();
+      else {
+        source = new EventSource(`/events/${encodeURIComponent(jobId)}?format=sse&cursor=0`);
+        openStreams++;
+        for (const type of ['status', 'delta', 'done', 'error', 'message']) {
+          source.addEventListener(type, message);
+        }
       }
     } catch {
-      source?.close();
-      source = undefined;
+      releaseStream();
       void poll();
     }
   }
 
   return {
-    jobId, close, cancel,
-    pause: async () => { await apiPost('pause', { job: jobId }); },
-    resume: async () => { await apiPost('resume', { job: jobId }); },
+    jobId, operationId: opts.operationId, close, cancel,
+    pause: async () => { receive(await apiPost<JobFrame<T>>('pause', { job: jobId })); },
+    resume: async () => { receive(await apiPost<JobFrame<T>>('resume', { job: jobId })); },
   };
 }
 
@@ -613,6 +921,9 @@ export class MockSaveQueue {
   private revision: number;
   private failedItems = new Map<number, string>();
   private lastPayloads = new Map<number, MockSavePayload>();
+  private frozen = false;
+  private saving = new AbortController();
+  private queued = new Map<number, MockSavePayload>();
 
   constructor(initialRevision: number) {
     this.revision = initialRevision;
@@ -626,6 +937,22 @@ export class MockSaveQueue {
     return this.revision;
   }
 
+  hasQueuedEdit(itemId: number) {
+    return this.queued.has(itemId);
+  }
+
+  freeze() {
+    // The receipt may have been lost. Only a fresh mock_get can decide which
+    // revision was accepted, so never wait for this fetch before settlement.
+    this.frozen = true;
+    this.saving.abort();
+  }
+
+  restore(payload: MockSavePayload, message: string) {
+    this.lastPayloads.set(payload.item_id, payload);
+    this.failedItems.set(payload.item_id, message);
+  }
+
   hasFailedItems(): boolean {
     return this.failedItems.size > 0;
   }
@@ -636,34 +963,47 @@ export class MockSaveQueue {
 
   enqueue(
     payload: MockSavePayload,
-    onSynced?: (rev: number) => void,
+    onSynced?: (rev: number, saved: MockSavePayload) => void,
     onError?: (err: Error, itemId: number) => void,
   ): Promise<boolean> {
+    if (this.frozen) return Promise.resolve(false);
     const merged: MockSavePayload = {
       ...(this.lastPayloads.get(payload.item_id) ?? {}),
       ...payload,
     };
     this.lastPayloads.set(payload.item_id, merged);
+    // Preserve the leading request, merging subsequent keystrokes while
+    // that request is in flight. All callers await the same final receipt.
+    const queued = this.queued.get(payload.item_id);
+    if (queued && payload.student_answer !== undefined && queued.student_answer !== undefined) {
+      Object.assign(queued, payload);
+      return this.chain;
+    }
+    const outgoing = { ...payload };
+    this.queued.set(payload.item_id, outgoing);
 
     const next = this.chain.then(async () => {
+      if (this.queued.get(payload.item_id) === outgoing) this.queued.delete(payload.item_id);
+      if (this.frozen) return false;
       try {
         // A later partial save (for example, toggling a flag) must not erase
         // an earlier failed answer. Replay that item's draft through this edit.
-        const contents = this.failedItems.has(payload.item_id) ? merged : payload;
+        const contents = this.failedItems.has(payload.item_id) ? { ...merged, ...outgoing } : outgoing;
         const res = await apiPost<{ exam_id: number; item_id: number; revision: number }>(
           'mock_save',
           { ...contents, revision: this.revision },
+          undefined, this.saving.signal,
         );
         if (res?.exam_id !== payload.exam_id || res.item_id !== payload.item_id ||
             res.revision !== this.revision + 1) throw new Error('Unexpected exam revision');
         this.revision = res.revision;
         this.failedItems.delete(payload.item_id);
-        onSynced?.(res.revision);
+        onSynced?.(res.revision, contents);
         return true;
       } catch (err) {
         const e = err instanceof Error ? err : new Error(String(err));
         this.failedItems.set(payload.item_id, e.message);
-        onError?.(e, payload.item_id);
+        if (!this.frozen) onError?.(e, payload.item_id);
         return false;
       }
     });
@@ -672,7 +1012,7 @@ export class MockSaveQueue {
   }
 
   async retryFailed(
-    onSynced?: (rev: number) => void,
+    onSynced?: (rev: number, saved: MockSavePayload) => void,
     onError?: (err: Error, itemId: number) => void,
   ): Promise<{ ok: boolean; failedItemIds: number[] }> {
     const ids = Array.from(this.failedItems.keys());

@@ -8,7 +8,7 @@ import json
 import re
 
 from . import content_hygiene as hygiene
-from . import drill_filters, engine, mastery, priority, rubric
+from . import conversation, drill_filters, engine, mastery, priority, rubric, source_refs
 
 MAX_STEPS = 6
 MAX_QUESTIONS = 6
@@ -83,10 +83,10 @@ def mistake_topics(db, course):
     ]
 
 
-def _default_topic(db, course, nodes, counts):
-    mistakes = mistake_topics(db, course)
-    if mistakes:
-        return mistakes[0]
+def _default_topic(nodes, counts, mistakes):
+    for cid in mistakes:
+        if cid in counts:
+            return cid
 
     def rank(cid):
         return (
@@ -157,19 +157,18 @@ def clues(db, course, cid, title, protected):
     best, best_score = dict(formula=None, condition=None, core=None), 0
     fallback = None
     for page in db.execute(
-        """SELECT p.id page_id,p.filename,p.num,p.title,
-                  substr(p.anchor,1,240) anchor,
-                  substr(p.body,1,8192) body
+        """SELECT p.id page_id,p.filename,p.num,p.title,p.anchor,p.body,p.ocr
            FROM concept_pages cp JOIN active_pages p ON p.id=cp.page_id
            WHERE cp.concept_id=? AND p.course=?
              AND NOT EXISTS(SELECT 1 FROM paper_sealed ps WHERE ps.page_id=p.id)
-           ORDER BY cp.position,p.id LIMIT 12""",
+           ORDER BY cp.position,p.id""",
         (cid, course),
     ):
         if page["page_id"] in protected:
             continue
         filename = re.split(r"[/\\]", page["filename"])[-1]
-        body = hygiene.without_citations(hygiene.clean(page["body"], mark_headings=True), filename)
+        raw = "" if page["ocr"] else source_refs.public_body(page)
+        body = hygiene.without_citations(hygiene.clean(raw, mark_headings=True), filename)
         has_text = any(not hygiene.empty_page(line) for line in body.splitlines())
         if fallback is None or fallback["quote"] == hygiene.EMPTY_PAGE and has_text:
             fallback = _source(page, hygiene.LOW_CONFIDENCE if has_text else hygiene.EMPTY_PAGE)
@@ -220,7 +219,13 @@ def clues(db, course, cid, title, protected):
                 break
     if not best_score:
         best["core"] = fallback
-    return best
+    # Preserve the legacy three-field display shape. The corresponding source
+    # reference is verified against the untouched page, not the display text.
+    refs = {
+        key: source_refs.bind(db, course, clue) if clue else None
+        for key, clue in best.items()
+    }
+    return dict(best, references=refs)
 
 
 def _questions(db, course, path, focus):
@@ -235,7 +240,7 @@ def _questions(db, course, path, focus):
         f"""WITH reviews AS (
             SELECT s.question_id, {drill_filters.RED} red,l.mistake_tag,l.attempt_id,
                    row_number() OVER (PARTITION BY s.question_id
-                       ORDER BY l.review_time_ms DESC,l.id DESC) seq
+                       ORDER BY l.review_time_ms DESC,l.event_order DESC,l.id DESC) seq
             FROM available_cards s JOIN review_logs l ON l.id={drill_filters.latest_review("s")}
             WHERE s.course=? AND s.question_id IS NOT NULL
         ), facts AS (
@@ -259,7 +264,7 @@ def _questions(db, course, path, focus):
             WHERE q.course=? AND q.parent IS NULL AND {_OWNED}
         ), ranked AS (
             SELECT *,row_number() OVER (PARTITION BY missed,kind
-                ORDER BY position DESC,question_id=? DESC,points DESC,question_id) AS pos FROM facts
+                ORDER BY question_id=? DESC,position DESC,points DESC,question_id) AS pos FROM facts
         )
         SELECT r.*,p.filename,p.num,substr(q.stem,1,320) stem
         FROM ranked r JOIN questions q ON q.id=r.question_id JOIN pages p ON p.id=r.page_id
@@ -306,10 +311,11 @@ def _plan(db, course, args, path):
             (json.dumps(path), course),
         )
     )
+    members = set(path)
     tasks = [
         task
         for task in work
-        if task.concept_id in path
+        if task.concept_id in members
         and (
             task.question_id is None or owners.get(task.question_id) == task.concept_id
         )
@@ -328,28 +334,34 @@ def _plan(db, course, args, path):
     return dict(queue=queue, planned_minutes=sum(t["minutes"] for t in queue))
 
 
-def trace(db, course, args, scope_id, rows, topology, counts):
+def trace(db, course, args, scope_id, rows, topology, counts, mistakes):
     if "scope_id" in args and args["scope_id"] != scope_id:
         raise LookupError("Course replaced")
     nodes = {row["id"]: row for row in rows}
     if "concept_id" in args:
         target = args["concept_id"]
     elif not nodes:
-        return dict(scope_id=scope_id, steps=[], questions=[], omitted=0)
+        return dict(scope_id=scope_id, steps=[], questions=[], omitted=0, path=[], weak_ids=[])
     else:
-        target = _default_topic(db, course, nodes, counts)
+        target = _default_topic(nodes, counts, mistakes)
     chain = _path(nodes, topology, counts, target, args.get("via"))
     related = _related_topic(db, course, nodes, target) if len(chain) == 1 else None
     if related is not None:
         chain.insert(0, related)
-    # Keep the root and the part closest to the exercise in long courses.
-    path = chain if len(chain) <= MAX_STEPS else [chain[0], *chain[1 - MAX_STEPS :]]
+    basis = dict(
+        scope_id=scope_id, concept_id=target, path=chain,
+        weak_ids=[cid for cid in chain if cid in counts],
+        signals={str(cid): counts[cid] for cid in chain if cid in counts},
+    )
     if "plan" in args:
-        return dict(scope_id=scope_id, **_plan(db, course, args, path))
+        return dict(basis, **_plan(db, course, args, chain))
+    # Collapse only the expensive visible cards. The plan, retry lookup and
+    # missed-exercise evidence always use the entire prerequisite path.
+    path = chain if len(chain) <= MAX_STEPS else [chain[0], *chain[1 - MAX_STEPS :]]
     from .verification import Pool
 
     pool = Pool(db, course)
-    questions = _questions(db, course, path, args.get("question_id"))
+    questions = _questions(db, course, chain, args.get("question_id"))
     visible = []
     for item in questions:
         qid = item["question_id"]
@@ -361,10 +373,11 @@ def trace(db, course, args, scope_id, rows, topology, counts):
             if qid != args.get("question_id") or item["score"] is None:
                 continue
             item["quote"] = ""
-        visible.append(item)
+        visible.append(source_refs.bind(db, course, item, pool=pool))
+    summary = conversation.summaries(db, course, scope_id, target)
     return dict(
-        scope_id=scope_id,
-        concept_id=target,
+        basis,
+        **summary.get(target, conversation.empty(scope_id, target)),
         related=related is not None,
         omitted=len(chain) - len(path),
         steps=[

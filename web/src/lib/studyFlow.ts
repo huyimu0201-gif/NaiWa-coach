@@ -14,9 +14,25 @@ export function planCheckpoint(plan: PracticeFocusPlan | null | undefined, state
   return { ...plan, ready: state.step >= (plan.firstStepOnly ? 2 : 5) };
 }
 
+export function isImeEvent(
+  event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'> | ReactKeyboardEvent,
+): boolean {
+  const native = 'nativeEvent' in event ? event.nativeEvent : event;
+  return Boolean(
+    native?.isComposing ||
+    ('isComposing' in event && (event as KeyboardEvent).isComposing) ||
+    event.keyCode === 229 ||
+    native?.keyCode === 229,
+  );
+}
+
+export function escapeKey(event: ReactKeyboardEvent | KeyboardEvent): boolean {
+  return event.key === 'Escape' && !event.defaultPrevented && !isImeEvent(event);
+}
+
 export function submitKey(event: ReactKeyboardEvent, multiline = true) {
   return event.key === 'Enter' && !event.defaultPrevented && !event.repeat &&
-    !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.altKey && !event.shiftKey &&
+    !isImeEvent(event) && !event.altKey && !event.shiftKey &&
     (!multiline || event.metaKey || event.ctrlKey);
 }
 

@@ -82,7 +82,11 @@ def _normalize(raw, mime):
 
 
 def _store(db, course, raw, mime=None):
-    data, mime, width, height = _normalize(raw, mime)
+    return store_normalized(db, course, _normalize(raw, mime))
+
+
+def store_normalized(db, course, image):
+    data, mime, width, height = image
     digest = sha256(data).hexdigest()
     db.execute(
         """INSERT OR IGNORE INTO media(course,digest,mime,width,height,content)

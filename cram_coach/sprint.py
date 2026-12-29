@@ -1,9 +1,10 @@
 """Read-only dashboards. Never materialize a card back or solution in a dashboard."""
 
 from datetime import datetime, UTC
+import json
 from math import ceil, floor, log1p
 
-from . import course_cache, mastery, mock_exam, priority, srs
+from . import course_cache, mastery, mock_exam, priority, srs, study_cards
 from .graph import weak_chains
 from .drill_filters import RED, latest_review
 
@@ -205,9 +206,24 @@ def _dashboard(db, course, now, cram_24h_mode, zone):
                 order={} if stats["due_count"] < 2 else None,
             )
         ]
+        # Read the version with the visible card in this same snapshot.
+        # Do not send card faces, masks or source text to the dashboard.
+        versioned = {c["id"]: c for c in cards if c["card_type"] in study_cards.KINDS}
+        if versioned:
+            scope = study_cards.scope(db, course)
+            for cid, version in db.execute(
+                """SELECT card_id,version FROM visible_card_anchors
+                   WHERE card_id IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(versioned)),),
+            ):
+                versioned[cid].update(scope_id=scope, card_version=version)
         weak = srs._radar(db, course)["weak_points"][:5]
         last = db.execute(
-            "SELECT kind,target_id,updated_at FROM study_resume WHERE course=?",
+            """SELECT kind,target_id,updated_at FROM study_resume WHERE course=?
+               AND (kind!='tutor' OR EXISTS (
+                 SELECT 1 FROM tutor_sessions t JOIN concepts c ON c.id=t.concept_id
+                 WHERE t.id=study_resume.target_id AND t.course=study_resume.course
+                   AND c.course=t.course AND c.active))""",
             (course,),
         ).fetchone()
         if last:
@@ -216,8 +232,9 @@ def _dashboard(db, course, now, cram_24h_mode, zone):
             resume = dict(kind="practice", target_id=row["current"], updated_at=None)
         else:
             session = db.execute(
-                """SELECT 'tutor' kind,id target_id,updated_at FROM tutor_sessions
-                WHERE course=? ORDER BY updated_at DESC,id DESC LIMIT 1""",
+                """SELECT 'tutor' kind,t.id target_id,t.updated_at FROM tutor_sessions t
+                   JOIN concepts c ON c.id=t.concept_id AND c.course=t.course AND c.active
+                   WHERE t.course=? ORDER BY t.updated_at DESC,t.id DESC LIMIT 1""",
                 (course,),
             ).fetchone()
             if session:

@@ -160,7 +160,7 @@ def test_job(api, monkeypatch):
     )
     key = post("start", task="test")["job"]
     assert post("poll", job=key)["state"] == "running"
-    assert post("cancel", job=key)["state"] == "cancelled"
+    assert post("cancel", job=key)["state"] == "cancel_requested"
 
 
 def test_local_boundary(api):

@@ -26,6 +26,7 @@ import { isMotionReduced } from '@/lib/prismMotion';
 import type { GraphNodeData, GraphResponse } from '@/lib/types';
 import { labels } from '@/lib/graphTrace';
 import { toast } from '@/components/ui/sonner';
+import { LogicCanvas, type LogicCanvasProps } from './LogicCanvas';
 
 type Open = (id: number) => void;
 export type FocusRole = 'prereq' | 'focus' | 'dependent' | 'overview';
@@ -971,21 +972,23 @@ function MindMapViewportSync({ fitCounter }: { fitCounter: number }) {
   return null;
 }
 
-export interface ChapterMindMapProps {
-  graph: GraphResponse;
-  course: string;
-  zh: boolean;
-  onOpenLesson: Open;
-  archived?: boolean;
+// Keep the chapter outline and its Markdown / PNG exports within the same
+// history mode, so neither the navigation lanes nor old history entries change.
+export function ChapterMindMap({ graph, ...props }: Omit<LogicCanvasProps, 'showTree'> & { graph: GraphResponse }) {
+  const [tree, setTree] = useState(false);
+  return tree
+    ? <ChapterTree graph={graph} {...props} showLogic={() => setTree(false)} />
+    : <LogicCanvas {...props} showTree={() => setTree(true)} />;
 }
 
-export function ChapterMindMap({
+function ChapterTree({
   graph,
   course,
   zh,
   onOpenLesson,
+  showLogic,
   archived = false,
-}: ChapterMindMapProps) {
+}: Pick<LogicCanvasProps, 'course' | 'zh' | 'onOpenLesson' | 'archived'> & { graph: GraphResponse; showLogic: () => void }) {
   const allChapters = useMemo(() => groupChapters(graph, zh).map((g) => g.key), [graph, zh]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(defaultExpandedChapters(graph)));
   const [fitCounter, setFitCounter] = useState(0);
@@ -1072,6 +1075,9 @@ export function ChapterMindMap({
           </span>
         </div>
         <div className="nw-actions nw-mindmap-actions">
+          <button type="button" className="nw-btn" onClick={showLogic}>
+            {zh ? '返回逻辑画布' : 'Back to logic canvas'}
+          </button>
           <button type="button" className="nw-btn" data-testid="mindmap-expand-all" onClick={expandAll}>
             {zh ? '展开全部' : 'Expand all'}
           </button>

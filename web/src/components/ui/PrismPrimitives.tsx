@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { createFrameTask, gateCssMotion } from '@/lib/frameClock';
 import { isMotionReduced, isWindowBlurred } from '@/lib/prismMotion';
 import { emitLightboxOpen, useOverlayLayer } from '@/lib/overlayStack';
+import { useDialogFocus } from '@/lib/dialogFocus';
 import type { Lang } from '@/lib/types';
 
 /* 1. Breathing Orb (.prism-orb) */
@@ -248,15 +249,14 @@ export function PrismImageLightbox({
 }) {
   const [zoomed, setZoomed] = useState(false);
   const { zClass } = useOverlayLayer('global-lightbox', 'lightbox', Boolean(src), onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialog, Boolean(src));
 
   useEffect(() => {
     setZoomed(false);
     if (src) {
       // V5-09: Force-close all hover/selection popovers immediately on lightbox open.
       emitLightboxOpen();
-      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
     }
   }, [src]);
 
@@ -275,6 +275,7 @@ export function PrismImageLightbox({
             onClick={onClose}
           />
           <motion.div
+            ref={dialog} role="dialog" aria-modal="true" aria-label={alt || (lang === 'zh' ? '图片预览' : 'Image preview')}
             initial={{ opacity: 0, scale: 0.94 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}

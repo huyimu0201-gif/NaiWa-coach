@@ -21,6 +21,7 @@ def available(data):
         except (cli.Failed, OSError, ValueError, RuntimeError):
             found = False
         results[name] = dict(
+            binary_detected=found,
             installed=found,
             available=found,
             verified=False,
@@ -53,6 +54,7 @@ def available(data):
                     providers.infer_model_capabilities(name, provider="ollama")
                 )
     results["ollama"] = dict(
+        binary_detected=bool(cli.find_launcher("ollama")),
         installed=isinstance(tags, list) or bool(cli.find_launcher("ollama")),
         running=isinstance(tags, list),
         embedding_models=embedding_models,
@@ -63,6 +65,15 @@ def available(data):
         security="仅查询回环地址的本地模型列表",
         **providers.model_summary(models),
     )
+    route = providers._route(settings, "tutor_live", False)
+    label = "ollama" if route[0] == "local" else route[0]
+    if label in results:
+        current = results[label]
+        state = providers.readiness.status(data, db.config(data), settings, route,
+                                           detected=current["binary_detected"])
+        current.update(connection=state)
+        if state["last_error"] in {"auth", "not_signed_in"}:
+            current["auth_status"] = "unauthenticated"
     return results
 
 

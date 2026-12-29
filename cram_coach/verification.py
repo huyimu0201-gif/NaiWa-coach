@@ -11,9 +11,19 @@ from hashlib import sha256
 import json
 import re
 import secrets
+from types import SimpleNamespace
 from unicodedata import normalize
 
-from . import engine, learning_evidence as evidence, mastery, question_quality
+from . import engine, learning_evidence as evidence, mastery, question_quality, rubric
+
+
+class StaleCheck(ValueError):
+    """A changed source invalidates the ticket without grading the learner."""
+
+
+class ConsumedCheck(LookupError):
+    """Never disclose whether a supplied ticket belongs to another course."""
+
 
 ACTIONS = {
     "verification_start",
@@ -275,6 +285,25 @@ def _format(row):
     return "short"
 
 
+def teaching_pool(db, course):
+    """Cache only visibility metadata. Never retain student text or answer keys."""
+    from . import course_cache
+
+    def project():
+        bank = Pool(db, course)
+        return dict(
+            held=sorted(bank.held), rejected=sorted(bank.rejected), pages=sorted(bank.pages),
+            conflicts=sorted(bank.conflicts), ambiguous=sorted(bank.ambiguous),
+            protected=sorted(bank.protected), types=list(bank.types.items()),
+        )
+
+    projection = course_cache.snapshot(db, course, "bank.teaching", (), project)
+    return SimpleNamespace(
+        types=dict(projection["types"]),
+        **{k: frozenset(v) for k, v in projection.items() if k != "types"},
+    )
+
+
 class Pool:
     """Never expose a reserved stem through a duplicate, another topic or a mixed page."""
 
@@ -314,7 +343,7 @@ class Pool:
                 self.rejected.add(row["id"])
                 self.invalid_pages.add(row["page_id"])
                 continue
-            answer = engine.reference(row)[0].strip()
+            answer = (row["answer"] or "").strip()
             if not answer:
                 continue
             calc = engine.arithmetic(row["stem"])
@@ -417,6 +446,10 @@ def enrich(db, course, nodes, pool=None):
     for node in nodes:
         cid = node["id"]
         node.update(states.get(cid, evidence.EMPTY_STATE))
+        if node.get("pending_verification"):
+            node["verified_mastery"] = False
+            if node.get("mastery_level") == 5:
+                node["mastery_level"] = 4
         node.update(
             knowledge_type=pool.types.get(cid)
             or knowledge_type(node["title"], _sample(db, cid)),
@@ -551,22 +584,51 @@ def _blind(db, pool, args):
 
 
 def _blind_start(question, rule, response):
-    from . import rubric, stepwise
+    from . import stepwise
 
-    if stepwise._STUCK.search(response):
-        return False
-    lesson = {"question": question, "rule": rule or ""}
-    if engine.arithmetic(question["stem"]) and re.search(r"\d", response):
-        # A pair of copied operands is not a setup without a chosen operation.
-        text = rubric._clean(response)
-        explicit = re.search(r"\d\s*[+*/-]\s*\d", text)
-        return stepwise._setup(lesson, response) and (
-            bool(explicit) or stepwise._formula(lesson, response)
+    return stepwise.verified_start(dict(question), rule or "", response)
+
+
+def coverage_gaps(db, course, cid, source, question, *, before_attempt=None):
+    """Return uncovered rubric positions, never disclose hidden reference text.
+
+    A single-point variant can exercise a gap but cannot verify all the
+    conditions on its parent. Also keep the last unresolved multi-part checks
+    on this topic until their missing conditions are independently reproduced.
+    """
+    def points(row):
+        return rubric.exam_points(engine.points(row["answer"] or ""))
+
+    demonstrated = {p["reference"] for p in points(question)}
+    gaps = set()
+    required = points(source)
+    if len(required) > 1:
+        for p in required:
+            if p["reference"] not in demonstrated:
+                gaps.add((source["id"], p["number"]))
+    previous = db.execute(
+        """WITH latest AS (
+            SELECT a.qid, max(a.id) aid FROM attempts a
+            JOIN active_questions q ON q.course=a.course AND q.id=a.qid
+            JOIN concept_pages cp ON cp.page_id=q.page_id
+            WHERE a.course=? AND cp.concept_id=? AND (q.concept_id IS NULL OR q.concept_id=?)
+              AND (? IS NULL OR a.id<?)
+            GROUP BY a.qid
         )
-    normalized = rubric._clean(response)
-    if normalized in {rubric._clean(question[key]) for key in ("stem", "options")}:
-        return False
-    return stepwise._setup(lesson, response) or stepwise._formula(lesson, response)
+        SELECT q.id,q.answer,a.response,a.uncertain,a.assisted
+        FROM latest l JOIN attempts a ON a.id=l.aid JOIN questions q ON q.id=l.qid
+        WHERE a.score<100 OR a.assisted OR a.uncertain""",
+        (course, cid, cid, before_attempt, before_attempt),
+    )
+    for row in previous:
+        parts = engine.points(row["answer"] or "")
+        if len(parts) <= 1:
+            continue
+        marks = rubric.checkpoints(parts, row["response"] or "", "")["rubric"]
+        for p in marks:
+            if (not p["hit"] or row["assisted"] or row["uncertain"]) and p["reference"] not in demonstrated:
+                gaps.add((row["id"], p["number"]))
+    return [dict(question_id=qid, point=number) for qid, number in sorted(gaps)]
 
 
 def _submit(db, course, args):
@@ -580,7 +642,7 @@ def _submit(db, course, args):
         (course, token),
     ).fetchone()
     if not trial:
-        raise LookupError("Unknown or already submitted check")
+        raise ConsumedCheck("invalid_or_consumed")
     cid = trial["concept_id"]
     pool = Pool(db, course)
     row = next(
@@ -594,7 +656,7 @@ def _submit(db, course, args):
         None,
     )
     if row is None:
-        raise ValueError("Question changed")
+        raise StaleCheck("question_changed")
     variant = None
     if trial["kind"] == "verified_variant":
         variant = next(
@@ -606,9 +668,9 @@ def _submit(db, course, args):
             None,
         )
         if not variant or trial["fingerprint"] in pool.keys:
-            raise ValueError("Variant changed")
+            raise StaleCheck("variant_changed")
     if _signature(row, variant) != trial["signature"]:
-        raise ValueError("Source changed")
+        raise StaleCheck("source_changed")
     skipped = mastery.flag(args, "skip")
     first_step, aid, grade, started = "", None, None, None
     if skipped:
@@ -629,6 +691,14 @@ def _submit(db, course, args):
             first_step = engine.required(args.get("first_step"))
             started = _blind_start(q, row["anchor"], first_step)
         grade = engine.mark_lines(q, response)
+        if started is False:
+            grade["pending_verification"] = True
+            grade["feedback"].append("起步依据无法核实，结论单独计分。")
+        gaps = coverage_gaps(db, course, cid, row, q)
+        if gaps:
+            grade.update(pending_verification=True, uncovered_points=gaps)
+            grade["feedback"].append(f"仍有 {len(gaps)} 个采分点待核，需用完整新题独立复现。")
+        pending = bool(grade.get("pending_verification") or grade["score"] is None)
         uncertain = (
             mastery.flag(args, "uncertain")
             or mastery.flag(args, "guessed")
@@ -646,7 +716,7 @@ def _submit(db, course, args):
             uncertain=uncertain,
         )
         aid = engine.save_attempt(
-            db, q, response, grade, uncertain=uncertain, flags=flags
+            db, q, response, grade, uncertain=uncertain or pending or started is False, flags=flags
         )
         assisted = db.execute(
             "SELECT assisted FROM attempts WHERE id=?", (aid,)
@@ -659,13 +729,16 @@ def _submit(db, course, args):
             if uncertain
             else "start_unverified"
             if started is False
+            else "pending_verification"
+            if pending
             else "passed"
             if correct
             else "miss"
         )
-        if started is False:
+        if started is False or pending:
             flags["uncertain"] = True
-            db.execute("UPDATE attempts SET uncertain=1 WHERE id=?", (aid,))
+        if assisted:
+            flags["used_hint"] = True
         mastery.record(db, course, q["id"], correct, flags, kind="grade", source_id=aid)
         if outcome != "passed":
             tag = (
@@ -691,6 +764,7 @@ def _submit(db, course, args):
         concept_id=cid,
         kind=trial["kind"],
         outcome=outcome,
+        pending_verification=outcome in {"assisted", "uncertain", "start_unverified", "pending_verification"},
         verified_mastery=outcome == "passed",
         first_step_matched=started,
         grade=grade,

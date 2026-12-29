@@ -27,8 +27,8 @@ sealed partial class CoachWindow
     [DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
-    // Keep WS_OVERLAPPEDWINDOW and the actual system menu. Only the caption
-    // moves into the workspace. WebView2 owns the CSS drag / no-drag regions.
+    // Keep WS_OVERLAPPEDWINDOW, native snap buttons and the system menu.
+    // Only an actual caption gesture should require work on the UI thread.
     bool supportsDrag = Environment.OSVersion.Version.Build >= 22000;
     bool integrated;
     int hover, pressed;
@@ -39,6 +39,9 @@ sealed partial class CoachWindow
     int ScaleDip(int n) { return (n * DeviceDpi + 48) / 96; }
 
     Size normalSize;
+    Size lastFrame;
+    int lastGrip, lastDpi;
+    bool lastIntegrated;
     int normalDpi, captionInset;
     bool zoomed;
 
@@ -52,15 +55,43 @@ sealed partial class CoachWindow
         integrated = supportsDrag && !SystemInformation.HighContrast;
     }
 
-    void EnableDragRegions(CoreWebView2Settings settings)
+    void ConfigureCaption(CoreWebView2Settings settings)
     {
         if (!supportsDrag) return;
         try {
-            settings.IsNonClientRegionSupportEnabled = true;
+            // The animated bar changes its interactive subregions continuously.
+            // WebView2 otherwise rebuilds native windows even on a text delta.
+            settings.IsNonClientRegionSupportEnabled = false;
         }
-        catch (NotImplementedException) { supportsDrag = false; }
+        catch (NotImplementedException) { } // Older runtimes already use client input.
         catch (COMException) { supportsDrag = false; }
         UpdateFrame();
+    }
+
+    Point previousClick;
+    long previousClickAt = -10000;
+
+    internal int CaptionMessage(Point point, long now)
+    {
+        Size range = SystemInformation.DoubleClickSize;
+        bool twice = now - previousClickAt <= SystemInformation.DoubleClickTime &&
+            2 * Math.Abs(point.X - previousClick.X) <= range.Width &&
+            2 * Math.Abs(point.Y - previousClick.Y) <= range.Height;
+        previousClickAt = twice ? -10000 : now;
+        previousClick = point;
+        return twice ? WmNcLeftDouble : WmNcLeftDown;
+    }
+
+    void QueueCaptionGesture(bool menu)
+    {
+        if (!integrated || !IsHandleCreated || IsShuttingDown) return;
+        Point point = Cursor.Position;
+        if (!ClientRectangle.Contains(PointToClient(point))) return;
+        int msg = menu ? WmNcRightUp : CaptionMessage(point, uptime.ElapsedMilliseconds);
+        // A late single press after release must never leave a stuck drag.
+        if (msg == WmNcLeftDown && (Control.MouseButtons & MouseButtons.Left) == 0) return;
+        int coords = (point.X & 0xffff) | (point.Y << 16);
+        PostMessage(Handle, msg, (IntPtr)2, (IntPtr)coords); // HTCAPTION
     }
 
     string FrameSize()
@@ -104,8 +135,17 @@ sealed partial class CoachWindow
         // while leaving the top-level DWM shadow and rounded corners intact.
         int w = ClientSize.Width, h = ClientSize.Height;
         if (w <= 0 || h <= 0) return;
+        int grip = Grip;
+        // Assigning Region re-enters the child HWND and its accessibility
+        // providers. Never rebuild the same region during a nested resize.
+        if (ClientSize == lastFrame && grip == lastGrip &&
+            DeviceDpi == lastDpi && integrated == lastIntegrated) return;
+        lastFrame = ClientSize;
+        lastGrip = grip;
+        lastDpi = DeviceDpi;
+        lastIntegrated = integrated;
         if (integrated) {
-            var region = new Region(new Rectangle(0, Grip, w, Math.Max(0, h - Grip)));
+            var region = new Region(new Rectangle(0, grip, w, Math.Max(0, h - grip)));
             region.Exclude(new Rectangle(w - 3 * ButtonWidth, 0, 3 * ButtonWidth, ButtonHeight));
             view.Region = region;
         }
@@ -290,6 +330,11 @@ sealed partial class CoachWindow
             bool down = hot && owner.pressed == Hit;
             Color ink = owner.captionText;
             args.Graphics.Clear(owner.captionSurface);
+            if (owner.overlay) {
+                using (var shade = new SolidBrush(Color.FromArgb(71, 7, 23, 18)))
+                    args.Graphics.FillRectangle(shade, ClientRectangle);
+                if (owner.darkCaption) ink = Color.White;
+            }
             if (hot && Hit == HtClose) {
                 args.Graphics.Clear(down ? Color.FromArgb(190, 25, 40) : Color.FromArgb(196, 43, 28));
                 ink = Color.White;

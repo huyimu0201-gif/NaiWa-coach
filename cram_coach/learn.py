@@ -1,9 +1,9 @@
 """Guided study. Never hold the SQLite writer lock during model I/O."""
 
 import json
-from datetime import date
 from contextlib import closing
 from . import (
+    conversation as discussions,
     legal_freshness,
     mastery,
     drill_filters,
@@ -14,6 +14,7 @@ from . import (
     providers,
     retrieval,
     sprint,
+    teacher_context,
     verification,
 )
 from .db import connect
@@ -30,6 +31,7 @@ ACTIONS = {
     "note",
     "practice",
     "archive",
+    "outline_undo",
 }
 TASKS = {"merge", "teach", "rethink", "followup", "generate"}
 
@@ -64,7 +66,46 @@ def questions(
     ]
 
 
-def detail(db, data, node, selected=None):
+def saved_material(db, course, cid, *, limit=-1, for_model=False):
+    """Read each source once, including diamonds produced by split then merge.
+
+    Ambiguous historical conversations are visible to the learner only. They
+    are not model input for the newly created lesson.
+    """
+    lineage = [
+        dict(row) for row in db.execute(
+            """WITH RECURSIVE sources(id) AS (
+                   SELECT ? UNION
+                   SELECT l.source_concept_id FROM sources s CROSS JOIN concept_lineage l
+                   ON l.concept_id=s.id WHERE l.course=? AND (NOT ? OR l.kind='rename')
+               )
+               SELECT c.id,c.title,c.chapter,c.mastery,c.mastery_level,n.note,n.card,
+                   (SELECT count(*) FROM learning_events e
+                    WHERE e.course=c.course AND e.concept_id=c.id) event_count
+               FROM sources s JOIN concepts c ON c.id=s.id
+               LEFT JOIN concept_notes n ON n.concept_id=c.id
+               WHERE c.course=? ORDER BY c.id=? DESC,c.id DESC""",
+            (cid, course, for_model, course, cid),
+        )
+    ]
+    own = lineage[0]
+    inherited = lineage[1:]
+    note = own["note"]
+    if note is None and inherited:
+        note = "\n\n".join(dict.fromkeys(row["note"] for row in inherited if row["note"]))
+    messages = discussions.messages(db, course, cid, limit=limit, for_model=for_model)
+    return dict(
+        card=json.loads(own["card"]) if own["card"] else None,
+        note=note or "",
+        messages=[dict(role=m["role"], content=m["content"]) for m in messages],
+        source_history=[
+            {key: row[key] for key in ("id", "title", "chapter", "mastery", "mastery_level", "event_count")}
+            for row in inherited
+        ],
+    )
+
+
+def detail(db, data, node, selected=None, *, for_model=False):
     cid = node["id"]
     pool = verification.enrich(db, node["course"], [node])
     budget = providers.settings(data)["context_limit"]
@@ -94,29 +135,19 @@ def detail(db, data, node, selected=None):
         p["body"] = p["body"][:budget]
         budget -= len(p["body"])
     pool.sanitize(db, pages)
-    saved = db.execute(
-        "SELECT * FROM concept_notes WHERE concept_id=?", (cid,)
-    ).fetchone()
-    messages = [
-        dict(r)
-        for r in db.execute(
-            "SELECT role,content FROM concept_messages WHERE concept_id=? ORDER BY id",
-            (cid,),
-        )
-    ]
     return dict(
         concept=node,
         legal_update=legal_freshness.legal_update(db, node["course"], cid),
         pages=pages,
         truncated=truncated,
-        card=json.loads(saved["card"]) if saved and saved["card"] else None,
-        note=saved["note"] if saved else "",
-        messages=messages,
+        **saved_material(db, node["course"], cid, for_model=for_model),
         questions=questions(db, node["course"], cid),
     )
 
 
 def dispatch(db, data, course, action, args):
+    if action == "outline_undo":
+        return outline.undo(db, course, args.get("undo_id"))
     if action == "placement":
         from . import learning_path
 
@@ -131,7 +162,9 @@ def dispatch(db, data, course, action, args):
                     """
              SELECT c.id,c.chapter,c.title FROM concepts c WHERE c.course=? AND NOT active
              AND (EXISTS(SELECT 1 FROM concept_notes WHERE concept_id=c.id)
-              OR EXISTS(SELECT 1 FROM concept_messages WHERE concept_id=c.id))""",
+              OR EXISTS(SELECT 1 FROM concept_messages WHERE concept_id=c.id)
+              OR EXISTS(SELECT 1 FROM concept_lineage WHERE course=c.course AND source_concept_id=c.id)
+              OR EXISTS(SELECT 1 FROM learning_state WHERE course=c.course AND concept_id=c.id))""",
                     (course,),
                 )
             ]
@@ -218,7 +251,7 @@ def conversation(section):
 
 def prepare(db, data, course, task, args):
     settings = db.execute(
-        "SELECT template,exam FROM courses WHERE name=?", (course,)
+        "SELECT template FROM courses WHERE name=?", (course,)
     ).fetchone()
     if not settings:
         raise LookupError("Unknown course")
@@ -232,32 +265,29 @@ def prepare(db, data, course, task, args):
         selected=args.get("pages"),
         budget=providers.context_budget(data, task),
     )
-    days = (
-        (date.fromisoformat(settings["exam"]) - date.today()).days
-        if settings["exam"]
-        else None
-    )
     from . import study_settings
 
+    pacing = study_settings.pacing(db, course, args.get("timezone"))
+    pacing.pop("days_remaining", None)
     material = dict(
-        intake=study_settings.pacing(db, course, args.get("timezone")),
-        self_assessment=study_settings.latest(db, course, node["id"]),
+        intake=pacing,
+        self_assessment=memory.self_assessment(db, course, node["id"]),
         concept_id=node["id"],
         topic=node["title"],
         chapter=node["chapter"],
         assessment=node["assessment"],
-        days=days,
         template=settings["template"],
         pages=legal_freshness.teaching_sources(db, course, node["id"], pages),
-        memory=memory.context(db, course),
-        **verification.teaching_context(db, node),
+        memory=memory.context(db, course, node["id"]),
+        strategy=verification.teaching_context(db, node)["strategy"],
+        error_profile=memory.error_profile(db, course, node["id"]),
     )
     if task == "generate":
         material["pages"] = [p for p in material["pages"] if not p.get("metadata_only")]
     if not material["pages"]:
         raise LookupError("No text")
     if task in ("rethink", "followup"):
-        material.update(conversation(detail(db, data, node)))
+        material.update(conversation(detail(db, data, node, for_model=True)))
     if task == "followup":
         material["message"] = required(args.get("message"))
     return material
@@ -328,7 +358,9 @@ def request(data, course, task, cancel, on_delta=None, **args):
     )
     if on_delta:
         options["on_delta"] = on_delta
-    result = providers.run(data, task, material, cancel, **options)
+    with teacher_context.capture():
+        result = teacher_context.request(data, task, material, cancel, **options)
+        result["context_manifest"] = teacher_context.manifest()
     if result["provider"] == "offline" or result.get("partial") or cancel.is_set():
         return result
     try:
@@ -345,6 +377,8 @@ def request(data, course, task, cancel, on_delta=None, **args):
             if cancel.is_set():
                 db.rollback()
                 return dict(error="Cancelled")
+            from .operations import begin_commit
+            begin_commit()
     except (ValueError, TypeError, LookupError, AttributeError):
         result.update(error_code="schema_parse", raw_output=providers.safe_output(result["text"]))
         result["error"] = "生成内容不完整、引用无效或知识点已变更，请补全后重试。"

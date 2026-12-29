@@ -64,18 +64,24 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
           <p role="status" className="flex items-center gap-2 text-[var(--mute)]">
             <Loader2 size={17} className="animate-spin" /> {zh ? '检查配对状态…' : 'Checking connection…'}
           </p>
-        ) : !info?.urls?.length ? (
+        ) : !info ? (
+          <p role="alert">{zh ? '无法读取配对状态，请检查电脑服务后重试。' : 'Could not check pairing. Check the desktop service and retry.'}</p>
+        ) : info.enabled === false || !info.urls?.length ? (
           <>
             <h3 className="flex items-center gap-2 font-semibold">
               <Wifi size={17} />
               {info?.enabled === false ? (zh ? '当前只允许本机访问' : 'This computer only')
                 : (zh ? '没有可用的局域网地址' : 'No LAN address available')}
             </h3>
-            <p className="text-[var(--mute)]">{zh
-              ? '当前无法扫码。请将手机和电脑连到同一个可信的无线网络，点击下方「刷新配对状态」。'
-              : 'Connect both devices to a trusted network and refresh the pairing status.'}</p>
-            <p>{zh ? '若仍显示「当前只允许本机访问」，此启动方式不能配对。请让管理员启用局域网访问后重新打开此页。在此之前可继续在电脑上复习。'
-              : 'Local-only mode cannot pair. Ask an administrator to enable LAN access or keep studying on this computer.'}</p>
+            {info.enabled === false ? <div className="space-y-2" data-testid="lan-local-only">
+              <p>{zh ? '本次启动未开放手机配对。可继续在本机复习。若有权限，请先从托盘退出程序，再在程序目录用 PowerShell 重新启动。'
+                : 'Pairing is disabled for this launch. Keep studying locally or, if authorized, exit from the tray and restart in PowerShell from the app folder.'}</p>
+              <code className="select-all">.\NaiWa-Coach.exe desktop --lan</code>
+              <p className="text-[var(--warn)]">{zh ? '此命令使用未加密的 HTTP，仅限可信局域网。重新启动后再打开配对页。'
+                : 'Unencrypted HTTP. Use only on a trusted LAN and reopen pairing after restart.'}</p>
+            </div> : <p className="text-[var(--mute)]">{zh
+              ? '局域网服务已开启。请将手机和电脑连到同一个可信网络，再刷新配对状态。'
+              : 'LAN service is on. Connect both devices to a trusted network and refresh pairing status.'}</p>}
             <details className="space-y-3">
               <summary className="cursor-pointer">{zh ? '高级帮助 · 启动局域网服务' : 'Advanced · LAN server'}</summary>
             <section className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
@@ -136,7 +142,7 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
             </section>
           </>
         )}
-        {!loading && <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--tint)] px-4 font-semibold text-[var(--accent)]"
+        {!loading && info?.enabled !== false && <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--tint)] px-4 font-semibold text-[var(--accent)]"
           onClick={() => setRefresh(value => value + 1)}>
           <RefreshCw size={16} /> {zh ? '刷新配对状态' : 'Refresh pairing status'}
         </button>}

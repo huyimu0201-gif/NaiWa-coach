@@ -105,11 +105,13 @@ def _render(raw, number, glyphs):
 
 
 def _neighbor(db, page, forward):
+    # _save_pages inserts a file's folios in source order. The printed number
+    # is a label and can repeat or restart at a chapter boundary.
     op, order = (">", "ASC") if forward else ("<", "DESC")
     row = db.execute(
         f"""SELECT id,num FROM active_pages WHERE course=? AND file_id=?
-        AND num {op} ? ORDER BY num {order},id LIMIT 1""",
-        (page["course"], page["file_id"], page["num"]),
+        AND id {op} ? ORDER BY id {order} LIMIT 1""",
+        (page["course"], page["file_id"], page["id"]),
     ).fetchone()
     return dict(row) if row else None
 

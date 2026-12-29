@@ -65,12 +65,17 @@ def courses(db):
 def _hide_copies(text, answer):
     """Hide exact copies and equivalent printed equations without changing option labels."""
     key = rubric.math_key(answer) if "=" in answer or "＝" in answer else None
+    # Use ASCII boundaries so a Latin answer in Chinese prose is still
+    # masked, without turning e.g. DNA, RNA or H2O into broken words.
+    start = r"(?<![A-Za-z0-9_])" if re.match("[A-Za-z0-9_]", answer) else ""
+    end = r"(?![A-Za-z0-9_])" if re.search("[A-Za-z0-9_]$", answer) else ""
+    target = re.compile(start + re.escape(answer) + end)
     masked = []
     for line in text.splitlines():
-        if re.fullmatch("[A-H]", answer) and re.match(r"^\s*[A-H][.、)）]", line):
+        if re.fullmatch("[A-H]", answer) and re.match(r"^\s*[（(]?[A-H][.．、)）]", line):
             masked.append(line)
             continue
-        line = line.replace(answer, "____")
+        line = target.sub("____", line)
         visible = re.sub(r"[\s*$·×⋅\x60]", "", rubric._math_text(line))
         if key and key.replace("*", "") in visible:
             line = "____"
@@ -78,18 +83,33 @@ def _hide_copies(text, answer):
     return "\n".join(masked)
 
 
+_FOLIO = re.compile(
+    r"(?:^|[\s·（(【\[])(?:p(?:age)?\.?\s*#?\d+|第?\s*\d+\s*页)(?:\s*[/／]\s*\d+)?[】\]）).\s]*$",
+    re.I,
+)
+_NON_CONTENT = re.compile(
+    r"^(?:(?:来源|出处|引用|参考资料|source|ref(?:erence)?)\s*[:：]|[（(]?[A-H][.．、)）]|"
+    r"[-—\s]*\d+[-—\s]*$|[A-H]$)",
+    re.I,
+)
+
+
 def _recall_target(back):
     evidence = re.split(r"(?:^|\n)\s*原页依据[:：]\s*", back, maxsplit=1)[-1].strip()
-    if not evidence:
+    lines = (_FOLIO.sub("", line.strip()).strip() for line in reversed(evidence.splitlines()))
+    passage = next((line for line in lines if line and not _NON_CONTENT.match(line)), "")
+    if not passage or len(passage) > 240:
         return "", None
-    passage = evidence.splitlines()[-1][:240].strip()
     equation = re.search(r"[A-Za-zΑ-ω][\w^_{}]*\s*[=＝]\s*[^，。；;、\n$]+", passage)
     if equation and rubric.math_key(equation[0]):
         return passage, equation[0].strip()
+    # Only promote a complete term following a definition or an explicit
+    # label. Arbitrary trailing words/digits are not reliable answer keys.
     target = re.search(
-        r"[A-Za-z0-9]+(?:[.+*/-][A-Za-z0-9]+)*|[\u3400-\u9fff]{1,8}", passage[::-1]
+        r"(?:[:：]|是|为|称作|称为|\bis\s+)\s*([A-Za-z][A-Za-z0-9_-]{1,39}|[\u3400-\u9fff]{2,12})[。.!！]?$",
+        passage,
     )
-    return passage, target.group()[::-1] if target else None
+    return passage, target[1] if target else None
 
 
 def _daily(db, course, questions, cards, timezone):
@@ -413,7 +433,16 @@ def sync_events(db, events):
                 ):
                     raise LookupError("Review pack changed")
                 course = owner[0]
-            replay(db, event, course)
+            from .learning_evidence import event_order
+
+            sequence = event.get("device_sequence", event.get("sequence", 0))
+            if type(sequence) is not int or not 0 <= sequence < 2**63:
+                raise ValueError("Invalid device sequence")
+            token = event_order.set(f"{sequence:019}:{key}")
+            try:
+                replay(db, event, course)
+            finally:
+                event_order.reset(token)
             db.execute(
                 "INSERT INTO mobile_events(event_id,course,payload) VALUES(?,?,?)",
                 (key, course, payload),

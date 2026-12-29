@@ -5,7 +5,7 @@ from contextlib import closing
 from hashlib import sha256
 from html import escape
 
-from . import engine, exports, lens_catalog, lens_context, sprint
+from . import engine, exports, lens_catalog, lens_context, memory, sprint, teacher_context
 from .db import connect
 from .graph import weak_chains
 
@@ -35,18 +35,17 @@ def _weaknesses(db, course):
     # Each L2 aggregate points at the latest contributing L1 event. Show
     # only the visible question or card front, never notes or raw responses.
     rows = db.execute(
-        """SELECT w.count,w.text,n.title,
+        memory._WEAKNESSES + """SELECT active.count,w.text,n.title,
             coalesce(q.stem,s.front) stem,s.source_ref
-        FROM memories w
+        FROM weaknesses active JOIN memories w ON active.id=w.id
         LEFT JOIN concepts n ON n.id=w.concept_id AND n.course=w.course
         LEFT JOIN memories m ON m.id=w.source_id AND m.course=w.course AND m.layer='L1'
         LEFT JOIN review_logs l ON m.kind='review' AND l.id=m.source_id
         LEFT JOIN available_cards s ON s.id=l.card_id AND s.course=w.course
         LEFT JOIN attempts a ON m.kind='attempt' AND a.id=m.source_id AND a.course=w.course
         LEFT JOIN active_questions q ON q.id=coalesce(s.question_id,a.qid) AND q.course=w.course
-        WHERE w.course=? AND w.layer='L2' AND NOT w.mastered AND w.count>0
-        ORDER BY w.count DESC,w.id DESC LIMIT 10""",
-        (course,),
+        ORDER BY active.count DESC,w.id DESC LIMIT 10""",
+        dict(course=course, cid=None),
     )
     for r in rows:
         heading = f"{r['title'] or '未归类'} × {r['count']}"
@@ -61,9 +60,13 @@ def _checklist(db, course):
     return lens_catalog.offline("premortem", material)
 
 
-def _section(title, lines):
-    items = "".join(f"<li>{escape(lens_context.clean(line))}</li>" for line in lines)
-    return f"<h2>{title}</h2><ol>{items or '<li>暂无记录</li>'}</ol>"
+def _section(title, lines, legacy=""):
+    # Retain section names for readers of older exports, outside the printed headings.
+    attribute = f' data-section="{escape(legacy)}"' if legacy else ""
+    items = "".join(
+        f"<li>{escape(teacher_context.student_text(lens_context.clean(line)))}</li>" for line in lines
+    )
+    return f"<h2{attribute}>{title}</h2><ol>{items or '<li>暂无记录</li>'}</ol>"
 
 
 def render(data, course):
@@ -81,11 +84,11 @@ def render(data, course):
         )
         sections = [
             _section("01 · A4 三栏速查表", sheet),
-            _section("02 · Weak-Chain 根因薄弱点", roots),
-            _section("03 · L2 Top 10 错题", _weaknesses(db, course)),
-            _section("04 · Premortem 考前止损清单", _checklist(db, course)),
+            _section("02 · 建议先补的考点", roots, "Weak-Chain"),
+            _section("03 · 最常出错的十处", _weaknesses(db, course), "L2 Top 10"),
+            _section("04 · 考前止损清单", _checklist(db, course), "Premortem"),
         ]
-    title = f"Exam Night Kit · {escape(lens_context.clean(course))}"
+    title = f"考前复习单 · {escape(lens_context.clean(course))}"
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'

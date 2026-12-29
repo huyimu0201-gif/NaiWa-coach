@@ -29,7 +29,7 @@ function eventFor(card: PocketCard, course: string, closed: boolean, draft: Pock
   const { peeked, score, ...timing } = draft.evidence!;
   const effective = score === 0 ? 1 : level;
   const flags = {
-    ...timing, course, closed_book: closed && !peeked, peeked_answer: peeked,
+    ...timing, course, closed_book: closed && !draft.openBook && !peeked, peeked_answer: peeked,
     uncertain: effective === 2 || effective === 3,
     ...(draft.confidence !== null && !peeked && { confidence: draft.confidence }),
   };
@@ -94,6 +94,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
 
   function edit(next: PocketDraft) {
     if (writing.current || evidence) return;
+    if (!closed) next = { ...next, openBook: true };
     edited.current = true;
     setDraft(next);
     // Serialize short local drafts in commit order. A late edit cannot replace
@@ -110,7 +111,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
       ...pocketEvidence(card.check, response), occurred_at: new Date().toISOString(),
       timezone: getLocalTimezone(), duration_ms: clock.milliseconds(),
     };
-    const locked = { ...draft, evidence: attempt };
+    const locked = { ...draft, openBook: draft.openBook || !closed, evidence: attempt };
     try {
       if (attempt.score === 0) await onRate(eventFor(card, course, closed, locked, 1), locked);
       else await savePocketDraft(course, date, card.key, locked, scope);
@@ -142,7 +143,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
 
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
       if ((e.target as Element)?.closest?.('button:not(.pocket-options button), textarea, select, input, [contenteditable]')) return;
       if (!evidence && choices.some(c => c.label === e.key.toUpperCase())) {
         e.preventDefault();
@@ -216,7 +217,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
         <span className="pocket-tag">{card.tier ?? (zh ? '回忆' : 'Recall')}</span>
         {card.red && <span className="pocket-red"><ShieldAlert size={15} />{zh ? '红牌' : 'Red'}</span>}
         {card.sourceLabel && <span>{card.sourceLabel}</span>}
-        <span>{closed ? (zh ? '闭卷' : 'Closed book') : (zh ? '开卷 · 不计独立通过' : 'Open book')}</span>
+        <span>{closed && !draft.openBook ? (zh ? '闭卷' : 'Closed book') : (zh ? '开卷 · 不计独立通过' : 'Open book')}</span>
         {card.minutes && <span className="pocket-time"><Clock3 size={14} />{card.minutes} {zh ? '分钟' : 'min'}</span>}
       </div>
       <div className="pocket-prompt" data-short={short} data-testid="pocket-stem">

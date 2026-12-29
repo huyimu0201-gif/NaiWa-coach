@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -38,6 +38,15 @@ const kindLabels: Record<string, string> = {
   ...Object.fromEntries(MISTAKE_TAGS.map(({ tag, zh }) => [tag, zh])),
 };
 
+type LayerDraft = {
+  text: string;
+  conceptId: number | '';
+  l3Kind: 'style' | 'analogy';
+  l3Ack: boolean;
+};
+
+const emptyDraft = (): LayerDraft => ({ text: '', conceptId: '', l3Kind: 'style', l3Ack: false });
+
 function memoryText(item: MemoryItem, lang: Lang) {
   if (lang !== 'zh' || item.kind !== 'review') return item.text;
   return item.text.replace(/^(复习卡 \d+ · 掌握度 \d+ · )(\w+)/,
@@ -71,11 +80,19 @@ export function MemoryDrawer({
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Add form state
-  const [newText, setNewText] = useState('');
-  const [newConceptId, setNewConceptId] = useState<number | ''>('');
-  const [newL3Kind, setNewL3Kind] = useState<'style' | 'analogy'>('style');
-  const [l3Ack, setL3Ack] = useState(false);
+  // Separate per-layer drafts so course-local notes NEVER bleed into L3 global preferences (#55)
+  const [draftsByLayer, setDraftsByLayer] = useState<Record<MemoryLayer, LayerDraft>>({
+    L1: emptyDraft(),
+    L2: emptyDraft(),
+    L3: emptyDraft(),
+  });
+  const activeDraft = draftsByLayer[layer];
+  const updateLayerDraft = (patch: Partial<LayerDraft>) => {
+    setDraftsByLayer((prev) => ({
+      ...prev,
+      [layer]: { ...prev[layer], ...patch },
+    }));
+  };
   const [savingNew, setSavingNew] = useState(false);
 
   // Inline edit state
@@ -88,6 +105,25 @@ export function MemoryDrawer({
   const [historyOpenId, setHistoryOpenId] = useState<number | null>(null);
   const [historyMap, setHistoryMap] = useState<Record<number, { items: MemoryItem[]; next: number | null; loading: boolean }>>({});
 
+  // Monotonic sequence + AbortController prevent rapid layer/course switch races (#55)
+  const fetchSeqRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const historyAbortRef = useRef<AbortController | null>(null);
+
+  // Reset course-scoped L1/L2 drafts and filters when switching courses
+  useEffect(() => {
+    setConceptFilter('');
+    setKindFilter('');
+    setEditingId(null);
+    setHistoryOpenId(null);
+    setHistoryMap({});
+    setDraftsByLayer((prev) => ({
+      L1: emptyDraft(),
+      L2: emptyDraft(),
+      L3: prev.L3,
+    }));
+  }, [course]);
+
   const conceptTitle = (cid: number | null) => {
     if (cid === null) return null;
     return outline?.concepts.find((c) => c.id === cid)?.title ?? (lang === 'zh' ? `考点 ${cid}` : `#${cid}`);
@@ -96,6 +132,17 @@ export function MemoryDrawer({
   const fetchMemories = useCallback(
     async (beforeId?: number | null) => {
       if (!course) return;
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      const seq = ++fetchSeqRef.current;
+
+      // Immediately clear stale rows on fresh layer/filter fetch so old layer results
+      // never remain visible if the new request fails or is slow (#55).
+      if (!beforeId) {
+        setItems([]);
+        setNextCursor(null);
+      }
       setLoading(true);
       try {
         const params: Record<string, unknown> = {
@@ -108,31 +155,46 @@ export function MemoryDrawer({
           ...(kindFilter.trim() ? { kind: kindFilter.trim() } : {}),
           ...(beforeId ? { before_id: beforeId } : {}),
         };
-        const res = await apiPost<MemoryListResponse>('memory_list', params);
+        const res = await apiPost<MemoryListResponse>('memory_list', params, undefined, controller.signal);
+        if (seq !== fetchSeqRef.current || controller.signal.aborted) return;
         setItems((prev) => (beforeId ? [...prev, ...(res.items ?? [])] : res.items ?? []));
         setNextCursor(res.next_before_id ?? null);
       } catch (err) {
+        if (seq !== fetchSeqRef.current || controller.signal.aborted) return;
+        if (!beforeId) {
+          setItems([]);
+          setNextCursor(null);
+        }
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (seq === fetchSeqRef.current && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [course, layer, masteredFilter, conceptFilter, kindFilter],
   );
 
   useEffect(() => {
-    if (open) {
-      setEditingId(null);
-      setHistoryOpenId(null);
-      setL3Ack(false);
-      fetchMemories(null);
+    if (!open) {
+      fetchAbortRef.current?.abort();
+      historyAbortRef.current?.abort();
+      fetchSeqRef.current++;
+      return;
     }
-  }, [open, layer, masteredFilter, fetchMemories]);
+    setEditingId(null);
+    setHistoryOpenId(null);
+    void fetchMemories(null);
+    return () => {
+      fetchAbortRef.current?.abort();
+      fetchSeqRef.current++;
+    };
+  }, [open, fetchMemories]);
 
   const handleCreate = async () => {
-    const clean = newText.trim();
+    const clean = activeDraft.text.trim();
     if (!clean) return;
-    if (layer === 'L3' && !l3Ack) {
+    if (layer === 'L3' && !activeDraft.l3Ack) {
       toast.warning(
         lang === 'zh'
           ? '请先确认跨课偏好将对所有课程可见'
@@ -140,19 +202,21 @@ export function MemoryDrawer({
       );
       return;
     }
+    const targetLayer = layer;
     setSavingNew(true);
     try {
       const payload: Record<string, unknown> = {
         course,
-        layer,
+        layer: targetLayer,
         text: clean,
-        ...(layer === 'L3' ? { kind: newL3Kind } : {}),
-        ...(layer !== 'L3' && newConceptId !== '' ? { concept_id: newConceptId } : {}),
+        ...(targetLayer === 'L3' ? { kind: activeDraft.l3Kind } : {}),
+        ...(targetLayer !== 'L3' && activeDraft.conceptId !== '' ? { concept_id: activeDraft.conceptId } : {}),
       };
       await apiPost<MemoryItem>('memory_save', payload);
-      setNewText('');
-      setNewConceptId('');
-      setL3Ack(false);
+      setDraftsByLayer((prev) => ({
+        ...prev,
+        [targetLayer]: emptyDraft(),
+      }));
       playSound('snap');
       toast.success(lang === 'zh' ? '已保存至记忆档案' : 'Memory saved');
       await fetchMemories(null);
@@ -199,15 +263,13 @@ export function MemoryDrawer({
         id: item.id,
         mastered: !item.mastered,
       });
-      // P2-04: Evict immediately if item no longer satisfies active/mastered filter,
-      // and refresh history panel if it is currently open.
       setItems((prev) =>
         matchesMemoryFilter(updated, masteredFilter)
           ? prev.map((x) => (x.id === item.id ? updated : x))
           : prev.filter((x) => x.id !== item.id),
       );
       if (historyOpenId === item.id) {
-        loadHistory(item.id, null);
+        void loadHistory(item.id, null);
       }
       playSound(updated.mastered ? 'crystal' : 'pebble');
       toast.success(
@@ -221,6 +283,9 @@ export function MemoryDrawer({
   };
 
   const loadHistory = async (itemId: number, beforeRevision?: number | null) => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
     setHistoryMap((prev) => ({
       ...prev,
       [itemId]: { items: prev[itemId]?.items ?? [], next: prev[itemId]?.next ?? null, loading: true },
@@ -231,7 +296,8 @@ export function MemoryDrawer({
         id: itemId,
         limit: 20,
         ...(beforeRevision ? { before_revision: beforeRevision } : {}),
-      });
+      }, undefined, controller.signal);
+      if (controller.signal.aborted) return;
       setHistoryMap((prev) => ({
         ...prev,
         [itemId]: {
@@ -241,6 +307,7 @@ export function MemoryDrawer({
         },
       }));
     } catch (err) {
+      if (controller.signal.aborted) return;
       toast.error(err instanceof Error ? err.message : String(err));
       setHistoryMap((prev) => ({
         ...prev,
@@ -255,7 +322,7 @@ export function MemoryDrawer({
       return;
     }
     setHistoryOpenId(itemId);
-    loadHistory(itemId, null);
+    void loadHistory(itemId, null);
   };
 
   return (
@@ -296,7 +363,12 @@ export function MemoryDrawer({
               <DirectionAwareTabs
                 layoutGroupId="memory-layer-tabs"
                 value={layer}
-                onValueChange={value => { setLayer(value); setKindFilter(''); }}
+                onValueChange={value => {
+                  setLayer(value);
+                  setKindFilter('');
+                  setEditingId(null);
+                  setHistoryOpenId(null);
+                }}
                 tabs={(['L1', 'L2', 'L3'] as MemoryLayer[]).map((l) => ({
                   id: l,
                   label: lang === 'zh' ? MEMORY_LAYER_META[l].zh : MEMORY_LAYER_META[l].en,
@@ -381,7 +453,7 @@ export function MemoryDrawer({
                 </div>
               )}
 
-              {/* Add New Memory Form */}
+              {/* Add New Memory Form (isolated per layer #55) */}
               <div className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ink)] flex items-center gap-1.5">
@@ -394,8 +466,8 @@ export function MemoryDrawer({
                   </span>
                   {layer === 'L3' ? (
                     <select
-                      value={newL3Kind}
-                      onChange={(e) => setNewL3Kind(e.target.value as 'style' | 'analogy')}
+                      value={activeDraft.l3Kind}
+                      onChange={(e) => updateLayerDraft({ l3Kind: e.target.value as 'style' | 'analogy' })}
                       className="rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-1 text-[11px] text-[var(--ink)]"
                     >
                       <option value="style">{lang === 'zh' ? '讲解风格' : 'Style'}</option>
@@ -403,8 +475,8 @@ export function MemoryDrawer({
                     </select>
                   ) : (
                     <select
-                      value={newConceptId === '' ? '' : String(newConceptId)}
-                      onChange={(e) => setNewConceptId(e.target.value ? Number(e.target.value) : '')}
+                      value={activeDraft.conceptId === '' ? '' : String(activeDraft.conceptId)}
+                      onChange={(e) => updateLayerDraft({ conceptId: e.target.value ? Number(e.target.value) : '' })}
                       className="max-w-[180px] rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2 py-1 text-[11px] text-[var(--ink)]"
                     >
                       <option value="">{lang === 'zh' ? '关联考点（可选）' : 'Concept (optional)'}</option>
@@ -421,8 +493,8 @@ export function MemoryDrawer({
                   data-testid="memory-new-input"
                   rows={2}
                   maxLength={2000}
-                  value={newText}
-                  onChange={(e) => setNewText(e.target.value)}
+                  value={activeDraft.text}
+                  onChange={(e) => updateLayerDraft({ text: e.target.value })}
                   placeholder={
                     layer === 'L3'
                       ? lang === 'zh'
@@ -440,8 +512,8 @@ export function MemoryDrawer({
                     <input
                       type="checkbox"
                       data-testid="memory-l3-ack"
-                      checked={l3Ack}
-                      onChange={(e) => setL3Ack(e.target.checked)}
+                      checked={activeDraft.l3Ack}
+                      onChange={(e) => updateLayerDraft({ l3Ack: e.target.checked })}
                     />
                     <span>
                       {lang === 'zh'
@@ -455,7 +527,7 @@ export function MemoryDrawer({
                   <button
                     type="button"
                     data-testid="memory-save-btn"
-                    disabled={savingNew || !newText.trim() || (layer === 'L3' && !l3Ack)}
+                    disabled={savingNew || !activeDraft.text.trim() || (layer === 'L3' && !activeDraft.l3Ack)}
                     onClick={handleCreate}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-3.5 py-1.5 text-xs font-semibold text-[var(--solid-ink)] cursor-pointer disabled:opacity-50"
                   >

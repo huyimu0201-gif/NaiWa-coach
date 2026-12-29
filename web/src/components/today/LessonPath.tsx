@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Play } from 'lucide-react';
 import { apiPost } from '@/lib/api';
+import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { depthLabel, lessonPath } from '@/lib/today';
 import { toast } from '@/components/ui/sonner';
 import type { ConceptSummary, Lang, OutlineResponse } from '@/lib/types';
@@ -133,7 +134,11 @@ export function LessonPath({ course, outline, lang, onLearn, onRefresh, onMock }
       {checking && <Placement course={course} samples={samples} zh={zh} onRefresh={onRefresh} onClose={() => setChecking(false)} />}
       <div className="nw-lesson-progress">
         <div>
-          <span>{zh ? '全课已通 ' : 'Course progress '}{passed} / {total}</span>
+          <span aria-label={(zh ? '全课已通 ' : 'Course progress ') + passed + ' / ' + total}>
+            <NumberFlowGroup>
+              {zh ? '全课已通 ' : 'Course progress '}<NumberFlow value={passed} /> / <NumberFlow value={total} />
+            </NumberFlowGroup>
+          </span>
           <progress value={passed} max={total} aria-label={zh ? '全课进度' : 'Course progress'} />
         </div>
         <Coverage row={coverage.get(current.chapter)} zh={zh} />

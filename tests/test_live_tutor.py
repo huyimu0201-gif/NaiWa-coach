@@ -100,7 +100,7 @@ def test_stop_drops_late_prose_and_allows_immediate_replacement(course, monkeypa
     old = jobs.table[key]
     try:
         assert entered.wait(3)
-        assert jobs.poll(key, True) == {"state": "cancelled"}
+        assert jobs.poll(key, True)["state"] == "cancel_requested"
         new = jobs.start(req | dict(message="new"))["job"]
         with jobs.lock:
             assert jobs.lock.wait_for(lambda: jobs.table[new].result is not None, 3)

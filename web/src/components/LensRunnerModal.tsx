@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,10 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { apiPost } from '@/lib/api';
+import { apiPost, studyApi, type ContextManifest, type SourceReference, type TeacherLens } from '@/lib/api';
+import { operationId, ownedLensJob } from '@/lib/jobLifecycle';
+import { isImeEvent } from '@/lib/studyFlow';
 import { useTeacher } from '@/lib/teacher';
 import { getLensAsset } from '@/lib/assets';
 import { useOverlayLayer } from '@/lib/overlayStack';
+import { useDialogFocus } from '@/lib/dialogFocus';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { detectSectionTone } from '@/lib/v5Helpers';
 import type {
@@ -66,6 +69,64 @@ export interface LensRunnerModalProps {
   onJumpToConcept: (conceptId: number) => void;
   onOpenMemory: () => void;
   lang: Lang;
+}
+
+type LensResultWithMeta = Omit<LensRunResponse, 'sources'> & Partial<Pick<TeacherLens, 'formulas' | 'context_manifest'>> & {
+  sources?: Array<Partial<SourceReference> & { page_id: number; cite?: string; quote?: string }>;
+};
+
+function readableSourceLabel(
+  src: Partial<SourceReference> & { page_id: number; cite?: string; quote?: string },
+  lang: Lang,
+): string {
+  const zh = lang === 'zh';
+  if (src.filename) {
+    return src.num != null
+      ? (zh ? `${src.filename} · 第 ${src.num} 页` : `${src.filename} · p.${src.num}`)
+      : src.filename;
+  }
+  const cleaned = (src.cite ?? '')
+    .replace(/\b(?:H\d+|T[0-2]|p#\d+)\b/g, '')
+    .replace(/^\(|\)$/g, '')
+    .trim();
+  if (cleaned) return cleaned;
+  return src.num != null ? (zh ? `第 ${src.num} 页` : `p.${src.num}`) : (zh ? '课程资料原页' : 'Course source');
+}
+
+function LensManifestStrip({ manifest, lang }: { manifest?: ContextManifest | null; lang: Lang }) {
+  if (!manifest) return null;
+  const zh = lang === 'zh';
+  return (
+    <details className="nw-manifest-strip" data-sent={manifest.sent ? 'true' : 'false'} data-testid="lens-manifest-strip">
+      <summary className="nw-manifest-summary">
+        <span>{zh ? '本轮参考了什么' : 'What was referenced'}</span>
+        <span>
+          {manifest.sent
+            ? (zh ? `${manifest.requests.length} 次请求` : `${manifest.requests.length} request(s)`)
+            : (zh ? '完全离线 · 无外发' : 'Offline · nothing sent')}
+          {manifest.shared_preferences ? (zh ? ' · 含跨课偏好' : ' · shared preferences') : ''}
+        </span>
+      </summary>
+      <div className="nw-manifest-body">
+        {manifest.requests.length === 0 ? (
+          <p className="text-[11px] text-[var(--mute)]">
+            {zh ? '仅在本机资料内完成整理，未向外部模型发送请求。' : 'Composed locally without contacting an external model.'}
+          </p>
+        ) : (
+          manifest.requests.map((req, idx) => (
+            <div key={idx} className="nw-manifest-req">
+              <strong>{req.destination || req.provider} · {req.model}</strong>
+              <span>
+                {zh
+                  ? `来源 ${req.sources.length} 处 · 历史 ${req.history_count} 条 · 错因 ${req.mistake_count} 项`
+                  : `${req.sources.length} source(s) · ${req.history_count} history · ${req.mistake_count} mistake(s)`}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </details>
+  );
 }
 
 function SectionCards({
@@ -134,20 +195,16 @@ export function LensRunnerModal({
   lang,
 }: LensRunnerModalProps) {
   const { zClass } = useOverlayLayer('lens-runner', 'lens-runner', open, onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialog, open);
   const { jobs } = useWorkspace();
   const allJobs = useStore(jobs);
-  const activeLensJob = useMemo(
-    () =>
-      Object.values(allJobs).find(
-        (j) =>
-          j.task === 'lens_run' &&
-          (!j.course || j.course === course) &&
-          (j.phase === 'running' || j.phase === 'streaming'),
-      ) ?? null,
-    [allJobs, course],
-  );
   const [prefs] = usePrismPrefs();
   const [lensId, setLensId] = useState(target?.lensId ?? 'explain_twice');
+  const currentRequest = useRef<string | undefined>(undefined);
+  const activeLensJob = ownedLensJob(allJobs, course, lensId, currentRequest.current);
+  const backgroundLensCount = Object.values(allJobs).filter(j =>
+    j.task === 'lens_run' && j.course === course && j.jobId !== activeLensJob?.jobId).length;
   const [topic, setTopic] = useState(target?.topic ?? '');
   const [compareTarget, setCompareTarget] = useState(target?.compareTarget ?? '');
   const [message, setMessage] = useState('');
@@ -155,7 +212,28 @@ export function LensRunnerModal({
   const [busy, setBusy] = useState(false);
 
   // Results history (for socratic_probe multi-round or single-run replacement)
-  const [history, setHistory] = useState<Array<{ userMessage?: string; res: LensRunResponse }>>([]);
+  const [history, setHistory] = useState<Array<{ userMessage?: string; res: LensResultWithMeta }>>([]);
+
+  const openVerifiedSource = useCallback(
+    async (src: Partial<SourceReference> & { page_id: number; cite?: string; quote?: string }) => {
+      if (src.source_revision && src.page_id) {
+        try {
+          const resolved = await studyApi.resolveSource(course, {
+            file_id: src.file_id ?? null,
+            page_id: src.page_id,
+            source_revision: src.source_revision,
+            span: src.span ?? null,
+          });
+          onOpenPage(resolved.page_id, readableSourceLabel(resolved, lang), resolved.quote);
+          return;
+        } catch {
+          // Fall back to opening the page with quote hint if version drifted
+        }
+      }
+      onOpenPage(src.page_id, readableSourceLabel(src, lang), src.quote);
+    },
+    [course, lang, onOpenPage],
+  );
   const [probeId, setProbeId] = useState<number | null>(null);
   const [probeRound, setProbeRound] = useState(0);
   const [probeComplete, setProbeComplete] = useState(false);
@@ -203,19 +281,20 @@ export function LensRunnerModal({
       }
 
       const online = reasoningEnabled && (opts.overrideOnline ?? useAi);
+      const request = currentRequest.current = operationId();
       setBusy(true);
       try {
         let res: LensRunResponse | null = null;
         if (online) {
           res = await onRunAsyncJob<LensRunResponse>(
             'lens_run',
-            payload,
+            { ...payload, operation_id: request },
             `${activeLens?.title ?? (lang === 'zh' ? '认知透镜' : idToRun)} · ${course}`,
           );
         } else {
           res = await apiPost<LensRunResponse>('lens_run', { ...payload, offline: true });
         }
-        if (!res) return;
+        if (!res || currentRequest.current !== request) return;
         if (res.error) {
           toast.error(res.error);
           return;
@@ -238,9 +317,9 @@ export function LensRunnerModal({
         }
         setMessage('');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (currentRequest.current === request) toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
+        if (currentRequest.current === request) setBusy(false);
       }
     },
     [
@@ -263,6 +342,8 @@ export function LensRunnerModal({
 
   // Sync target when modal opens
   useEffect(() => {
+    currentRequest.current = undefined;
+    setBusy(false);
     if (!open || !target) return;
     setLensId(target.lensId);
     setTopic(target.topic ?? '');
@@ -274,6 +355,7 @@ export function LensRunnerModal({
     setProbeRound(0);
     setProbeComplete(false);
     if (target.autoRun !== false) {
+      const request = currentRequest.current = operationId();
       // Trigger initial run cleanly using target values
       const payload: Record<string, unknown> = {
         course,
@@ -289,6 +371,7 @@ export function LensRunnerModal({
       setBusy(true);
       apiPost<LensRunResponse>('lens_run', payload)
         .then((res) => {
+          if (currentRequest.current !== request) return;
           if (res.error) {
             toast.error(res.error);
             return;
@@ -300,9 +383,10 @@ export function LensRunnerModal({
             setProbeComplete(Boolean(res.complete));
           }
         })
-        .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-        .finally(() => setBusy(false));
+        .catch((err) => { if (currentRequest.current === request) toast.error(err instanceof Error ? err.message : String(err)); })
+        .finally(() => { if (currentRequest.current === request) setBusy(false); });
     }
+    return () => { currentRequest.current = undefined; };
   }, [open, target, course]);
 
   const latest = history.length > 0 ? history[history.length - 1].res : null;
@@ -316,9 +400,10 @@ export function LensRunnerModal({
     <AnimatePresence>
       {open ? (
         <div className={cn('fixed inset-0 flex items-center justify-center p-3 sm:p-5', zClass)}>
-          <div className="fixed inset-0 bg-black/52" onClick={onClose} />
+          <div className="fixed inset-0 bg-black/52" data-modal-scrim="1" onClick={onClose} />
           <motion.div
             data-testid="lens-runner-modal"
+            ref={dialog} role="dialog" aria-modal="true"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -377,6 +462,8 @@ export function LensRunnerModal({
                 value={lensId}
                 onChange={(e) => {
                   const next = e.target.value;
+                  currentRequest.current = undefined;
+                  setBusy(false);
                   playSound('snap');
                   setLensId(next);
                   setProbeId(null);
@@ -434,6 +521,9 @@ export function LensRunnerModal({
                 {lang === 'zh' ? '开启 AI 老师' : 'Connect AI teacher'}
               </button>}
 
+              {backgroundLensCount > 0 && <span className="study-caption">
+                {lang === 'zh' ? `另有 ${backgroundLensCount} 个后台透镜任务` : `${backgroundLensCount} other lens job(s)`}
+              </span>}
               {activeLensJob && onCancelJob ? (
                 <button
                   type="button"
@@ -461,6 +551,7 @@ export function LensRunnerModal({
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               <EvidenceThinkingBar
                 course={course}
+                jobId={activeLensJob?.jobId ?? ''}
                 tasks={['lens_run']}
                 onOpenPage={onOpenPage}
                 onCancel={onCancelJob}
@@ -541,21 +632,45 @@ export function LensRunnerModal({
                       )}
 
                       {entry.res.sources && entry.res.sources.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
+                        <div className="flex flex-wrap gap-1.5 pt-1" data-testid="lens-readable-sources">
                           {entry.res.sources.map((src, si) => (
                             <button
                               key={`${src.page_id}-${si}`}
                               type="button"
                               title={src.quote}
-                              onClick={() => onOpenPage(src.page_id, src.cite, src.quote)}
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                              data-match={src.match ?? 'page'}
+                              onClick={() => void openVerifiedSource(src)}
+                              className="nw-cite-pill inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                             >
                               <FileText className="size-2.5" />
-                              <span>{src.cite}</span>
+                              <span>{readableSourceLabel(src, lang)}</span>
+                              {src.quote ? (
+                                <span className="max-w-[160px] truncate text-[var(--mute)]">· {src.quote}</span>
+                              ) : null}
                             </button>
                           ))}
                         </div>
                       ) : null}
+
+                      {entry.res.formulas && entry.res.formulas.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 pt-1" data-testid="lens-readable-formulas">
+                          {entry.res.formulas.map((fm, fi) => (
+                            <button
+                              key={`fm-${fm.page_id}-${fi}`}
+                              type="button"
+                              title={fm.quote}
+                              data-match={fm.match}
+                              onClick={() => void openVerifiedSource(fm)}
+                              className="nw-cite-pill inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 py-0.5 text-[11px] text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+                            >
+                              <span>{fm.quote}</span>
+                              <span className="text-[var(--mute)]">({readableSourceLabel(fm, lang)})</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      <LensManifestStrip manifest={entry.res.context_manifest} lang={lang} />
 
                       <TraceCapsule
                         trace={entry.res.trace}
@@ -599,6 +714,7 @@ export function LensRunnerModal({
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeEvent(e) || e.defaultPrevented || e.repeat) return;
                     if ((e.metaKey || e.ctrlKey || !e.shiftKey) && e.key === 'Enter') {
                       e.preventDefault();
                       executeRun();

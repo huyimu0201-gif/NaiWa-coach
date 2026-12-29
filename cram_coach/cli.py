@@ -21,7 +21,7 @@ class Parser(argparse.ArgumentParser):
         super().error(message)
 
 
-def arguments():
+def parser():
     p = Parser(
         prog="naiwa-coach",
         epilog="Use desktop for Windows WebView2 or --web as an alias for serve.",
@@ -66,6 +66,18 @@ def arguments():
             q.add_argument("--confirm", required=True, help="Exact course name")
         if name == "course_undo":
             q.add_argument("undo_id")
+        if name == "outline_undo":
+            q.add_argument("undo_id", type=int, help="Undo ID from an outline publication")
+        if name == "placement":
+            answers = q.add_mutually_exclusive_group(required=True)
+            answers.add_argument(
+                "--answer", action="append", type=int, nargs=2, metavar=("ID", "LEVEL"),
+                help="Repeat for 1–5 concepts, e.g. --answer 1 2 --answer 3 0",
+            )
+            answers.add_argument(
+                "--answers", type=json.loads,
+                help='JSON array of 1–5 answers, e.g. [{"id":1,"assessment":2}]',
+            )
         if name in {"export-anki", "audio_brief"}:
             q.add_argument("-o", "--output", type=Path)
         if name == "audio_brief":
@@ -81,7 +93,25 @@ def arguments():
                 "--template", choices=["stem_formula", "domain_anchor", "cybersec_ops"]
             )
         if name in tutor.ACTIONS:
-            if name in {"tutor_start", "lesson_start"}:
+            if name == "tutor_live":
+                target = q.add_mutually_exclusive_group(required=True)
+                target.add_argument(
+                    "id", type=int, nargs="?", metavar="CONCEPT_ID",
+                    help="Open a lesson using the concept ID from outline, e.g. tutor_live 1 --offline",
+                )
+                target.add_argument("--session-id", type=int, help="Continue an existing lesson")
+                q.add_argument(
+                    "--intent", default="open",
+                    choices=("open", "teach", "ask", "answer", "simplify", "example",
+                             "expand", "understood", "hint", "reveal", "next", "retry",
+                             "skip", "replay", "bank", "generate", "recall_skip"),
+                )
+                q.add_argument("--last-turn-id", type=int, help="Most recent turns[].id")
+                q.add_argument("--check-id", help="Current live.check.check_id")
+                q.add_argument("--scope-id")
+                q.add_argument("--message")
+                q.add_argument("--timezone")
+            elif name in {"tutor_start", "lesson_start"}:
                 q.add_argument("id", type=int)
                 q.add_argument("--mode", choices=["interactive", "quick_card"])
                 q.add_argument("--pages", nargs="+", type=int)
@@ -269,6 +299,8 @@ def arguments():
                 action="store_true",
                 help="Return a fenced prompt without sending it",
             )
+        if name == "ask":
+            q.add_argument("--offline", action="store_true")
         if name == "concept" or name in TASKS - {"merge"}:
             q.add_argument(
                 "--pages",
@@ -293,10 +325,28 @@ def arguments():
         }.get(name)
         if arg:
             q.add_argument(arg)
+    return p
+
+
+def arguments():
+    p = parser()
     argv = sys.argv[1:]
     if "--web" in argv and ("--" not in argv or argv.index("--web") < argv.index("--")):
         argv[argv.index("--web")] = "serve"
-    return {k: v for k, v in vars(p.parse_args(argv)).items() if v is not None}
+    args = {k: v for k, v in vars(p.parse_args(argv)).items() if v is not None}
+    if args["action"] == "placement" and "answer" in args:
+        args["answers"] = [
+            dict(id=cid, assessment=level) for cid, level in args.pop("answer")
+        ]
+    if args["action"] == "tutor_live":
+        if args["intent"] == "open":
+            if "id" not in args or {"last_turn_id", "check_id", "message"} & args.keys():
+                p.error("Opening a lesson requires a concept ID")
+        elif not {"session_id", "last_turn_id"} <= args.keys():
+            p.error("Continuing requires --session-id and --last-turn-id")
+        if (args["intent"] in {"ask", "answer"}) != ("message" in args):
+            p.error("Use --message for ask or answer")
+    return args
 
 
 def run_model(data, course, **args):
@@ -321,6 +371,27 @@ def open_browser(url, disabled=False):
         webbrowser.open(url)
     except (OSError, webbrowser.Error):
         pass
+
+
+def _publish_deck(output, package):
+    """Never replace a destination, even when another export wins the race."""
+    from tempfile import NamedTemporaryFile
+
+    with NamedTemporaryFile(dir=output.parent, prefix=".anki-", delete=False) as temp:
+        path = Path(temp.name)
+        try:
+            temp.write(package)
+            temp.flush()
+            os.fsync(temp.fileno())
+            temp.close()
+            if os.name == "nt":
+                # MoveFile on Windows fails if the target already exists.
+                path.rename(output)
+            else:
+                os.link(path, output)
+        finally:
+            temp.close()
+            path.unlink(missing_ok=True)
 
 
 def main():
@@ -425,8 +496,12 @@ def main():
             name = re.sub(r"[^\w-]", "_", course)
             output = a.get("output", Path(f"naiwa-coach-{name}.apkg"))
             package = anki_package(data, course)
-            output.write_bytes(package)
-            result = dict(file=str(output), bytes=len(package))
+            try:
+                _publish_deck(output, package)
+            except FileExistsError:
+                result, code = dict(error="Output already exists", file=str(output)), 2
+            else:
+                result = dict(file=str(output), bytes=len(package))
         elif action == "ask":
             result = run_model(data, course, **a)
             if result.get("error"):

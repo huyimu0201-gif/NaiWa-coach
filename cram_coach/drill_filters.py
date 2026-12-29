@@ -14,7 +14,7 @@ def latest_review(alias):
         raise ValueError("Unknown card alias")
     return f"""(SELECT id FROM review_logs WHERE card_id={alias}.id
         AND review_time_ms>=0 AND review_time_ms<{MAX_REVIEW_MS}
-        ORDER BY review_time_ms DESC,id DESC LIMIT 1)"""
+        ORDER BY review_time_ms DESC,event_order DESC,id DESC LIMIT 1)"""
 
 
 def parse(args):

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { BrainCircuit, ChevronDown, Clock3, Loader2, SlidersHorizontal, Target } from 'lucide-react';
 import { studyApi } from '@/lib/api';
-import { NumberFlow } from '@/components/ui/NumberFlow';
+import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { duration, gapText, percent } from '@/lib/today';
 import type { ExamReadiness, Lang, SrsOptimization } from '@/lib/types';
 
@@ -77,11 +77,21 @@ export function ForecastPanel({ stats, lang, course, error, onRefresh, onSetExam
     !stats || !m ? <p className="nw-forecast-state" role="status">{zh ? '正在计算…' : 'Calculating…'}</p> : <>
       <div className="nw-forecast-top">
         <Retention value={stats.projected_retention} />
-        <div>
-          <p>{zh ? '当前留存' : 'Retention now'} <b data-testid="current-retention">{percent(stats.current_retention)}</b></p>
-          <p>{zh ? '已练卡片' : 'Reviewed'} <b>{stats.reviewed} / {stats.cards}</b></p>
-          <p>{zh ? '整套准备度' : 'Whole deck'} <b data-testid="deck-readiness">{percent(stats.projected_exam_readiness)}</b></p>
-        </div>
+        <NumberFlowGroup>
+          <div>
+            <p>{zh ? '当前留存' : 'Retention now'} <b data-testid="current-retention">
+              {stats.current_retention != null && stats.current_retention >= .005
+                ? <NumberFlow value={Math.round(stats.current_retention * 100)} suffix="%" />
+                : percent(stats.current_retention)}
+            </b></p>
+            <p>{zh ? '已练卡片' : 'Reviewed'} <b><NumberFlow value={stats.reviewed} /> / <NumberFlow value={stats.cards} /></b></p>
+            <p>{zh ? '整套准备度' : 'Whole deck'} <b data-testid="deck-readiness">
+              {stats.projected_exam_readiness != null && stats.projected_exam_readiness >= .005
+                ? <NumberFlow value={Math.round(stats.projected_exam_readiness * 100)} suffix="%" />
+                : percent(stats.projected_exam_readiness)}
+            </b></p>
+          </div>
+        </NumberFlowGroup>
       </div>
       <p className="nw-caption">{reason}
         {stats.state === 'no_exam' && <button className="nw-link" onClick={onSetExam}>{zh ? '设置考期' : 'Set date'}</button>}

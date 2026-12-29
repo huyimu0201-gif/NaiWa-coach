@@ -9,6 +9,7 @@ import {
   snapshotDay, undoPocketRating, watchPocket, type PocketDraft, type PocketProgress,
 } from '@/lib/offlinePwa';
 import { buildDeck, type PocketDeck } from './PocketCards';
+import { validPocketLease } from '@/lib/pocketLease';
 import { isLan, usePocketLibrary } from './PocketLibrary';
 import { PocketRecall } from './PocketRecall';
 import { PocketDevice, PocketNotes, PocketPairing } from './PocketTools';
@@ -37,7 +38,8 @@ export function MobilePocketShell({
   course, onSelectCourse, onExitPocketMode, lang, theme, onTheme, onToggleLang,
 }: MobilePocketShellProps) {
   const zh = lang === 'zh';
-  const { status, directory, snapshot, online, refresh, sync, pairingComplete } = usePocketLibrary(course, onSelectCourse);
+  const { status, directory, snapshot, online, checkedAt, refresh, sync, pairingComplete } = usePocketLibrary(course, onSelectCourse);
+  const checked = validPocketLease(checkedAt, online);
   const [tab, setTab] = useState<Tab>('t0');
   const [filter, setFilter] = useState<Exclude<PocketDeck, 'cloze'>>('today');
   const [device, setDevice] = useState(false);
@@ -45,11 +47,16 @@ export function MobilePocketShell({
   const [notice, setNotice] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [pinned, setPinned] = useState<string | null>(null);
-  const [queue, setQueue] = useState<Awaited<ReturnType<typeof pocketQueueInfo>>>({ count: 0, held: 0, paused: 0, undo: null });
+  const [queueInfo, setQueue] = useState<Awaited<ReturnType<typeof pocketQueueInfo>> | null>(null);
   const [progress, setProgress] = useState<PocketProgress | null>(null);
   const generation = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
   const date = snapshot ? snapshotDay(snapshot) : '';
+  const scope = snapshot?.scope_id;
+  const queue = queueInfo?.course === course && queueInfo.date === date && queueInfo.scope === scope
+    ? queueInfo : { count: 0, courseCount: 0, held: 0, paused: 0, undo: null };
+  const pendingLabel = zh ? `本课待同步 ${queue.courseCount} · 全设备待同步 ${queue.count}`
+    : `Pending here ${queue.courseCount} · Device total ${queue.count}`;
   const cachedDay = date && date !== new Date().toLocaleDateString('sv-SE');
   const deck = tab === 'cloze' ? 'cloze' : filter;
   const cards = useMemo(() => snapshot ? buildDeck(snapshot, deck, lang) : [], [snapshot, deck, lang]);
@@ -80,13 +87,13 @@ export function MobilePocketShell({
   const loadState = useCallback(async () => {
     const id = ++generation.current;
     const [info, local] = await Promise.all([
-      pocketQueueInfo(course, date),
+      pocketQueueInfo(course, date, scope),
       date ? readPocketProgress(course, date) : Promise.resolve(null),
     ]);
     if (id !== generation.current) return;
     setQueue(info);
     setProgress(local);
-  }, [course, date]);
+  }, [course, date, scope]);
 
   const report = useCallback(() => {
     setNotice(zh ? '本机记录已变化或空间不足，请同步后重试。' : 'Local data changed or storage is full. Refresh and retry.');
@@ -109,9 +116,10 @@ export function MobilePocketShell({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
       if (event.key === 'Escape') setDevice(false);
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z'
-        && !event.shiftKey && !device && queue.undo
+        && !event.shiftKey && !device && state && queue.undo
         && !(event.target as Element)?.closest?.('input, textarea, [contenteditable]')) {
         event.preventDefault();
         void undo();
@@ -124,17 +132,22 @@ export function MobilePocketShell({
   async function rate(event: MobileEventInput, missed?: PocketDraft) {
     if (!current) return;
     if (missed) setPinned(current.key);
-    await recordPocketRating({ ...event, scope_id: snapshot?.scope_id }, current.key, date, missed);
+    await recordPocketRating({ ...event, scope_id: snapshot?.scope_id,
+      closed_book: !!event.closed_book && validPocketLease(checkedAt, online && navigator.onLine) }, current.key, date, missed);
     await loadState();
     if (!missed) setPinned(null);
   }
 
   async function undo() {
-    if (!queue.undo) return;
+    if (!queue.undo || !state) return;
     const { id, key } = queue.undo;
     try {
       if (await undoPocketRating(id)) {
         await loadState();
+        if (state.completed[key] !== id) {
+          setNotice(zh ? '已撤销上一轮待发评分，本轮作答保留。' : 'Previous rating undone. Current answers kept.');
+          return;
+        }
         if (!cards.some(card => card.key === key)) {
           if (key.startsWith('cloze:')) setTab('cloze');
           else {
@@ -156,10 +169,10 @@ export function MobilePocketShell({
     try {
       const result = await sync();
       const count = result.accepted.length + result.duplicates.length;
-      const { count: remaining, held } = await pocketQueueInfo(course, date);
+      const { count: remaining, held } = await pocketQueueInfo(course, date, scope);
       setNotice(held > queue.held ? (zh ? '部分评分已暂存，请在设备设置中查看。' : 'Some ratings set aside. See device settings.')
-        : remaining ? (zh ? '仍有 ' + remaining + ' 条待同步，请检查课程状态。' : remaining + ' pending. Check course access.')
-          : count ? (zh ? '已同步 ' + count + ' 条评分' : count + ' ratings synced')
+        : remaining ? (zh ? '全设备仍有 ' + remaining + ' 条待同步，请检查课程状态。' : remaining + ' pending on device. Check course access.')
+          : count ? (zh ? '全设备已同步 ' + count + ' 条评分' : count + ' device ratings synced')
             : (zh ? '暂无待同步评分' : 'No ratings awaiting sync'));
     } catch (error) {
       setNotice(networkFailure(error) ? (zh ? '暂时连不上电脑，评分已保存在本机。' : 'Computer unreachable. Ratings saved locally.')
@@ -197,7 +210,7 @@ export function MobilePocketShell({
         </div>
         {status !== 'pair' && <button type="button" className="pocket-sync" data-testid="pocket-sync"
           data-online={online} disabled={syncing} onClick={() => void handleSync()}
-          aria-label={zh ? '立即同步，待同步 ' + queue.count + ' 条' : 'Sync now, ' + queue.count + ' pending'}>
+          title={pendingLabel} aria-label={(zh ? '同步全部可用课程，' : 'Sync all available courses, ') + pendingLabel}>
           {online ? <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} /> : <CloudOff size={17} />}
           {syncText}{queue.count > 0 && <strong data-testid="pocket-pending">{queue.count}</strong>}
         </button>}
@@ -211,9 +224,14 @@ export function MobilePocketShell({
       </header>
       {notice && <div data-testid="pocket-sync-notice" className="pocket-notice" role="status">{notice}</div>}
       <div className="pocket-scroll" ref={scroll}>
+        {(canReview || status === 'locked') && <p className="pocket-hint" data-testid="pocket-lock-lease">
+          {!checked && (zh ? '无法核实考试状态，仅作开卷复习。' : 'Exam status unavailable. Open-book review only. ')}
+          {checkedAt != null && (zh ? '上次核验 ' : 'Last checked ') + new Date(checkedAt).toLocaleTimeString()}
+        </p>}
         {device ? (
           <PocketDevice {...{ lang, theme, onTheme, onToggleLang, snapshot }} onExit={onExitPocketMode}
-            ready={shellReady} pending={queue.count} held={queue.held} paused={queue.paused} />
+            ready={shellReady} pendingLabel={pendingLabel} held={queue.held} paused={queue.paused}
+            onUndo={state && queue.undo ? undo : undefined} />
         ) : status === 'pair' ? (
           <PocketPairing lang={lang} onPaired={pairingComplete} />
         ) : !canReview || !snapshot ? (
@@ -255,19 +273,19 @@ export function MobilePocketShell({
           {current && state ? (
             <PocketRecall key={JSON.stringify([course, snapshot.scope_id, date, current.key])} course={course} scope={snapshot.scope_id}
               date={date} lang={lang} card={current}
-              closed={snapshot.mode === 'closed'} initial={state.drafts[current.key]} recorded={Boolean(state.completed[current.key])}
+              closed={checked && snapshot.mode === 'closed'} initial={state.drafts[current.key]} recorded={Boolean(state.completed[current.key])}
               onAdvance={() => setPinned(null)} onRate={rate} onError={report} />
           ) : state && (
             <section className="pocket-empty" data-testid="pocket-finish">
               {cards.length || deck === 'red' ? <CheckCircle2 size={38} /> : <Layers size={34} />}
               <h2>{cards.length ? (zh ? '这一轮完成了' : 'Round complete') :
                 deck === 'red' ? (zh ? '当前没有红牌' : 'No red cards') : (zh ? '暂无可刷题目' : 'No tasks here')}</h2>
-              <p>{queue.count ? (zh ? queue.count + ' 条评分等候同步' : queue.count + ' ratings awaiting sync')
-                : deck === 'today' && snapshot.daily?.postponed_count ?
+              <p data-testid="pocket-round-pending">{pendingLabel}</p>
+              <p>{deck === 'today' && snapshot.daily?.postponed_count ?
                   (zh ? '另有 ' + snapshot.daily.postponed_count + ' 项已按计划顺延。' : snapshot.daily.postponed_count + ' tasks scheduled later.')
                   : zh ? '可以稍作休息，也可以换个复习范围。' : 'Take a break or try another deck.'}</p>
               {!!cards.length && <button type="button" className="pocket-secondary" data-testid="pocket-restart"
-                onClick={() => void restartPocketRound(course, date, cards.map(card => card.key)).catch(report)}>
+                onClick={() => void restartPocketRound(course, date, cards.map(card => card.key), scope).catch(report)}>
                 {zh ? '再来一轮' : 'Repeat round'}
               </button>}
             </section>

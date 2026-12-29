@@ -1,9 +1,11 @@
 // Build with the .NET Framework compiler shipped with Windows (C# 5).
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -26,9 +28,76 @@ sealed partial class CoachWindow : Form
     readonly string profile;
     readonly Timer restoreView = new Timer { Interval = 180 };
     readonly Timer dismissExport = new Timer { Interval = 2000 };
+    readonly Timer heartbeat = new Timer { Interval = 200 };
+    readonly Stopwatch uptime = Stopwatch.StartNew();
+    readonly ConcurrentQueue<string> events = new ConcurrentQueue<string>();
+    readonly System.Threading.AutoResetEvent pendingEvents = new System.Threading.AutoResetEvent(false);
+    volatile bool stopEvents;
+    string operation = "";
+    uint uiThread;
+    [DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+    static readonly Regex Operation = new Regex(
+        @"^\{""type"":""operation"",""operation_id"":""([a-zA-Z0-9_-]{1,96})""(?:,""phase"":""(start|accepted|visible|completed|failed|cancelled|detached)"")?\}$");
+    static readonly Regex RenderTiming = new Regex(@"^""naiwa\.(frame_gap|long_task):([0-9]{1,9})""$");
+
+    // No disk, pipe or synchronous window calls in a WebView/WinForms callback.
+    // The Python owner owns the stall clock, so even a wedged CLR stays observable.
+    void TraceEvent(string phase, long duration = 0, int code = 0)
+    {
+        if (uiThread == 0 || stopEvents || events.Count >= 1024) return;
+        events.Enqueue(String.Format(CultureInfo.InvariantCulture,
+            "{{\"phase\":\"{0}\",\"operation_id\":\"{1}\",\"ui_tid\":{2},\"elapsed_ms\":{3},\"duration_ms\":{4},\"code\":{5}}}",
+            phase, operation, uiThread, uptime.ElapsedMilliseconds, duration, code));
+        pendingEvents.Set();
+    }
+
+    void StartMonitor()
+    {
+        uiThread = GetCurrentThreadId();
+        var writer = new System.Threading.Thread(() => {
+            try {
+                for (;;) {
+                    pendingEvents.WaitOne();
+                    string row;
+                    while (events.TryDequeue(out row)) Console.WriteLine(row);
+                    if (stopEvents) return;
+                }
+            }
+            catch (System.IO.IOException) { stopEvents = true; }
+        }) { IsBackground = true, Name = "NaiWa telemetry" };
+        writer.Start();
+        heartbeat.Tick += (s, e) => {
+            activation.Pulse();
+            TraceEvent("pump");
+        };
+        heartbeat.Start();
+        TraceEvent("host_started");
+    }
+
+    bool ReadTiming(string message)
+    {
+        if (message.Length > 220) return false;
+        var match = Operation.Match(message);
+        if (match.Success) {
+            string phase = match.Groups[2].Success ? match.Groups[2].Value : "start";
+            operation = match.Groups[1].Value;
+            TraceEvent(phase);
+            if (phase == "completed" || phase == "failed" || phase == "cancelled" || phase == "detached")
+                operation = "";
+            return true;
+        }
+        match = RenderTiming.Match(message);
+        if (!match.Success) return false;
+        TraceEvent(match.Groups[1].Value, Int32.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture));
+        return true;
+    }
     Process browser;
     bool viewMinimized;
     bool choosing;
+    bool overlay;
+    static readonly Regex FolderRequest = new Regex(
+        @"^""naiwa\.pickFolder\.(en|zh):([0-9a-f]{32})""$");
     bool loaded;
     bool darkCaption = true;
     Color captionSurface = StartupSurface;
@@ -42,6 +111,31 @@ sealed partial class CoachWindow : Form
         if (window === window.top && location.origin === '__ORIGIN__') {
             let pending;
             const channel = window.chrome.webview;
+            let lastFrame = 0, lastReport = -1000, sampling = false, sampleUntil = 0;
+            function timing(name, ms) {
+                const now = performance.now();
+                if (document.hidden || ms < 100 || now - lastReport < 1000) return;
+                lastReport = now;
+                channel.postMessage('naiwa.' + name + ':' + Math.round(ms));
+            }
+            if (PerformanceObserver.supportedEntryTypes.includes('longtask'))
+                new PerformanceObserver(list => {
+                    for (const entry of list.getEntries()) timing('long_task', entry.duration);
+                }).observe({type: 'longtask'});
+            document.addEventListener('visibilitychange', () => { lastFrame = 0; });
+            function measure(now) {
+                if (lastFrame) timing('frame_gap', now - lastFrame);
+                lastFrame = now;
+                if (now < sampleUntil && !document.hidden) requestAnimationFrame(measure);
+                else { sampling = false; lastFrame = 0; }
+            }
+            // Observe interaction frames only. Long tasks and the native pump remain monitored at rest.
+            function sampleInteraction() {
+                sampleUntil = performance.now() + 1200;
+                if (!sampling) { sampling = true; requestAnimationFrame(measure); }
+            }
+            for (const event of ['pointerdown', 'keydown', 'resize', 'wheel'])
+                window.addEventListener(event, sampleInteraction, {capture:true, passive:true});
             let frame = '__FRAME__', applied;
             function applyFrame() {
                 const root = document.documentElement;
@@ -57,24 +151,62 @@ sealed partial class CoachWindow : Form
             document.addEventListener('DOMContentLoaded', applyFrame, { once: true });
             document.addEventListener('DOMContentLoaded', () => {
                 const root = document.documentElement;
-                const update = () => channel.postMessage(
-                    root.lang.startsWith('en') ? 'naiwa.menu.en' : 'naiwa.menu.zh');
-                new MutationObserver(update).observe(root, {attributeFilter: ['lang']});
+                let language, overlay;
+                const update = () => {
+                    const next = root.lang.startsWith('en') ? 'en' : 'zh';
+                    const masked = root.dataset.nativeOverlay === 'true';
+                    if (next !== language) channel.postMessage('naiwa.menu.' + next);
+                    if (masked !== overlay) channel.postMessage('naiwa.overlay.' + (masked ? 'on' : 'off'));
+                    language = next;
+                    overlay = masked;
+                };
+                new MutationObserver(update).observe(root, {attributeFilter: ['lang', 'data-native-overlay']});
                 update();
             }, { once: true });
             window.addEventListener('resize', applyFrame);
+            // Match the existing .nw-bar drag and interactive no-drag zones.
+            // No layout observer, per-frame IPC or native region rebuilds.
+            function captionGesture(event) {
+                const target = event.target;
+                if (!event.isTrusted || !(target instanceof Element) ||
+                    !document.documentElement.hasAttribute('data-native-frame') ||
+                    !target.closest('.nw-bar') ||
+                    target.closest('button, .nw-popover, .nw-activity, a, input, textarea, select, [contenteditable]')) return;
+                const menu = event.type === 'contextmenu';
+                if (!menu && (!event.isPrimary || event.button !== 0)) return;
+                event.preventDefault();
+                channel.postMessage(menu ? 'naiwa.caption.menu' : 'naiwa.caption.press');
+            }
+            window.addEventListener('pointerdown', captionGesture, true);
+            window.addEventListener('contextmenu', captionGesture, true);
             channel.addEventListener('message', event => {
                 if (typeof event.data === 'string' && event.data.startsWith('naiwa.frame:')) {
                     frame = event.data.slice('naiwa.frame:'.length);
                     applyFrame();
                     return;
                 }
-                if (pending && typeof event.data === 'string'
-                        && event.data.startsWith('naiwa.folder:')) {
-                    pending(event.data.slice('naiwa.folder:'.length) || null);
-                    pending = undefined;
-                }
+                if (!pending || typeof event.data !== 'string') return;
+                const prefix = 'naiwa.folder:' + pending.id + ':';
+                if (!event.data.startsWith(prefix)) return;
+                const result = event.data.slice(prefix.length);
+                if (result === 'open') renewFolderLease();
+                else if (result === 'cancel') settleFolder(null);
+                else if (result.startsWith('ok:') && result.length > 3) settleFolder(result.slice(3));
+                else settleFolder(undefined);
             });
+            function settleFolder(value) {
+                if (!pending) return;
+                const {timer, resolve, reject} = pending;
+                pending = undefined;
+                clearTimeout(timer);
+                if (value === undefined) reject(new Error('Folder picker unavailable'));
+                else resolve(value);
+            }
+            function renewFolderLease() {
+                clearTimeout(pending.timer);
+                pending.timer = setTimeout(() => settleFolder(undefined), 12000);
+            }
+            window.addEventListener('pagehide', () => settleFolder(null));
             Object.defineProperty(window, 'naiwaDesktop', {
                 value: Object.freeze({
                     setAppearance(dark, surface, text) {
@@ -83,11 +215,15 @@ sealed partial class CoachWindow : Form
                             channel.postMessage('naiwa.appearance:' + (dark ? '1' : '0') + surface + text);
                     },
                     pickFolder() {
-                        if (pending) return Promise.resolve(null);
-                        return new Promise(resolve => {
-                            pending = resolve;
-                            const english = document.documentElement.lang.startsWith('en');
-                            channel.postMessage(english ? 'naiwa.pickFolder.en' : 'naiwa.pickFolder');
+                        if (pending) return Promise.reject(new Error('Folder picker already open'));
+                        return new Promise((resolve, reject) => {
+                            const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                                b => b.toString(16).padStart(2, '0')).join('');
+                            pending = { id, resolve, reject };
+                            renewFolderLease();
+                            const lang = document.documentElement.lang.startsWith('en') ? 'en' : 'zh';
+                            try { channel.postMessage('naiwa.pickFolder.' + lang + ':' + id); }
+                            catch { settleFolder(undefined); }
                         });
                     }
                 })
@@ -143,6 +279,14 @@ sealed partial class CoachWindow : Form
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing && heartbeat != null) {
+            heartbeat.Dispose();
+            if (uiThread != 0 && !stopEvents) {
+                TraceEvent("host_exit");
+                stopEvents = true;
+                pendingEvents.Set();
+            }
+        }
         if (disposing) DisposeTray();
         if (disposing && restoreView != null) restoreView.Dispose();
         if (disposing && dismissExport != null) dismissExport.Dispose();
@@ -162,6 +306,16 @@ sealed partial class CoachWindow : Form
     }
 
     protected override void WndProc(ref Message message)
+    {
+        long start = uptime != null ? uptime.ElapsedMilliseconds : 0;
+        try { DispatchWindowMessage(ref message); }
+        finally {
+            if (uptime != null && uptime.ElapsedMilliseconds - start >= 100)
+                TraceEvent("slow_dispatch", uptime.ElapsedMilliseconds - start, message.Msg);
+        }
+    }
+
+    void DispatchWindowMessage(ref Message message)
     {
         if (message.Msg == 0x112 && (message.WParam.ToInt64() & 0xFFF0) == QuitCommand) {
             Quit(); // WM_SYSCOMMAND from the window's system menu.
@@ -185,6 +339,8 @@ sealed partial class CoachWindow : Form
                              CultureInfo.InvariantCulture, out surface)
             || !int.TryParse(message.Substring(mode + 9, 6), NumberStyles.AllowHexSpecifier,
                              CultureInfo.InvariantCulture, out text)) return;
+        if (darkCaption == (message[mode] == '1') && (captionSurface.ToArgb() & 0xffffff) == surface
+            && (captionText.ToArgb() & 0xffffff) == text) return;
         darkCaption = message[mode] == '1';
         captionSurface = Color.FromArgb(unchecked((int)0xff000000) | surface);
         captionText = Color.FromArgb(unchecked((int)0xff000000) | text);
@@ -210,11 +366,12 @@ sealed partial class CoachWindow : Form
             await view.EnsureCoreWebView2Async(env);
             if (IsShuttingDown) return;
             var core = view.CoreWebView2;
+            core.ProcessFailed += (s, e) => TraceEvent("webview_failed", 0, (int)e.ProcessFailedKind);
             browser = Process.GetProcessById((int)core.BrowserProcessId);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
-            EnableDragRegions(core.Settings);
+            ConfigureCaption(core.Settings);
             try { WatchPackageDownloads(core); }
             catch (NotImplementedException) { /* Older runtimes keep their default download UI. */ }
             core.NavigationStarting += (s, e) => { e.Cancel = !Local(e.Uri); };
@@ -224,26 +381,41 @@ sealed partial class CoachWindow : Form
                 Uri link;
                 if (e.IsUserInitiated && Uri.TryCreate(e.Uri, UriKind.Absolute, out link)
                     && link.Scheme == Uri.UriSchemeHttps && !Local(e.Uri)) {
-                    try { Process.Start(new ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true }); }
-                    catch (System.ComponentModel.Win32Exception) { }
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ => {
+                        try { Process.Start(new ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true }); }
+                        catch (System.ComponentModel.Win32Exception) { }
+                    });
                 }
             };
             core.WebMessageReceived += (s, e) => {
-                if (IsShuttingDown || !Local(e.Source) || !Local(core.Source)) return;
+                if (IsShuttingDown || !Local(e.Source)) return;
                 string message = e.WebMessageAsJson;
+                if (ReadTiming(message)) return;
+                if (!Local(core.Source)) return;
+                if (message == "\"naiwa.caption.press\"" || message == "\"naiwa.caption.menu\"") {
+                    QueueCaptionGesture(message == "\"naiwa.caption.menu\"");
+                    return;
+                }
                 if (message == "\"naiwa.menu.en\"" || message == "\"naiwa.menu.zh\"") {
                     SetMenuLanguage(message == "\"naiwa.menu.en\"");
                     return;
                 }
                 if (message.StartsWith(AppearanceMessage, StringComparison.Ordinal)) {
-                    ReadAppearance(message);
+                    BeginInvoke((Action)(() => { if (!IsShuttingDown) ReadAppearance(message); }));
                     return;
                 }
-                bool english = message == "\"naiwa.pickFolder.en\"";
-                if (choosing || (!english && message != "\"naiwa.pickFolder\"")) return;
+                if (message == "\"naiwa.overlay.on\"" || message == "\"naiwa.overlay.off\"") {
+                    overlay = message == "\"naiwa.overlay.on\"";
+                    RefreshFrameButtons();
+                    return;
+                }
+                var request = FolderRequest.Match(message);
+                if (!request.Success) return;
+                string id = request.Groups[2].Value;
+                if (choosing) { ReplyFolder(id, "busy"); return; }
                 choosing = true;
                 // A modal dialog must not nest a message loop in a WebView2 callback.
-                BeginInvoke((Action)(() => PickFolder(english)));
+                BeginInvoke((Action)(() => PickFolder(request.Groups[1].Value == "en", id)));
             };
             core.NavigationCompleted += (s, e) => {
                 if (IsShuttingDown) return;
@@ -252,6 +424,7 @@ sealed partial class CoachWindow : Form
                 if (e.IsSuccess && Local(core.Source)) {
                     loaded = true;
                     Text = Title;
+                    TraceEvent("navigation_ready");
                 }
                 else if (!IsDisposed) {
                     BeginInvoke((Action)(() => {
@@ -317,23 +490,40 @@ sealed partial class CoachWindow : Form
         };
     }
 
-    void PickFolder(bool english)
+    void ReplyFolder(string id, string result)
     {
-        string path = "";
+        if (IsShuttingDown || view.IsDisposed) return;
         try {
-            if (IsShuttingDown || view.CoreWebView2 == null || !Local(view.CoreWebView2.Source)) return;
-            path = CourseFolderDialog.Show(Handle, english);
+            var core = view.CoreWebView2;
+            if (core != null && Local(core.Source))
+                core.PostWebMessageAsString("naiwa.folder:" + id + ":" + result);
         }
-        catch (COMException) {
-            if (!IsDisposed) MessageBox.Show(this, english
-                ? "Unable to open the folder picker. Paste a folder path instead."
-                : "无法打开文件夹选择器，请直接粘贴资料目录路径。",
-                Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        finally {
-            choosing = false;
-            if (!IsShuttingDown && view.CoreWebView2 != null && Local(view.CoreWebView2.Source))
-                view.CoreWebView2.PostWebMessageAsString("naiwa.folder:" + path);
+        catch (COMException) { TraceEvent("folder_bridge_lost"); }
+        catch (InvalidOperationException) { TraceEvent("folder_bridge_lost"); }
+    }
+
+    void PickFolder(bool english, string id)
+    {
+        string result = "error";
+        // WM_TIMER is dispatched by the shell's modal loop. A human may take
+        // arbitrarily long to choose, but a dead bridge cannot lock the UI.
+        using (var lease = new Timer { Interval = 2000 }) {
+            try {
+                if (IsShuttingDown || view.CoreWebView2 == null || !Local(view.CoreWebView2.Source)) return;
+                lease.Tick += (s, e) => ReplyFolder(id, "open");
+                lease.Start();
+                ReplyFolder(id, "open");
+                string path = CourseFolderDialog.Show(Handle, english);
+                if (path == null) result = "cancel";
+                else if (path.Length > 0) result = "ok:" + path;
+            }
+            catch (COMException) { TraceEvent("folder_error"); }
+            catch (InvalidOperationException) { TraceEvent("folder_error"); }
+            finally {
+                lease.Stop();
+                choosing = false;
+                ReplyFolder(id, result);
+            }
         }
     }
 
@@ -350,6 +540,7 @@ sealed partial class CoachWindow : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var form = new CoachWindow(url, args[1]);
+        if (args.Length == 3) form.StartMonitor();
         using (form) Application.Run(form);
         // Allow WebView2 to commit profile and IndexedDB changes before the
         // owning Python process closes its Windows job handle.

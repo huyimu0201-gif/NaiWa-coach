@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -121,11 +122,12 @@ def check_layout(page, shots=None, name=None):
         page.screenshot(path=shots / ("pocket-" + name + ".png"))
 
 
-def run(pw, port, data, shots):
+def run(pw, port, data, shots, channel=None):
     desktop = pw.request.new_context(base_url=f"http://127.0.0.1:{port}")
     pin = desktop.get("/api/lan/info").json()["pin"]
     url = f"http://phone.localhost:{port}"
     browser = pw.chromium.launch(
+        channel=channel,
         args=["--host-resolver-rules=MAP phone.localhost 127.0.0.1"]
     )
     context = browser.new_context(
@@ -241,6 +243,13 @@ def run(pw, port, data, shots):
     tid("pocket-rate-3").tap()
     expect(tid("pocket-pending")).to_have_text("3")
     expect(tid("pocket-finish")).to_be_visible()
+    expect(tid("pocket-round-pending")).to_have_text("本课待同步 3 · 全设备待同步 3")
+    tid("pocket-restart").tap()
+    expect(tid("pocket-progress")).to_have_text("0 / 3")
+    expect(tid("pocket-undo")).to_be_visible()
+    tid("pocket-device").tap()
+    expect(tid("pocket-device-pending")).to_have_text("本课待同步 3 · 全设备待同步 3")
+    tid("pocket-device").tap()
     events = [
         {k: v for k, v in row.items() if k not in {"local", "sequence"}}
         for row in page.evaluate(READ_DB, "outbox")
@@ -268,15 +277,25 @@ def run(pw, port, data, shots):
     ) as db:
         payloads = db.execute("SELECT payload FROM mobile_events").fetchall()
         assert len(payloads) == 3 and "PRIVATE_LOCAL_ANSWER" not in str(payloads)
+        # Retain the exact student's rating in the event log. Offline work
+        # lacks an exam lease and can only enter FSRS as assisted practice.
+        stored = [json.loads(payload) for (payload,) in payloads]
+        assert {r["event_id"]: r for r in stored} == {r["event_id"]: r for r in events}
+        assert all(event["closed_book"] is False for event in stored)
+        assert [(e["mastery_level"], e["timezone"], e.get("confidence")) for e in events] == [
+            (4, "Asia/Tokyo", 0.75),
+            (1, "Asia/Tokyo", None),
+            (3, "Asia/Tokyo", None),
+        ]
         logs = db.execute(
             """SELECT l.mastery_level,l.timezone,l.confidence FROM review_logs l
                JOIN srs_cards c ON c.id=l.card_id WHERE c.course='Orbit' ORDER BY l.id"""
         ).fetchall()
         assert logs == [
-            (4, "Asia/Tokyo", 0.75),
+            (1, "Asia/Tokyo", 0.75),
             (1, "Asia/Tokyo", None),
-            (3, "Asia/Tokyo", None),
-        ]
+            (1, "Asia/Tokyo", None),
+        ], logs
     page.reload(wait_until="networkidle")
     for tab, text in (("nodes", "图谱精华"), ("kit", "考前急救表")):
         tid("pocket-tab-" + tab).tap()
@@ -336,6 +355,9 @@ def run(pw, port, data, shots):
             "offline": True,
         },
     ).ok
+    # An empty outbox and an already-visible tab must not prevent an exam lock.
+    expect(page.get_by_text("电脑正在进行闭卷考试", exact=False)).to_be_visible(timeout=25_000)
+    expect(tid("pocket-card")).to_have_count(0)
     page.reload(wait_until="networkidle")
     expect(page.get_by_text("电脑正在进行闭卷考试", exact=False)).to_be_visible()
     expect(tid("pocket-card")).to_have_count(0)
@@ -356,16 +378,19 @@ def run(pw, port, data, shots):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--channel")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--static", type=Path, default=ROOT / "cram_coach" / "static")
     parser.add_argument("--shots", type=Path)
     args = parser.parse_args()
+    if node := shutil.which("node"):
+        os.environ.setdefault("PLAYWRIGHT_NODEJS_PATH", node)
     if args.shots:
         args.shots.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as tmp:
         data = Path(tmp).resolve() / "library"
         with server(args.python, data, args.static) as port, sync_playwright() as pw:
-            run(pw, port, data, args.shots)
+            run(pw, port, data, args.shots, args.channel)
 
 
 if __name__ == "__main__":

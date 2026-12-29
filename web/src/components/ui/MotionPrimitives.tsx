@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
+  AnimatePresence,
   motion,
   motionValue,
   useSpring,
@@ -11,6 +12,47 @@ import {
 } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { createFrameTask, gateCssMotion } from '@/lib/frameClock';
+import { usePrismPrefs } from '@/lib/prismMotion';
+
+const COLLAPSE_EASE = [0.22, 1, 0.36, 1] as const;
+
+/**
+ * Restrained layout-yielding disclosure container.
+ * Uses height 0 -> auto animation with zero idle rAF and strict reduced-motion respect.
+ */
+export function SmoothCollapse({
+  open,
+  children,
+  className,
+  testId,
+}: {
+  open: boolean;
+  children: React.ReactNode;
+  className?: string;
+  testId?: string;
+}) {
+  const osReduced = Boolean(useReducedMotion());
+  const [prefs] = usePrismPrefs();
+  const instant = osReduced || prefs.motion === 'off';
+
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <motion.div
+          key="collapse-body"
+          data-testid={testId}
+          initial={instant ? { opacity: 1, height: 'auto' } : { opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={instant ? { opacity: 0, height: 0 } : { opacity: 0, height: 0 }}
+          transition={instant ? { duration: 0 } : { duration: 0.22, ease: COLLAPSE_EASE }}
+          className={cn('overflow-hidden', className)}
+        >
+          {children}
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  );
+}
 
 // Ported from motion-primitives (MIT): BorderTrail, ProgressiveBlur, Spotlight, SlidingNumber
 

@@ -112,8 +112,8 @@ _SYMBOL = {
 _ESCAPES = {
     "\\": r"\backslash{}",
     "_": r"\_",
-    "^": r"\hat{}",
-    "~": r"\sim{}",
+    "^": r"\text{\textasciicircum}",
+    "~": r"\text{\textasciitilde}",
     "%": r"\%",
     "$": r"\$",
     "{": r"\{",
@@ -164,6 +164,9 @@ _ACCENTS = {
     "→": "vec",
     "̇": "dot",
     "̈": "ddot",
+    "\u20db": "dddot",
+    "\u20dc": "ddddot",
+    "\u20e1": "overleftrightarrow",
     "̌": "check",
     "̆": "breve",
     "́": "acute",
@@ -287,7 +290,16 @@ def _render(node):
         elif kind == "groupChr":
             command = "overbrace" if _property(node, "pos") == "top" else "underbrace"
         elif kind == "acc":
-            command = _ACCENTS.get(_property(node, "chr"), "hat")
+            accent = _property(node, "chr", "\u0302")
+            command = _ACCENTS.get(accent)
+            if not command:
+                # Preserve unsupported marks as Unicode on a dotted circle.
+                # A silent hat fallback changes the mathematical operation.
+                code = " ".join(f"U+{ord(c):04X}" for c in accent)
+                return (
+                    r"\overset{\text{◌" + _literal(accent) + "}}{" + part()
+                    + r"}\;\text{[核对原式 " + code + "]}"
+                )
         else:
             command = "boxed" if kind == "borderBox" else "phantom"
         return "\\" + command + "{" + part() + "}"

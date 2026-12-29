@@ -12,7 +12,14 @@ from .documents import PDF_LOCK
 
 def public_page(row):
     """Legacy manually imported records can contain a path instead of a name."""
+    from .public_text import NOTES, SOLUTION, visible
+
     doc = dict(row)
+    main, marker, notes = (doc.get("body") or "").partition(NOTES)
+    if marker and SOLUTION.search(notes):
+        doc["body"] = main.rstrip()
+        doc["title"] = visible(doc.get("title")) or "Page"
+        doc["anchor"] = visible(doc.get("anchor")) if (doc.get("anchor") or "") in main else doc["title"]
     name = doc.get("filename") or ""
     doc["filename"] = name.replace("\\", "/").rsplit("/", 1)[-1]
     if name != doc["filename"]:
@@ -22,55 +29,86 @@ def public_page(row):
     return doc
 
 
-def search(db, course, query, limit=20):
+def search(db, course, query, limit=20, *, offset=0, counts=None):
+    from . import lexical, source_refs
+    from .content_hygiene import OCR_LABEL
     from .retrieval import rank, window
     from .verification import Pool
 
     if not isinstance(query, str):
         raise ValueError("Expected search text")
     term = query.strip()
-    if not term or len(term) > 500 or "\0" in term or limit <= 0:
+    if not term or len(term) > 500 or "\0" in term or (limit <= 0 and counts is None):
         return []
     passages = {}
-    scores, terms = rank(db, course, term, passages=passages)
-    selected = sorted(scores, key=lambda pid: (-scores[pid], pid))[:limit]
+    exact = set()
+    scores, terms = rank(db, course, term, passages=passages, exact=exact)
+    ordered = sorted(scores, key=lambda pid: (-scores[pid], pid))
+    if counts is not None:
+        # A sealed or withdrawn page must not contribute to the visible total.
+        allowed = {r[0] for r in db.execute(
+            """SELECT p.id FROM json_each(?) ids CROSS JOIN active_pages p ON p.id=ids.value
+            WHERE p.course=? AND NOT EXISTS(
+                SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)""",
+            (json.dumps(ordered), course),
+        )}
+        ordered = [pid for pid in ordered if pid in allowed]
+        counts.append(len(ordered))
+    selected = ordered[offset:offset + limit]
     if not selected:
         return []
     rows = db.execute(
-        """SELECT p.id,p.title,p.anchor,p.filename,p.num,p.ocr,p.body
+        """SELECT p.id,p.file_id,p.title,p.anchor,p.filename,p.num,p.ocr,p.body
         FROM json_each(?) ids CROSS JOIN active_pages p ON p.id=ids.value
-        WHERE p.course=? ORDER BY ids.key""",
+        WHERE p.course=? AND NOT EXISTS(
+            SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
+        ORDER BY ids.key""",
         (json.dumps(selected), course),
     )
     results = []
     pool = Pool(db, course)
+    precise = [term, *lexical.literals(term)]
     for row in rows:
         doc = public_page(row)
-        if doc["id"] in pool.pages:
+        if doc["id"] in pool.pages or doc["id"] in pool.invalid_pages:
             pool.sanitize(db, [doc])
-        body = doc.pop("body") or ""
-        doc.update(
-            excerpt=window(body, terms, 200, offset=passages.get(row["id"], 0)),
-            cite=f"({doc['filename']} p.{row['num']})",
-        )
+        # Legacy OCR remains findable for correction. It is not a verified
+        # teacher citation and never enters retrieval.recall or lookup.
+        body = doc["body"] or ""
+        if OCR_LABEL not in body:
+            body = source_refs.public_body(doc)
+        doc.pop("body")
+        excerpt = window(body, terms, 200, offset=passages.get(row["id"], 0))
+        anchor = doc["anchor"] or ""
+        if (doc["id"] in exact and not lexical.exact_span(excerpt, precise)
+                and lexical.exact_span(anchor, precise)):
+            excerpt = window(anchor, precise, 200)
+        ref = source_refs.bind(db, course, dict(page_id=doc["id"], quote=excerpt), pool=pool)
+        ref.pop("quote")
+        if ref["verified"] and (doc["id"] not in exact or not lexical.exact_span(excerpt, precise)):
+            ref["match"] = "related"
+        doc.update(excerpt=excerpt, cite=f"({doc['filename']} p.{doc['num']})")
+        doc.update(ref)
         results.append(doc)
     return results
 
 
 def page(db, course, pid):
+    from . import source_refs
+
     r = db.execute(
         "SELECT * FROM pages WHERE course=? AND id=?", (course, pid)
     ).fetchone()
     if not r:
         raise LookupError("Unknown page")
-    r = public_page(r)
+    r = public_page(r) | dict(source_revision=source_refs.revision(r))
     if db.execute(
         "SELECT 1 FROM paper_sealed WHERE page_id=? AND hidden", (pid,)
     ).fetchone():
         # A v4 upgrade preserves every old record in place. Never return a
         # legacy mixed page or an answer-only folio through direct id access.
         label = Path(r["filename"]).stem
-        return dict(r, title=label, anchor=label, body="", media=[], current=False)
+        return dict(r, title=label, anchor=label, body="", media=[], current=False, source_revision="")
     current = db.execute("SELECT 1 FROM active_pages WHERE id=?", (pid,)).fetchone()
     return dict(r, current=bool(current), media=media.for_page(db, course, pid))
 

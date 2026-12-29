@@ -141,24 +141,12 @@ def concept(db, course, args):
         node = learn.topic(db, course, cid)
         verification.enrich(db, course, [node])
     sources = pages(db, course, dict(args, concept_id=cid))
-    saved = db.execute(
-        "SELECT card,note FROM concept_notes WHERE concept_id=?", (cid,)
-    ).fetchone()
     preview = questions(db, course, dict(concept_id=cid, limit=3))
     return dict(
         **sources,
         concept=node,
         truncated=sources["has_more"],
-        card=json.loads(saved["card"]) if saved and saved["card"] else None,
-        note=saved["note"] if saved else "",
-        messages=[
-            dict(row)
-            for row in db.execute(
-                """SELECT role,content FROM concept_messages
-                   WHERE concept_id=? ORDER BY id DESC LIMIT 20""",
-                (cid,),
-            )
-        ][::-1],
+        **learn.saved_material(db, course, cid, limit=20),
         questions=[dict(q, stem=q["snippet"]) for q in preview["questions"]],
         legal_update=legal_freshness.legal_update(db, course, cid),
     )

@@ -96,7 +96,13 @@ def identity(q):
     return (" ".join(q["stem"].split()), " ".join((q["options"] or "").split()))
 
 
-def draw(db, course, now, count, slots, *, timezone=None):
+def recitation(q):
+    # Both engine.seed and the older mock seed persisted these practice-only
+    # prompts. Filter existing rows too, without touching their review history.
+    return q["stem"].strip().endswith(("— 请复述本页的核心要点", "— Recall the core statement"))
+
+
+def draw(db, course, now, count, slots, *, timezone=None, closed=False):
     # Reuse the practice order. The existing point allocation still handles
     # per-concept errors, mock-only answers and integer blueprint constraints.
     work = priority.ranked(
@@ -127,6 +133,8 @@ def draw(db, course, now, count, slots, *, timezone=None):
     queues = defaultdict(deque)
     seen = set()
     for q in rows:
+        if closed and (recitation(q) or not (q["answer"] or "").strip()):
+            continue
         key = identity(q)
         kind = question_type(q) if slots else "any"
         if not needs[kind] or key in seen or not engine.reference(q)[0].strip():
@@ -161,7 +169,7 @@ def _pages(db, course, now, *, empty_only=False):
     offset = db.execute(
         "SELECT count(*) FROM mock_exams WHERE course=?", (course,)
     ).fetchone()[0]
-    return db.execute(
+    rows = db.execute(
         _RISK
         + """
        , ranked AS (
@@ -173,12 +181,12 @@ def _pages(db, course, now, *, empty_only=False):
          JOIN active_pages p ON p.id=m.page_id
          LEFT JOIN file_tiers ft ON ft.file_id=p.file_id AND ft.course=p.course
          WHERE p.course=:course AND length(trim(p.body))>0
+           AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
            AND (NOT :hide_t2 OR ft.tier IS NOT 'T2')
            AND (NOT :empty_only OR NOT EXISTS(
              SELECT 1 FROM questions q WHERE q.page_id=p.id AND q.course=:course))
        )
-       SELECT p.id,p.filename,p.num,p.anchor,p.title,r.title AS topic,
-              substr(p.body,max(1,instr(p.body,p.anchor)-350),1100) AS body
+       SELECT p.id,p.filename,p.num,p.anchor,p.title,r.title AS topic,p.ocr,p.body
        FROM ranked r JOIN pages p ON p.id=r.id
        ORDER BY r.rn,r.weight DESC,((p.id+:offset)*2654435761)%4294967296""",
         {
@@ -189,21 +197,23 @@ def _pages(db, course, now, *, empty_only=False):
             "hide_t2": mastery.outstanding(db, course),
         },
     )
+    for row in rows:
+        body = engine.practice_source(row)
+        if not body:
+            continue
+        anchor = row["anchor"] or ""
+        start = max(0, body.find(anchor) - 350)
+        yield dict(
+            id=row["id"], filename=row["filename"], num=row["num"], title=row["title"],
+            topic=row["topic"], anchor=anchor if anchor in body else "",
+            body=body if empty_only else body[start : start + 1100],
+        )
 
 
 def seed(db, course, now, count, en):
     seen = set()
     for p in _pages(db, course, now, empty_only=True):
-        evidence = p["anchor"] if p["anchor"] != p["title"] else None
-        if not evidence:
-            evidence = next(
-                (
-                    x.strip()
-                    for x in p["body"].splitlines()
-                    if x.strip() and not x.startswith("#")
-                ),
-                "",
-            )
+        evidence = engine.practice_quote(p)
         if not evidence or p["id"] in seen:
             continue
         instruction = "Recall the core statement" if en else "请复述本页的核心要点"
@@ -211,7 +221,7 @@ def seed(db, course, now, count, en):
         db.execute(
             """INSERT INTO questions(course,page_id,stem,answer,label)
                       VALUES(?,?,?,?,?)""",
-            (course, p["id"], stem, evidence[:240], engine.GENERATED),
+            (course, p["id"], stem, evidence, engine.GENERATED),
         )
         seen.add(p["id"])
         if len(seen) >= count:

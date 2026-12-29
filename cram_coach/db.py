@@ -1,4 +1,6 @@
 import sqlite3
+import time
+from . import operations
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -32,12 +34,61 @@ def config(data):
     return tomllib.loads(p.read_text("utf-8-sig")) if p.exists() else {}
 
 
+class _Connection(sqlite3.Connection):
+    """Only record timings. SQL text and bound values stay on the connection."""
+
+    def execute(self, sql, parameters=(), /):
+        if not operations.current():
+            return super().execute(sql, parameters)
+        before = self.in_transaction
+        start = time.monotonic()
+        try:
+            result = super().execute(sql, parameters)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                operations.trace("sqlite_busy", wait_ms=(time.monotonic() - start) * 1000)
+            raise
+        if not before and self.in_transaction:
+            self._started = start
+            operations.trace("transaction", wait_ms=(time.monotonic() - start) * 1000)
+        if self.in_transaction and not getattr(self, "_writing", False) and sql.lstrip().upper().startswith(
+            ("UPDATE", "INSERT", "DELETE", "REPLACE")
+        ):
+            self._writing = True
+            operations.trace("first_write", wait_ms=(time.monotonic() - start) * 1000)
+        return result
+
+    def _end(self, stage):
+        now = time.monotonic()
+        operations.trace(stage, transaction_ms=(now - getattr(self, "_started", now)) * 1000)
+        self._writing = False
+
+    def commit(self):
+        active = self.in_transaction
+        super().commit()
+        if active:
+            self._end("db_commit")
+
+    def rollback(self):
+        active = self.in_transaction
+        super().rollback()
+        if active:
+            self._end("db_rollback")
+
+    def __exit__(self, *args):
+        active = self.in_transaction
+        result = super().__exit__(*args)
+        if active:
+            self._end("db_rollback" if args[0] else "db_commit")
+        return result
+
+
 def connect(data=DEFAULT, *, check_same_thread=True):
     data = Path(data).expanduser().resolve()
     path = data / "study.sqlite"
     if data not in _migrated or not data.is_dir():
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30, check_same_thread=check_same_thread)
+    db = sqlite3.connect(path, timeout=30, check_same_thread=check_same_thread, factory=_Connection)
     db.row_factory = sqlite3.Row
     try:
         lexical.register(db)
@@ -57,7 +108,8 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                     if version > VERSION:
                         raise ValueError("Newer database version")
                     if (
-                        version < VERSION
+                        not db.execute("SELECT 1 FROM pragma_table_info('review_logs') WHERE name='event_order'").fetchone()
+                        or version < VERSION
                         or not _has_lifecycle(db)
                         or db.execute(
                             """SELECT count(*) FROM pragma_table_info('courses')
@@ -69,11 +121,11 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         or db.execute(
                             """SELECT count(*) FROM sqlite_master
                                WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes',
-                                   'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes',
-                                   'study_feedback','legal_cache','course_revisions'))
+                                   'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes','outline_positions','tutor_drafts',
+                                   'study_feedback','legal_cache','course_revisions','learning_events','mastery_holds','lens_trash','concept_lineage','outline_undo','index_receipts','private_page_text','logic_canvas_cache'))
                                   OR (type='view' AND name='visible_card_anchors')
                                   OR (type='index' AND name IN ('t0_events_by_question','placement_by_course','questions_by_source'))"""
-                        ).fetchone()[0] != 20
+                        ).fetchone()[0] != 30
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")
@@ -107,6 +159,7 @@ class ConnectionPool:
 
     @contextmanager
     def lease(self):
+        operations.trace("lease_requested")
         with self._lock:
             db = self._idle.pop() if self._idle else None
         if db is None:
@@ -116,8 +169,10 @@ class ConnectionPool:
             today = date.today()
             if time_machine.due(self.data, today):
                 daily_backup(db, self.data, today)
+            operations.trace("lease_acquired")
             yield db
         finally:
+            operations.trace("lease_returned")
             # Defensive rollback also ends any read snapshot before handoff.
             try:
                 db.rollback()
@@ -190,18 +245,67 @@ def migrate(db):
         backfill(db)
     from . import course_package, learning_path, material_health, mobile, srs, study_cards, verification
 
+    from . import learning_evidence
+
+    apply_schema(db, learning_evidence.SCHEMA)
     srs.migrate(db)
     study_cards.migrate(db)
     learning_path.migrate(db)
     verification.ensure_schema(db)
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_holds AFTER DELETE ON t0_events BEGIN
+        DELETE FROM mastery_holds WHERE event_id=old.id;
+    END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_events AFTER DELETE ON concepts BEGIN
+        DELETE FROM learning_events WHERE concept_id=old.id;
+    END""")
+    from . import lenses, outline
+
+    lenses.ensure_schema(db)
+    outline.ensure_schema(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS index_receipts(
+        operation_id TEXT PRIMARY KEY, course TEXT NOT NULL, signature TEXT NOT NULL,
+        result TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_receipts AFTER DELETE ON courses BEGIN
+        DELETE FROM index_receipts WHERE course=old.name;
+    END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS rename_receipts AFTER UPDATE OF name ON courses BEGIN
+        UPDATE index_receipts SET course=new.name WHERE course=old.name;
+    END""")
+    # Derived AI annotations never travel with an exported course. Keep live
+    # learning state and source locators out of this cache.
+    db.execute("""CREATE TABLE IF NOT EXISTS logic_canvas_cache(
+        course TEXT NOT NULL, scope_id TEXT NOT NULL, source_revision TEXT NOT NULL,
+        generated_at TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(course,scope_id,source_revision))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_canvas AFTER DELETE ON courses BEGIN
+        DELETE FROM logic_canvas_cache WHERE course=old.name;
+    END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS rename_canvas AFTER UPDATE OF name ON courses BEGIN
+        UPDATE logic_canvas_cache SET course=new.name WHERE course=old.name;
+    END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS private_page_text(
+        page_id INTEGER PRIMARY KEY, original TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_page_text AFTER DELETE ON pages BEGIN
+        DELETE FROM private_page_text WHERE page_id=old.id;
+    END""")
     course_package.ensure_schema(db)
     material_health.ensure_schema(db)
     mobile.ensure_scopes(db)
     lexical.migrate(db)
-    from . import course_cache, legal_freshness, study_settings
+    from .public_text import protect_legacy
+
+    protect_legacy(db)
+    from . import classroom, course_cache, legal_freshness, study_settings
 
     study_settings.ensure_schema(db)
     legal_freshness.ensure_schema(db)
+    apply_schema(db, classroom.SCHEMA)
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_drafts AFTER DELETE ON tutor_sessions BEGIN
+        DELETE FROM tutor_drafts WHERE session_id=old.id;
+    END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_position AFTER DELETE ON concepts BEGIN
+        DELETE FROM outline_positions WHERE concept_id=old.id;
+    END""")
     course_cache.ensure_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS course_trash(
          undo_id TEXT PRIMARY KEY, course TEXT NOT NULL, deleted_at TEXT NOT NULL,

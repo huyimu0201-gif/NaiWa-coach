@@ -1,10 +1,11 @@
 # Rebuild the native WebView2 host without installing an SDK. For offline builds,
 # pass the pinned NuGet archive via build_exe.ps1 -WebView2Package <path>.
 [CmdletBinding()]
-param([string]$WebView2Package)
+param([string]$WebView2Package, [string]$Python)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $Python) { $Python = Join-Path $root '.venv\Scripts\python.exe' }
 $cache = Join-Path $root 'build\webview2'
 $target = Join-Path $cache 'host'
 $null = New-Item -ItemType Directory -Force -Path $target
@@ -42,6 +43,10 @@ try {
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
 $exe = Join-Path $target 'NaiWa.Window.exe'
+$appVersion = (Get-Content -LiteralPath (Join-Path $root 'web\package.json') -Raw | ConvertFrom-Json).version
+if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version.' }
+$versionFile = Join-Path $cache 'AssemblyVersion.cs'
+Set-Content -LiteralPath $versionFile -Encoding ASCII -Value "[assembly: System.Reflection.AssemblyVersion(`"$appVersion.0`")]"
 $options = @(
     '/nologo', '/target:winexe', "/platform:$arch", '/optimize+', '/codepage:65001',
     "/out:$exe", "/win32icon:$root\docs\assets\app-icon.ico",
@@ -50,8 +55,10 @@ $options = @(
     "/reference:$target\Microsoft.Web.WebView2.Core.dll",
     "/reference:$target\Microsoft.Web.WebView2.WinForms.dll",
     "$PSScriptRoot\Window.cs", "$PSScriptRoot\NativeFrame.cs", "$PSScriptRoot\SystemTray.cs",
-    "$PSScriptRoot\CourseFolderDialog.cs"
+    "$PSScriptRoot\CourseFolderDialog.cs", $versionFile
 )
 & $compiler @options
 if ($LASTEXITCODE) { throw 'WebView2 host compilation failed.' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'window.config') -Destination "$exe.config" -Force
+& $Python (Join-Path $PSScriptRoot 'build_identity.py')
+if ($LASTEXITCODE) { throw 'Build identity generation failed.' }

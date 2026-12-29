@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
+import { evergreenSummary } from '@/lib/evergreen';
 import {
   AlertTriangle,
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  FileText,
   Loader2,
   MessageSquare,
   Sparkles,
   Star,
   X,
 } from 'lucide-react';
+import { studyApi, type SourceReference, type TeacherDigest } from '@/lib/api';
 import { getLensAsset } from '@/lib/assets';
 import { friendlyError } from '@/lib/friendlyErrors';
 import { mistakeTagLabel } from '@/lib/i18n';
@@ -47,14 +50,27 @@ export function NodeDigestDrawer({
   initialEvergreen, archived, onChanged,
   lang,
 }: NodeDigestDrawerProps) {
-  const { study } = useWorkspace();
-  const digest = useStore(study.nodeDigest);
+  const { study, source } = useWorkspace();
+  const digest = useStore(study.nodeDigest) as TeacherDigest | null;
   const [loading, setLoading] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [conversationOpen, setConversationOpen] = useState(false);
   const [revealedQids, setRevealedQids] = useState<Record<number, boolean>>({});
   const [evergreen, setEvergreen] = useState(initialEvergreen);
   const [evergreenBusy, setEvergreenBusy] = useState(false);
+
+  const openReference = async (ref: SourceReference) => {
+    try {
+      const resolved = await studyApi.resolveSource(course, ref);
+      source.set({
+        pageId: resolved.page_id,
+        cite: resolved.cite || (resolved.filename ? `(${resolved.filename} p.${resolved.num ?? ''})` : ''),
+        quote: resolved.quote,
+      });
+    } catch (err) {
+      toast.error(friendlyError(err).message);
+    }
+  };
 
   useEffect(() => {
     if (!open || !course || conceptId === null) return;
@@ -87,11 +103,11 @@ export function NodeDigestDrawer({
     setEvergreenBusy(true);
     try {
       const next = !evergreen;
-      await study.setEvergreen(course, { concept_id: conceptId }, next);
+      const result = await study.setEvergreen(course, { concept_id: conceptId }, next);
       setEvergreen(next);
       onChanged();
       playSound('snap');
-      toast.success(next ? (lang === 'zh' ? '已设为长期复习（目标留存率 80%）' : 'Marked evergreen') : lang === 'zh' ? '已取消长期复习星标' : 'Unmarked evergreen');
+      toast.success(evergreenSummary(result, lang));
     } catch (err) {
       toast.error(friendlyError(err).message);
     } finally {
@@ -205,15 +221,49 @@ export function NodeDigestDrawer({
               )}
             </section>
 
-            {/* Core Conclusion */}
-            <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-1.5">
-              <div className="font-semibold text-[var(--mute)]">
-                {lang === 'zh' ? '核心结论' : 'Core Definition'}
+            {/* Core Conclusion + clickable core_reference (#29) */}
+            <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-[var(--mute)]">
+                  {lang === 'zh' ? '核心结论' : 'Core Definition'}
+                </div>
+                {active.core_reference ? (
+                  <button
+                    type="button"
+                    data-testid="node-digest-core-ref"
+                    className="nw-cite-pill"
+                    data-match={active.core_reference.match}
+                    onClick={() => void openReference(active.core_reference!)}
+                  >
+                    <FileText className="size-3" />
+                    <span>
+                      {active.core_reference.filename
+                        ? `${active.core_reference.filename}${active.core_reference.num ? ` p.${active.core_reference.num}` : ''}`
+                        : active.core_reference.cite || (lang === 'zh' ? '核对出处' : 'Verify source')}
+                    </span>
+                  </button>
+                ) : null}
               </div>
               <div className="cc-reading-column">
                 <StreamMarkdown content={active.core} lang={lang} className="text-sm leading-relaxed" />
               </div>
             </section>
+
+            {/* Error Causes from unified conversation projection (#29) */}
+            {active.conversation.error_causes && Object.keys(active.conversation.error_causes).length > 0 ? (
+              <section className="rounded-2xl border border-[var(--warn)]/35 bg-[var(--warn-tint)]/30 p-3.5 space-y-1.5" data-testid="node-digest-error-causes">
+                <div className="text-xs font-bold text-[var(--warn)]">
+                  {lang === 'zh' ? '历史错因分布' : 'Recorded Error Causes'}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(active.conversation.error_causes).map(([tag, count]) => (
+                    <span key={tag} className="nw-chip muted">
+                      {mistakeTagLabel(tag, lang)} · {count}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
             {/* User Notes */}
             {active.note ? (
@@ -351,15 +401,31 @@ export function NodeDigestDrawer({
                   ) : (
                     active.conversation.messages.map((m, idx) => (
                       <div
-                        key={idx}
+                        key={m.source && m.source_id != null ? `${m.source}-${m.source_id}` : `msg-${idx}`}
                         className={cn(
-                          'rounded-xl px-3 py-2 text-[13px] leading-relaxed',
+                          'rounded-xl px-3 py-2 text-[13px] leading-relaxed space-y-1.5',
                           m.role === 'user'
                             ? 'bg-[var(--solid)] text-[var(--solid-ink)] ml-6'
                             : 'border border-[var(--line)] bg-[var(--card)] text-[var(--ink)] mr-4',
                         )}
                       >
                         <StreamMarkdown content={m.content} lang={lang} className="text-[13px]" />
+                        {m.citations && m.citations.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {m.citations.map((c, ci) => (
+                              <button
+                                key={`${c.page_id}-${ci}`}
+                                type="button"
+                                className="nw-cite-pill"
+                                data-match={c.match}
+                                onClick={() => void openReference(c)}
+                              >
+                                <FileText className="size-2.5" />
+                                <span>{c.filename ? `${c.filename}${c.num ? ` p.${c.num}` : ''}` : c.cite || `p.${c.num ?? c.page_id}`}</span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     ))
                   )}
@@ -389,7 +455,7 @@ export function NodeDigestDrawer({
             }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-4 py-2 text-sm font-semibold text-[var(--solid-ink)] hover:brightness-110 cursor-pointer"
           >
-            <span>{lang === 'zh' ? '分步课堂' : 'Open in Tutor'}</span>
+            <span>{lang === 'zh' ? '去问老师' : 'Ask Teacher'}</span>
             <ArrowRight className="size-3.5" />
           </button>
         </div>

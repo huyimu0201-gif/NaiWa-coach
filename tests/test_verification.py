@@ -517,3 +517,112 @@ def test_http_and_exam_lock(course, tmp_path):
         finally:
             srv.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("step", ["合外力一定大于零", "B", "A", "匀速直线运动", "大于零"])
+def test_blind_choice_rejects_unsupported_first_step(course, tmp_path, step):
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("""UPDATE questions SET stem='静止时合外力是多少？',
+                      options='A. 零'||char(10)||'B. 不一定',answer='A' WHERE id=1""")
+        db.execute("""UPDATE questions SET stem='匀速直线运动时合外力是多少？',
+                      options='A. 零'||char(10)||'B. 大于零',answer='A',
+                      analysis='匀速直线运动的加速度为零，由牛顿第二定律可知合外力为零'
+                      WHERE id=2""")
+    item = next(x for x in course("blind_test")["items"] if "匀速" in x["stem"])
+    result = course("verification_submit", token=item["token"], answer="A", first_step=step)
+    assert result["grade"]["score"] == 100
+    assert not result["first_step_matched"] and not result["verified_mastery"]
+    assert result["pending_verification"] and node(course)["in_remediation"]
+    assert node(course)["mastery_level"] < 5
+
+
+@pytest.mark.parametrize("step", ["71×3=999", "先乘法再加法", "先用减法，不是乘法", "71×3=9=213"])
+def test_blind_arithmetic_rejects_conflicting_setup(step):
+    assert not verification._blind_start({"stem": "71 × 3", "options": ""}, "", step)
+
+
+def test_one_point_variant_cannot_clear_multi_point_miss(course, tmp_path):
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("DELETE FROM questions WHERE id=2")
+        db.execute("UPDATE questions SET stem='列出三个守恒量',answer='能量；动量；角动量' WHERE id=1")
+    course("drill", question_id=1)
+    course("next")
+    course("next")
+    course("submit-intuition", intuition="根据外力条件寻找不变量")
+    course("grade", answer="无法判断")
+    check = course("verification_start", concept_id=1)["check"]
+    assert "第 1 个要点" in check["stem"]
+    result = course("verification_submit", token=check["token"], answer="能量")
+    assert result["grade"]["score"] == 100
+    assert result["grade"]["uncovered_points"] == [
+        {"question_id": 1, "point": 2}, {"question_id": 1, "point": 3},
+    ]
+    assert result["outcome"] == "pending_verification" and not result["verified_mastery"]
+    assert node(course)["mastery_level"] < 5
+    assert course("remediation_queue")["total"] == 1
+    assert next(n for n in course("graph")["nodes"] if n["id"] == 1)["review_red"]
+
+
+@pytest.mark.parametrize("key,answer,passed", [
+    ("5 mW", "5mW", True),
+    ("5 mW", "5 MW", False),
+    ("1.2", "12。", False),
+    ("1", "x!=1", False),
+    ("1", "x<=1", False),
+    ("能量守恒", "能量守恒的说法是错误的", False),
+    ("能量守恒", "能量守恒", False),
+])
+def test_local_grade_must_support_verification(course, tmp_path, key, answer, passed):
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("UPDATE questions SET stem='判断以下物理现象？',answer='外力平衡' WHERE id=1")
+        db.execute("UPDATE questions SET stem='给出物理量的值或判据？',answer=? WHERE id=2", (key,))
+    item = course("verification_start", concept_id=1)["check"]
+    result = course("verification_submit", token=item["token"], answer=answer)
+    assert result["verified_mastery"] is passed
+    assert node(course)["verified_mastery"] is passed
+    if not passed:
+        assert node(course)["mastery_level"] < 5
+
+
+def test_invalid_chain_cannot_certify_variant(course, tmp_path):
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("DELETE FROM questions WHERE id=2")
+        db.execute("UPDATE questions SET stem='2+3',answer='5' WHERE id=1")
+    item = course("verification_start", concept_id=1)["check"]
+    assert item["stem"] == "9+3"
+    result = course("verification_submit", token=item["token"], answer="9+3=100=12")
+    assert not result["verified_mastery"] and not result["grade"]["passed"]
+    assert node(course)["mastery_level"] < 5
+
+
+def test_verification_requires_an_explicit_key(course, tmp_path):
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("UPDATE questions SET answer='' WHERE concept_id=1")
+    assert not course("verification_start", concept_id=1)["available"]
+
+
+@pytest.mark.parametrize("submission", [{"answer": "213"}, {"skip": True}])
+def test_stale_ticket_http_recovery_preserves_history(course, tmp_path, submission):
+    token = course("verification_start", concept_id=1)["check"]["token"]
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("UPDATE pages SET anchor='新依据' WHERE id=1")
+    with web.server(tmp_path, 0) as srv:
+        thread = Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for reason in ("source_changed", "invalid_or_consumed"):
+                with pytest.raises(HTTPError) as error:
+                    urlopen(Request(
+                        f"http://127.0.0.1:{srv.server_port}/api/verification/submit",
+                        data=json.dumps(dict(course="Lab", token=token, **submission)).encode(),
+                        headers={"Content-Type": "application/json"},
+                    ))
+                assert error.value.code == 409
+                assert json.load(error.value) == dict(error="stale_check", reason=reason, recoverable=True)
+        finally:
+            srv.shutdown()
+            thread.join()
+    with closing(connect(tmp_path)) as db:
+        assert db.execute("SELECT outcome FROM verification_trials WHERE token=?", (token,)).fetchone()[0] == "stale_check"
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()
+    assert course("verification_start", concept_id=1)["check"]["token"] != token

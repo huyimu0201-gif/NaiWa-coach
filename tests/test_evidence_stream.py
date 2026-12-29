@@ -85,8 +85,17 @@ def test_cli_to_http_without_buffering(tmp_path, monkeypatch):
                 assert kind == "event: delta" and first["delta"].strip() == "Atlas"
                 assert app.jobs.poll(job, False)["state"] == "running"
                 gate.touch()
-                assert read()[1]["delta"].strip() == "Sentinel"
-                assert read()[0] == "event: done"
+                # Python -u can write CR/LF separately. Preserve every byte
+                # and verify ordering through the terminal frame, irrespective
+                # of the number of OS pipe reads between these two lines.
+                chunks = [first["delta"]]
+                while True:
+                    kind, frame = read()
+                    if kind == "event: done":
+                        break
+                    assert kind == "event: delta"
+                    chunks.append(frame["delta"])
+                assert "".join(chunks).splitlines() == ["Atlas", "Sentinel"]
         finally:
             gate.touch()
             app.shutdown()

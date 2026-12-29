@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Loader2, PlugZap, Sparkles } from 'lucide-react';
+import { Check, Loader2, PlugZap, Sparkles } from 'lucide-react';
 import { apiPost } from '@/lib/api';
 import type { Lang } from '@/lib/types';
-import { copyCommand } from './ConnectionOptions';
+import { CopyButton } from '@/components/ui/CopyButton';
 import { SectionTitle } from './Panel';
 
 type Installation = { command: string; args: string[]; tools: number; custom_data_dir: boolean };
@@ -63,7 +63,7 @@ export function AutomationSetup({ lang }: { lang: Lang }) {
   }
   const steps = info && setupInstructions(info, lang);
   const easy = mode === 'assistant';
-  const copy = (text: string) => copyCommand(text, zh ? '已复制，请粘贴到你信任的助手中' : 'Copied. Paste into a trusted client.', lang);
+  const copySuccess = zh ? '已复制，请粘贴到你信任的助手中' : 'Copied. Paste into a trusted client.';
   return <>
     <section className="nw-form-card">
       <SectionTitle icon={PlugZap}>{zh ? '开发者与自动化 · MCP' : 'Automation · MCP'}</SectionTitle>
@@ -81,15 +81,30 @@ export function AutomationSetup({ lang }: { lang: Lang }) {
           {zh ? '重新获取程序位置' : 'Find installation again'}</button> : <p>{zh ? '正在获取程序位置…' : 'Finding installation…'}</p>
         : easy ? <>
           <pre className="nw-mcp-text" data-testid="mcp-prompt">{steps.prompt}</pre>
-          <button type="button" className="nw-form-button primary nw-mcp-copy" data-testid="mcp-copy-prompt" onClick={() => copy(steps.prompt)}>
-            <Sparkles size={16} aria-hidden />{zh ? '一键复制，发给你的 AI 助手' : 'Copy for your AI assistant'}
-          </button>
+          <CopyButton
+            text={steps.prompt}
+            lang={lang}
+            icon={<Sparkles size={16} aria-hidden />}
+            iconSize={16}
+            label={zh ? '一键复制，发给你的 AI 助手' : 'Copy for your AI assistant'}
+            copiedLabel={zh ? '已复制，去粘贴给 AI 助手' : 'Copied for your assistant'}
+            successMessage={copySuccess}
+            testId="mcp-copy-prompt"
+            className="nw-form-button primary nw-mcp-copy"
+          />
           <p className="nw-form-help">Codex · Claude · Antigravity · Cursor</p>
         </> : <>
           <p className="nw-form-help">{zh ? '在 PowerShell 中任选对应命令，或合并配置文件。' : 'Choose a PowerShell command or merge the configuration.'}</p>
           {steps.examples.map(([label, value]) => <div key={label}>
-            <SectionTitle action={<button type="button" className="nw-form-button plain" onClick={() => copy(value)}>
-              <Copy size={14} />{zh ? '复制' : 'Copy'}</button>}>{label}</SectionTitle>
+            <SectionTitle action={
+              <CopyButton
+                text={value}
+                lang={lang}
+                iconSize={14}
+                successMessage={copySuccess}
+                className="nw-form-button plain"
+              />
+            }>{label}</SectionTitle>
             <pre className="nw-mcp-text">{value}</pre>
           </div>)}
         </>}

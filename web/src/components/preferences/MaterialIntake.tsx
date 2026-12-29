@@ -133,6 +133,10 @@ export function MaterialIntake({
   const [includeMeta, setIncludeMeta] = useState(false);
   const [scanning, setScanning] = useState(false);
   const previewVersion = useRef(0);
+  const mountedRef = useRef(true);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const paths = Array.from(new Set(dirs.flatMap(path => path.split(/\r?\n/))
     .map(p => p.trim().replace(/^"(.+)"$/, '$1')).filter(Boolean)));
   const target = appendTarget || name.trim();
@@ -258,7 +262,7 @@ export function MaterialIntake({
         await apiPost('setup', { course: target, ...fields });
         await onImported(target);
         toast.success(zh ? '课程已保存' : 'Course saved');
-        onClose();
+        if (mountedRef.current && activeRef.current) onClose();
         return;
       }
       const targets = preview ? selected.map(c => c.course) : [target];
@@ -292,7 +296,10 @@ export function MaterialIntake({
       if (completed.length) {
         const first = completed[0];
         await onImported(first.name, first.result);
-        if (!preview && !existing && !first.result.index?.paused && first.result.pages > 0) onReady(first.name);
+        if (mountedRef.current && activeRef.current && !preview && !existing && !first.result.index?.paused && first.result.pages > 0) {
+          onReady(first.name);
+        }
+        if (!mountedRef.current) return;
         setDirs(['']);
         setFiles([]);
         setAppendTarget(undefined);

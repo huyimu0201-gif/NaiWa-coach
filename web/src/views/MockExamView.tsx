@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiPost, ApiError, getMediaUrl, MockSaveQueue, uploadMedia } from '@/lib/api';
+import { ExamDraftBook, readExamDrafts, submissionRevision } from '@/lib/examDrafts';
 import {
   canReadScans, examSubmission, hasModel, type GradingTier,
 } from '@/components/preferences/modelPrivacy';
@@ -84,6 +85,24 @@ const MAX_ANSWER_LEN = 12000;
 
 function activeExamStorageKey(course: string) {
   return `cc_active_exam_${course}`;
+}
+
+function DraftComparison({ file, lang }: { file: ReturnType<typeof readExamDrafts>; lang: Lang }) {
+  if (!file || !Object.keys(file.items).length) return null;
+  const zh = lang === 'zh';
+  return <details className="nw-notice break-words" data-testid="mock-unsent-drafts" open>
+    <summary>{zh ? '未同步草稿对照 · 只按服务器已收版本结算' : 'Unsent drafts · only server receipts count'}</summary>
+    {Object.values(file.items).map(({ position, received, local }) => (
+      <div key={position} className="space-y-1 whitespace-pre-wrap">
+        <b>Q{position}</b>
+        {[received, local].map((value, i) => <p key={i}>
+          {i ? (zh ? '本地末稿' : 'Local draft') : (zh ? '上次确认已收' : 'Last confirmed')} · {value.student_answer || '—'}
+          {value.media_id && ` · #${value.media_id}`}{value.guessed && (zh ? ' · 猜答' : ' · Guessed')}
+          {value.flagged && (zh ? ' · 标疑' : ' · Flagged')}{value.mistake_tag && ' · ' + value.mistake_tag}
+        </p>)}
+      </div>
+    ))}
+  </details>;
 }
 
 function CrossGradeDiffCard(props: {
@@ -175,6 +194,8 @@ function CourseExam({
     generation.current++;
     disputeRequest.current++;
     saveQueueRef.current = null;
+    book.current?.release();
+    book.current = null;
   }, []);
 
   const hasOverlay = useOverlayGuard();
@@ -189,7 +210,10 @@ function CourseExam({
   }, [exam?.status, itemCount, restoring, submitting, lightbox, hasOverlay]);
 
   const saveQueueRef = useRef<MockSaveQueue | null>(null);
-  const autoSubmittedRef = useRef(false);
+  const book = useRef<ExamDraftBook | null>(null);
+  const frozen = useRef(false);
+  const [expired, setExpired] = useState(false);
+  const [offlineExam, setOfflineExam] = useState<number | null>(null);
   const submitRef = useRef<(opts?: { textOnly?: boolean }) => Promise<void>>(async () => {});
   const reasoningEnabled = hasModel(settings, 'reasoning');
   const lightEnabled = hasModel(settings, 'light');
@@ -207,13 +231,21 @@ function CourseExam({
         toast.error(loaded?.error || (lang === 'zh' ? '试卷数据不完整，请重新打开。' : 'Incomplete exam. Please reopen it.'));
         return;
       }
-      setExam(loaded);
+      const queue = new MockSaveQueue(loaded.revision ?? 0);
+      book.current?.release();
+      const journal = new ExamDraftBook(loaded, () => toast.error(lang === 'zh'
+        ? '无法在此设备保留草稿，离开前请确认已保存。' : 'Local draft unavailable. Check saves before leaving.'));
+      const restored = journal.restore(loaded, queue, lang === 'zh' ? '仅保存在本地' : 'Saved locally only');
+      book.current = journal;
+      setOfflineExam(null);
+      setExam(restored);
       if (!keepActiveIdx) setActiveIdx(0);
-      setDrafts(examDrafts(loaded));
-      setFailedItems(new Map());
+      setDrafts(examDrafts(restored));
+      setFailedItems(new Map(queue.getFailedItems().map(({ itemId, error }) => [itemId, error])));
       setTextOnlyFallback(false);
-      saveQueueRef.current = new MockSaveQueue(loaded.revision ?? 0);
-      autoSubmittedRef.current = loaded.status === 'submitted';
+      saveQueueRef.current = queue;
+      frozen.current = loaded.status === 'submitted';
+      setExpired(loaded.remaining_seconds === 0);
       if (loaded.status === 'active') {
         // Only a new paper inherits the explicit setup choice. Restoring a
         // saved paper never reuses model or handwriting consent.
@@ -254,7 +286,11 @@ function CourseExam({
     setFailedItems(new Map());
     setTextOnlyFallback(false);
     saveQueueRef.current = null;
-    autoSubmittedRef.current = false;
+    book.current?.release();
+    book.current = null;
+    frozen.current = false;
+    setExpired(false);
+    setOfflineExam(null);
 
     if (!course) return;
     const savedRaw = sessionStorage.getItem(activeExamStorageKey(course));
@@ -278,7 +314,7 @@ function CourseExam({
           if (error instanceof ApiError && error.status === 404) {
             sessionStorage.removeItem(activeExamStorageKey(course));
             setRecentSubmitted(removeSubmittedExam(course, targetId));
-          }
+          } else setOfflineExam(targetId);
           toast.error(lang === 'zh' ? '无法恢复这份试卷，请稍后重试。' : 'Could not restore this exam. Try again later.');
           onPendingExamConsumed?.();
         }
@@ -337,25 +373,33 @@ function CourseExam({
   const handleSubmitExam = useCallback(
     async (opts?: { textOnly?: boolean }) => {
       const queue = saveQueueRef.current;
-      if (!exam || exam.status !== 'active' || submittingNow.current || !queue || uploadingPhotoId != null) return;
+      if (!exam || exam.status !== 'active' || submittingNow.current || !queue ||
+          (!frozen.current && uploadingPhotoId != null)) return;
       const start = generation.current;
       submittingNow.current = true;
       setSubmitting(true);
       try {
-        // Flush before grading. Do not submit if any item failed to sync!
-        const flushRes = await queue.flush();
+        const revision = await submissionRevision(queue, () => frozen.current, async () => {
+          const snapshot = await apiPost<MockExam>('mock_get', { course, exam_id: exam.exam_id });
+          if (snapshot.exam_id !== exam.exam_id || snapshot.course !== course ||
+              snapshot.started_at !== exam.started_at) throw new Error('Unexpected exam');
+          if (queue === saveQueueRef.current && snapshot.status === 'active' && snapshot.remaining_seconds > 0) {
+            initExam(snapshot, true);
+          }
+          return snapshot;
+        });
         if (queue !== saveQueueRef.current) return;
-        if (!flushRes.ok) {
+        if (revision === null) {
           toast.error(
             lang === 'zh'
-              ? `存在 ${flushRes.failedItemIds.length} 题未成功保存，请修正或重试保存后再交卷！`
-              : `${flushRes.failedItemIds.length} unsynced item(s) — fix and retry save before submitting`,
+              ? '仍有草稿未成功保存，请修正或重试保存后再交卷。'
+              : 'Unsynced drafts — fix and retry save before submitting.',
           );
           return;
         }
 
         const params = {
-          course, exam_id: exam.exam_id, revision: queue.getRevision(), tier, dual_grade: dual,
+          course, exam_id: exam.exam_id, revision, tier, dual_grade: dual,
           text_only: textOnly || !!opts?.textOnly,
         };
         const res = tier === 'local' && params.text_only
@@ -394,10 +438,12 @@ function CourseExam({
   submitRef.current = handleSubmitExam;
 
   const onTimeout = useCallback(() => {
-    if (autoSubmittedRef.current || uploadingPhotoId != null) return;
-    autoSubmittedRef.current = true;
+    if (frozen.current) return;
+    frozen.current = true;
+    setExpired(true);
+    saveQueueRef.current?.freeze();
     void submitRef.current();
-  }, [uploadingPhotoId]);
+  }, []);
 
   const handleCreateExam = async (payload: Record<string, unknown>, allowModelSupplement: boolean) => {
     if (creating) return;
@@ -428,7 +474,10 @@ function CourseExam({
       media_id?: number | null;
     },
   ) => {
-    if (!exam || exam.status !== 'active' || !saveQueueRef.current || submittingNow.current) return;
+    if (!exam || exam.status !== 'active' || !saveQueueRef.current || submittingNow.current || frozen.current) return;
+    const item = exam.items.find(it => it.item_id === itemId);
+    if (!item) return;
+    book.current?.stage(item, patch);
     if (patch.student_answer !== undefined) {
       drafts.answers.get(itemId)?.set(patch.student_answer);
       const filled = Boolean(patch.student_answer.trim());
@@ -451,8 +500,9 @@ function CourseExam({
     queue
       .enqueue(
         { course, exam_id: exam.exam_id, item_id: itemId, ...patch },
-        (rev) => {
+        (rev, saved) => {
           if (saveQueueRef.current !== queue) return;
+          book.current?.acknowledge(rev, saved, queue.hasQueuedEdit(saved.item_id));
           drafts.revision.set(rev);
           setFailedItems((prev) => {
             if (!prev.has(itemId)) return prev;
@@ -476,11 +526,15 @@ function CourseExam({
 
   const handleRetryFailedSaves = async () => {
     const queue = saveQueueRef.current;
-    if (!queue || submittingNow.current) return;
+    if (!queue || submittingNow.current || frozen.current) return;
     drafts.pending.set(n => n + 1);
     try {
       const res = await queue.retryFailed(
-        (rev) => drafts.revision.set(rev),
+        (rev, saved) => {
+          if (queue !== saveQueueRef.current) return;
+          book.current?.acknowledge(rev, saved, queue.hasQueuedEdit(saved.item_id));
+          drafts.revision.set(rev);
+        },
         (err) => { if (queue === saveQueueRef.current) toast.error(err.message); },
       );
       if (queue !== saveQueueRef.current) return;
@@ -495,11 +549,11 @@ function CourseExam({
 
   const handleUploadAnswerPhoto = async (itemId: number, file: Blob) => {
     const queue = saveQueueRef.current;
-    if (!queue || submittingNow.current || uploadingPhotoId != null) return;
+    if (!queue || submittingNow.current || frozen.current || uploadingPhotoId != null) return;
     setUploadingPhotoId(itemId);
     try {
       const media = await uploadMedia(course, file);
-      if (queue !== saveQueueRef.current) return;
+      if (queue !== saveQueueRef.current || frozen.current) return;
       enqueueSave(itemId, { media_id: media.id });
       playSound('glint');
       toast.success(lang === 'zh' ? `已附上手写答卷图 #${media.id}` : `Attached photo #${media.id}`);
@@ -762,6 +816,16 @@ function CourseExam({
     }
   };
 
+  if (!exam && offlineExam != null) {
+    return <div className="nw-page nw-exam-room space-y-4">
+      <p>{lang === 'zh' ? '暂时无法核对收稿状态，恢复连接后请重试。' : 'Cannot check receipts. Reconnect and retry.'}</p>
+      <DraftComparison file={readExamDrafts(course, offlineExam)} lang={lang} />
+      <button className="nw-btn primary" type="button" onClick={() => handleReopenSubmitted(offlineExam)}>
+        {lang === 'zh' ? '重新核对试卷' : 'Reload paper'}
+      </button>
+    </div>;
+  }
+
   if (!exam) {
     return <ExamSetup course={course} lang={lang} creating={creating} modelAvailable={reasoningEnabled} dualAvailable={dualAvailable}
       recent={recentSubmitted} onOpen={handleReopenSubmitted} onDisputes={() => setSubTab('disputes')}
@@ -779,6 +843,7 @@ function CourseExam({
         data-testid="mock-report"
         className="nw-page nw-exam-room space-y-5 cc-reading-prose"
       >
+        <DraftComparison file={book.current?.file ?? null} lang={lang} />
         <BlurFade>
           <section className="surface-card rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4">
@@ -1185,6 +1250,7 @@ function CourseExam({
   const currentItem = exam.items[activeIdx] ?? exam.items[0];
   const currentFailedMsg = currentItem ? failedItems.get(currentItem.item_id) : undefined;
   const hasAnyUnsynced = failedItems.size > 0;
+  const blockSubmit = submitting || (!expired && (hasAnyUnsynced || uploadingPhotoId != null));
 
   return (
     <div
@@ -1235,7 +1301,7 @@ function CourseExam({
             <DraftSlot store={drafts.pending}>{pending => (
               <button
                 type="button"
-                disabled={pending > 0}
+                disabled={pending > 0 || expired || submitting}
                 onClick={handleRetryFailedSaves}
                 className="cc-badge-warn rounded-xl px-3 py-1.5 text-[13px] font-semibold cursor-pointer"
               >
@@ -1269,7 +1335,7 @@ function CourseExam({
           {textOnlyFallback && !textOnly ? (
             <button
               type="button"
-              disabled={submitting || hasAnyUnsynced || uploadingPhotoId != null}
+              disabled={blockSubmit}
               onClick={() => handleSubmitExam({ textOnly: true })}
               className="cc-badge-warn inline-flex items-center gap-1 rounded-xl px-3 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
@@ -1279,17 +1345,18 @@ function CourseExam({
           <button
             type="button"
             data-testid="mock-submit-btn"
-            disabled={submitting || hasAnyUnsynced || uploadingPhotoId != null}
+            disabled={blockSubmit}
             onClick={() => handleSubmitExam()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-4 py-2 text-sm sm:text-sm font-semibold text-[var(--solid-ink)] hover:brightness-110 cursor-pointer disabled:opacity-50"
           >
-            <span>{hasPhoto && textOnly
+            <span>{expired ? (lang === 'zh' ? '按已收稿结算' : 'Submit received version') : hasPhoto && textOnly
               ? lang === 'zh' ? '仅按文字交卷' : 'Submit typed text only'
               : lang === 'zh' ? '立即交卷' : 'Submit Exam'}</span>
           </button>
         </div>
       </div>
 
+      {(expired || hasAnyUnsynced) && <DraftComparison file={book.current?.file ?? null} lang={lang} />}
       {(tier !== 'local' || hasPhoto) && (
         <div className="nw-notice space-y-2 break-words" data-testid="mock-sharing-options">
           {hasPhoto && settings && canReadScans(settings) && (
@@ -1412,7 +1479,7 @@ function CourseExam({
             <div className="space-y-1.5">
               <textarea
                 data-testid="mock-answer-input"
-                disabled={submitting}
+                disabled={submitting || expired}
                 rows={4}
                 value={answer}
                 onChange={(e) => enqueueSave(currentItem.item_id, { student_answer: e.target.value })}
@@ -1452,7 +1519,7 @@ function CourseExam({
               compact
               accept={{ 'image/png': ['.png'], 'image/jpeg': ['.jpg', '.jpeg'] }}
               maxSize={6 * 1024 * 1024}
-              disabled={submitting || uploadingPhotoId != null}
+              disabled={expired || submitting || uploadingPhotoId != null}
               onFiles={(files) => {
                 if (files[0]) handleUploadAnswerPhoto(currentItem.item_id, files[0]);
               }}
@@ -1495,7 +1562,7 @@ function CourseExam({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || uploadingPhotoId === currentItem.item_id}
+                  disabled={expired || submitting || uploadingPhotoId === currentItem.item_id}
                   onClick={() => enqueueSave(currentItem.item_id, { media_id: null })}
                   className="rounded-lg border border-[var(--line)] px-2.5 py-1 text-[13px] text-[var(--danger)] hover:bg-[var(--danger-tint)] cursor-pointer"
                 >
@@ -1510,7 +1577,7 @@ function CourseExam({
               <button
                 type="button"
                 data-testid="mock-flag-btn"
-                disabled={submitting}
+                disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { flagged: !currentItem.flagged })}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
@@ -1525,7 +1592,7 @@ function CourseExam({
               <button
                 type="button"
                 data-testid="mock-guess-btn"
-                disabled={submitting}
+                disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { guessed: !currentItem.guessed })}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
@@ -1539,7 +1606,7 @@ function CourseExam({
               </button>
               <select
                 value={currentItem.mistake_tag || ''}
-                disabled={submitting}
+                disabled={submitting || expired}
                 onChange={(e) =>
                   enqueueSave(currentItem.item_id, { mistake_tag: e.target.value as MistakeTag | '' })
                 }

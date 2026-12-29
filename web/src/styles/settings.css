@@ -197,7 +197,7 @@
   background-color: color-mix(in srgb, var(--paper) 72%, var(--elevated));
   color: var(--ink);
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, var(--line));
+  border: 1px solid var(--input-border);
   box-shadow: inset 0 2px 4px #06171a08, 0 1px var(--specular-rim);
   padding: 8px 12px;
   font-size: 14px;
@@ -232,31 +232,50 @@
   width: 48px;
   height: 44px;
   flex-shrink: 0;
-  display: grid;
-  align-items: center;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 14px;
 }
 .nw-form .nw-form-toggle [role="switch"] span {
+  display: inline-flex;
+  align-items: center;
   width: 46px;
   height: 26px;
-  padding: 3px;
-  background: var(--mute);
-  border-radius: 20px;
-  transition: background-color 150ms ease;
+  padding: 2px;
+  background: color-mix(in srgb, var(--mute) 42%, var(--side));
+  border: 1.5px solid var(--control-border);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 12%, transparent);
+  transition: background-color 170ms var(--ease-out), border-color 170ms var(--ease-out);
 }
 .nw-form .nw-form-toggle [role="switch"] span::after {
   display: block;
   content: "";
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--card);
-  box-shadow: 0 1px 4px #0003;
-  transition: transform 170ms cubic-bezier(.22, 1, .36, 1), background-color 150ms ease;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  background: var(--elevated);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 1px 0 var(--glass-rim-highlight);
+  transition: transform 220ms cubic-bezier(0.34, 1.4, 0.64, 1), width 140ms var(--ease-out), background-color 150ms ease;
 }
-.nw-form .nw-form-toggle [role="switch"][aria-checked="true"] span { background: var(--solid) }
+.nw-form .nw-form-toggle [role="switch"]:enabled:active span::after {
+  width: 22px;
+}
+.nw-form .nw-form-toggle [role="switch"][aria-checked="true"] span {
+  background: var(--solid);
+  border-color: var(--solid);
+}
 .nw-form .nw-form-toggle [role="switch"][aria-checked="true"] span::after {
   transform: translateX(20px);
   background: var(--solid-ink);
+}
+.nw-form .nw-form-toggle [role="switch"][aria-checked="true"]:enabled:active span::after {
+  transform: translateX(17px);
+}
+.nw-form .nw-form-toggle [role="switch"]:focus-visible {
+  outline: 3px solid var(--focus) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--focus-glow);
 }
 .nw-form .nw-form-list > * + * { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px }
 .nw-form .nw-form-radio-row { display: flex; gap: 8px; flex-wrap: wrap }

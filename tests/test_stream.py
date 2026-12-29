@@ -113,8 +113,12 @@ def test_live_disconnect_while_waiting_for_first_token_and_reconnect(web, monkey
         assert event(stream)["state"] == "running"
         assert not stopped.wait(0.8)
         assert api("poll", job=key)["state"] == "running"
+    assert not stopped.wait(0.65)
+    assert api("poll", job=key)["state"] == "running"
+    assert api("cancel", job=key)["state"] == "cancel_requested"
     assert stopped.wait(2)
-    assert api("poll", job=key) == {"state": "cancelled"}
+    with urlopen(url + "/events/" + key, timeout=3) as stream:
+        assert event(stream) == {"state": "cancelled"}
 
 
 def test_stop_interrupts_idle_live_subprocess(web, monkeypatch):
@@ -139,6 +143,6 @@ def test_stop_interrupts_idle_live_subprocess(web, monkeypatch):
     key = api("start", task="tutor_live")["job"]
     with urlopen(url + "/events/" + key, timeout=3) as stream:
         assert event(stream)["delta"].strip() == "ready"
-        assert api("cancel", job=key) == {"state": "cancelled"}
+        assert api("cancel", job=key)["state"] == "cancel_requested"
         assert event(stream) == {"state": "cancelled"}
         assert reaped.wait(2)

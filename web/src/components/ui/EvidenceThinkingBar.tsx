@@ -7,13 +7,42 @@ import { cn } from '@/lib/utils';
 import { ThinkingBar } from '@/components/ui/PromptKit';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 
+type EnrichedHop = EvidenceHop & {
+  filename?: string;
+  num?: number;
+  title?: string;
+  quote?: string;
+};
+
+function formatHopLabel(h: EnrichedHop, lang: Lang): string {
+  const zh = lang === 'zh';
+  const isCore = h.authority === 'T0_final_review' || h.tier === 'T0';
+  const roleLabel = h.hop === 2
+    ? (zh ? '先修关联' : 'Prerequisite')
+    : isCore
+      ? (zh ? '核心资料' : 'Core material')
+      : (zh ? '主要依据' : 'Primary source');
+
+  const pagePart = h.filename && typeof h.num === 'number'
+    ? `${h.filename} ${zh ? `第 ${h.num} 页` : `p.${h.num}`}`
+    : typeof h.num === 'number'
+      ? (zh ? `第 ${h.num} 页` : `p.${h.num}`)
+      : h.filename
+        ? h.filename
+        : h.title
+          ? h.title
+          : (zh ? '课程原页' : 'Source page');
+
+  return `${roleLabel} · ${pagePart}`;
+}
+
 export const EvidenceHopsBar = memo(function EvidenceHopsBar({
   hops,
   onOpenPage,
   lang = 'zh',
   className,
 }: {
-  hops?: EvidenceHop[];
+  hops?: EnrichedHop[];
   onOpenPage?: (pageId: number, cite?: string) => void;
   lang?: Lang;
   className?: string;
@@ -23,13 +52,15 @@ export const EvidenceHopsBar = memo(function EvidenceHopsBar({
     <div className={cn('flex flex-wrap items-center gap-1.5', className)} data-testid="evidence-hops-bar">
       {hops.map((h, i) => {
         const isT0Auth = h.authority === 'T0_final_review' || h.tier === 'T0';
+        const label = formatHopLabel(h, lang);
         return (
           <button
             key={`${h.hop}-${h.page_id}-${i}`}
             type="button"
+            title={h.quote || label}
             onClick={() => onOpenPage?.(h.page_id)}
             className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors',
+              'nw-cite-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors',
               h.hop === 1 && isT0Auth
                 ? 'cc-tier-t0'
                 : h.hop === 2
@@ -37,14 +68,8 @@ export const EvidenceHopsBar = memo(function EvidenceHopsBar({
                   : 'cc-tier-t2',
             )}
           >
-            {h.hop === 2 ? <GitFork className="size-2.5" /> : <FileText className="size-2.5" />}
-            <span>
-              {h.hop === 1
-                ? isT0Auth
-                  ? lang === 'zh' ? `H1 T0 权威 p#${h.page_id}` : `H1 T0 p#${h.page_id}`
-                  : lang === 'zh' ? `H1 主证 ${h.tier} p#${h.page_id}` : `H1 ${h.tier} p#${h.page_id}`
-                : lang === 'zh' ? `H2 先修补查 ${h.tier} p#${h.page_id}` : `H2 Prereq ${h.tier} p#${h.page_id}`}
-            </span>
+            {h.hop === 2 ? <GitFork className="size-3" /> : <FileText className="size-3" />}
+            <span>{label}</span>
           </button>
         );
       })}
@@ -54,10 +79,11 @@ export const EvidenceHopsBar = memo(function EvidenceHopsBar({
 
 /**
  * Isolated SSE thinking indicator subscribing strictly to matching job(s).
- * Shows real-time 2-hop evidence progress and smooth streaming markdown tail.
+ * Shows real-time human-readable evidence progress and smooth streaming markdown tail (#88).
  */
 export const EvidenceThinkingBar = memo(function EvidenceThinkingBar({
   course,
+  jobId,
   tasks,
   onOpenPage,
   onCancel,
@@ -65,6 +91,7 @@ export const EvidenceThinkingBar = memo(function EvidenceThinkingBar({
   className,
 }: {
   course: string;
+  jobId?: string;
   tasks: readonly string[];
   onOpenPage?: (pageId: number, cite?: string) => void;
   onCancel?: (jobId: string) => void;
@@ -80,12 +107,13 @@ export const EvidenceThinkingBar = memo(function EvidenceThinkingBar({
     return (
       list.find(
         (j) =>
+          (jobId === undefined || jobId === j.jobId) &&
           (j.phase === 'running' || j.phase === 'streaming') &&
           (!j.course || j.course === course) &&
           tasks.includes(j.task),
       ) ?? null
     );
-  }, [allJobs, course, tasks]);
+  }, [allJobs, course, tasks, jobId]);
 
   useEffect(() => {
     if (!activeJob) return;
@@ -102,15 +130,15 @@ export const EvidenceThinkingBar = memo(function EvidenceThinkingBar({
   const stageText =
     activeJob.stage === 'evidence'
       ? lang === 'zh'
-        ? '正在执行 2 跳证据补查（优先核验 T0 权威来源）...'
-        : 'Running 2-hop evidence lookup...'
+        ? '正在核对课件原页与关联先修资料…'
+        : 'Checking source pages and prerequisites…'
       : activeJob.label;
 
   return (
     <div
       data-testid="evidence-thinking-bar"
       className={cn(
-        'rounded-2xl border border-[var(--accent)]/35 bg-[var(--tint)]/28 p-3.5 space-y-2.5',
+        'nw-card rounded-2xl border border-[var(--accent)]/35 bg-[var(--tint)]/28 p-3.5 space-y-2.5',
         className,
       )}
     >

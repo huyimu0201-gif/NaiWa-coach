@@ -9,7 +9,7 @@ import { apiPost } from '@/lib/api';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { playSound } from '@/lib/prismSound';
-import { PRIMARY_NAV_ITEMS } from '@/lib/streamStability';
+import { isImeComposing } from '@/lib/tutorStudio';
 import type { CourseInfo, CourseInfoSummary, Lang, LensMeta, MainView, OutlineResponse, SearchHit } from '@/lib/types';
 import '@/styles/commands.css';
 
@@ -52,7 +52,7 @@ type Entry = {
 };
 const views = [
   ['dashboard', '今天', 'Today', LayoutDashboard, '今日学习'],
-  ['tutor', '分步课堂', 'Classroom', BookOpen, '分步精讲'],
+  ['tutor', '问老师', 'Ask the teacher', BookOpen, '分步课堂 分步精讲 Classroom'],
   ['practice', '复习', 'Review', Target, '刷题与复习 错题本 重练错题'],
   ['vision', '识图解题', 'Vision solver', ImagePlus, '截图解题'],
   ['graph', '知识图谱', 'Knowledge map', Network, '错题溯源 影响路径'],
@@ -71,8 +71,11 @@ export function CommandPalette(p: CommandPaletteProps) {
   const [all, setAll] = useState(true);
   const [consent, setConsent] = useState('');
   const [composing, setComposing] = useState(false);
-  const [found, setFound] = useState<{ key: string; hits: Result[]; truncated?: boolean; failed?: boolean }>();
-  const [anchors, setAnchors] = useState<CourseInfoSummary['anchors']>([]);
+  const [found, setFound] = useState<{ key: string; hits: Result[]; total: number; failed?: boolean }>();
+  const [index, setIndex] = useState<{ course: string; rows: CourseInfoSummary['anchors']; total: number }>();
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const [page, setPage] = useState({ key: '', offset: 0 });
+  const [anchorPage, setAnchorPage] = useState({ course: '', offset: 0 });
   const archived = courses.some(c => c.name === course && c.status === 'archived');
   const commandsOnly = query.trimStart().startsWith('> ');
   const q = (commandsOnly ? query.trimStart().slice(2) : query).trim();
@@ -83,34 +86,54 @@ export function CommandPalette(p: CommandPaletteProps) {
   const key = JSON.stringify([selection, remote]);
   const shouldSearch = open && !courseLocked && !commandsOnly && !composing && q.length > 0 && q.length <= 500;
   const result = shouldSearch && key === found?.key ? found : null;
-  const pending = shouldSearch && !result;
+  const offset = page.key === key ? page.offset : 0;
+  const pending = shouldSearch && (!result || (!result.failed && offset > 0 && result.hits.length === offset && offset < result.total));
+  const anchorOffset = anchorPage.course === course ? anchorPage.offset : 0;
+  const anchors = index?.course === course ? index.rows : [];
+  const browse = open && !!course && !courseLocked && !commandsOnly && !q;
   useEffect(() => {
-    if (!open || !course || courseLocked) return;
-    let alive = true;
-    apiPost<CourseInfoSummary>('info', { course }).then(data => { if (alive) setAnchors(data.anchors ?? []); }).catch(() => {});
-    return () => { alive = false; };
-  }, [open, course, courseLocked]);
+    setLimits({});
+    setPage({ key: '', offset: 0 });
+    setFound(undefined);
+  }, [key, open, courseLocked]);
+  useEffect(() => {
+    if (!browse) {
+      setAnchorPage({ course: '', offset: 0 });
+      setIndex(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    apiPost<CourseInfoSummary & { total: number }>('info', { course, anchor_offset: anchorOffset }, undefined, controller.signal)
+      .then(data => {
+        if (!controller.signal.aborted) setIndex(prev => ({
+          course, total: data.total, rows: [...(anchorOffset && prev?.course === course ? prev.rows : []), ...data.anchors],
+        }));
+      }).catch(() => { if (!controller.signal.aborted) setIndex(undefined); });
+    return () => controller.abort();
+  }, [browse, course, anchorOffset]);
   useEffect(() => {
     if (!shouldSearch) return;
-    let alive = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await apiPost<{ results: Result[]; truncated?: boolean }>('search_evidence', {
-          ...(all ? {} : { course }), query: q,
+        const res = await apiPost<{ results: Result[]; total: number }>('search_evidence', {
+          ...(all ? {} : { course }), query: q, offset, page_size: 25,
           embedding_destination: remote ? externalEmbedding : '',
-        });
-        if (alive) setFound({ key, hits: res.results ?? [], truncated: res.truncated });
+        }, undefined, controller.signal);
+        if (!controller.signal.aborted) setFound(prev => ({
+          key, total: res.total, hits: [...(offset && prev?.key === key ? prev.hits : []), ...res.results],
+        }));
       } catch {
-        if (alive) setFound({ key, hits: [], failed: true });
+        if (!controller.signal.aborted) setFound({ key, hits: [], total: 0, failed: true });
       }
-    }, 190);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [shouldSearch, q, key, all, course, remote, externalEmbedding]);
+    }, offset ? 0 : 190);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [shouldSearch, q, key, all, course, remote, externalEmbedding, offset]);
   function run(task: () => void) { playSound('pebble'); onClose(); task(); }
   const actions: Entry[] = views.flatMap(([id, cn, en, icon, alias]) => {
     if ((archived && !['dashboard','graph','library'].includes(id)) || (courseLocked && id !== 'mock')) return [];
     return [{ id, icon, text: zh ? cn : en, keywords: [cn, en, alias, id === 'library' ? '备份 快照 回收站 时间机器 backup trash' : ''].join(' '),
-      hint: PRIMARY_NAV_ITEMS.find(item => item.id === id)?.shortcut, run: () => p.onSelectView(id) }];
+      hint: ({ dashboard: 'Alt+1', tutor: 'Alt+2', practice: 'Alt+3', library: 'Alt+4' } as Record<string, string>)[id], run: () => p.onSelectView(id) }];
   });
   const utilities: Array<[string, string, string, LucideIcon, () => void, boolean?]> = [
     ['manual help F1 帮助', '使用手册', 'User manual', BookOpenText, p.onManual],
@@ -128,20 +151,32 @@ export function CommandPalette(p: CommandPaletteProps) {
     ['lan mobile pair phone', '手机配对', 'Pair a phone', Smartphone, p.onOpenLanPairing],
     ['zen focus', '切换专注模式', 'Toggle focus mode', Maximize2, p.onToggleZen],
   ];
-  const group = (name: string, rows: Entry[], limit = 60) => {
-    const visible = rows.filter(r => match(r.text, r.keywords, r.hint)).slice(0, limit);
-    return visible.length ? <Command.Group heading={name}>
+  const more = (id: string, next: () => void) => <Command.Item value={'more-' + id} onSelect={next} data-testid={'more-' + id}>
+    <span>{zh ? '继续加载' : 'Load more'}</span>
+  </Command.Item>;
+  const group = (name: string, rows: Entry[], limit = 60, indexTotal?: number) => {
+    const filtered = rows.filter(r => match(r.text, r.keywords, r.hint));
+    const visible = filtered.slice(0, indexTotal === undefined ? limits[name] ?? limit : undefined);
+    const total = indexTotal ?? filtered.length;
+    return visible.length ? <Command.Group heading={name + ' · ' + visible.length + ' / ' + total}>
       {visible.map(({ id, icon: Icon, text, hint, run: action }) =>
         <Command.Item value={id} key={id} onSelect={() => run(action)}>
           <Icon /><span title={text}>{text}</span>{hint && <small>{hint}</small>}
         </Command.Item>)}
+      {visible.length < total && more(name, () => indexTotal === undefined
+        ? setLimits(prev => ({ ...prev, [name]: visible.length + limit }))
+        : setAnchorPage({ course, offset: visible.length }))}
     </Command.Group> : null;
   };
   if (!open) return null;
   return <div className={'nw-shade nw-command-shade ' + zClass} onClick={e => { if (e.currentTarget === e.target) onClose(); }}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={zh ? '搜索与命令' : 'Search and commands'}
       data-testid="search-modal" className="nw-sheet nw-command cc-cmdk-root">
-      <Command label={zh ? '搜索与命令' : 'Search and commands'} shouldFilter={false} loop>
+      <Command label={zh ? '搜索与命令' : 'Search and commands'} shouldFilter={false} loop
+        onKeyDownCapture={event => {
+          if ((composing || isImeComposing(event)) && ['Enter', 'Escape', 'ArrowDown', 'ArrowUp'].includes(event.key))
+            event.stopPropagation();
+        }}>
         <header>
           {pending ? <Loader2 className="animate-spin" /> : <Search />}
           <Command.Input ref={search} value={query} maxLength={500} data-autofocus onValueChange={value => { setConsent(''); setQuery(value); }}
@@ -162,7 +197,7 @@ export function CommandPalette(p: CommandPaletteProps) {
             ? (zh ? '无法查询资料，请检查本机连接。' : 'Search unavailable. Check the local connection.')
             : (zh ? '没有匹配项，请换个关键词。' : 'No results. Try another keyword.')}</Command.Empty>
           {!!result?.hits.length && <Command.Group heading={(all ? (zh ? '跨课资料' : 'All course pages') : (zh ? '本课资料' : 'Course pages')) +
-            (result.truncated ? (zh ? ' · 部分结果' : ' · Partial results') : '')}>
+            ' · ' + result.hits.length + ' / ' + result.total}>
             {result.hits.map((hit, i) => {
               const cite = hit.cite ?? hit.filename + ' p.' + hit.num;
               return <Command.Item key={hit.id + '-' + i} value={'page-' + hit.id} data-testid="search-result" onSelect={() => run(() => {
@@ -175,7 +210,10 @@ export function CommandPalette(p: CommandPaletteProps) {
                   {hit.partial ? (zh ? '受保护预览 · ' : 'Protected preview · ') : ''}{cite}</small>
               </Command.Item>;
             })}
+            {result.hits.length < result.total && !pending &&
+              more('pages', () => setPage({ key, offset: result.hits.length }))}
           </Command.Group>}
+          {result?.failed && <p role="alert">{zh ? '资料查询失败，请重新搜索。' : 'Page search failed. Try again.'}</p>}
           {group(zh ? '前往' : 'Go to', actions)}
           {group(zh ? '工具与导出' : 'Tools and exports', utilities.flatMap(([id, cn, en, icon, task, active]) =>
             (archived && active) || (task === p.onBrief && !courses.some(c => c.name === course && c.scope_id))
@@ -190,10 +228,10 @@ export function CommandPalette(p: CommandPaletteProps) {
           {!commandsOnly && !archived && group(zh ? '透镜' : 'Lenses', p.lenses.map(l => ({
             id: 'lens-' + l.id, text: l.title, hint: l.category, icon: Sparkles, keywords: l.summary, run: () => p.onRunLens(l.id),
           })))}
-          {!result?.hits.length && !commandsOnly && group(zh ? '原页索引' : 'Page index', anchors.map(a => ({
+          {browse && group(zh ? '原页索引' : 'Page index', anchors.map(a => ({
             id: 'anchor-' + a.id, icon: FileText, text: a.anchor, hint: a.filename + ' p.' + a.num,
             run: () => p.onJumpToPage(a.id, a.filename + ' p.' + a.num, a.anchor),
-          })), 10)}
+          })), 20, index?.total)}
         </Command.List>
         <footer><span>{zh ? '↑ ↓ 移动　↵ 打开　Esc 关闭' : '↑ ↓ Move　↵ Open　Esc Close'}</span>
           <span>{zh ? '输入 > 加空格仅搜命令' : 'Type > and space for commands'}</span></footer>

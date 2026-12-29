@@ -337,9 +337,16 @@ def test_query_plans_on_real_navigation_and_lesson_sql(tmp_path):
                 "SCAN e": "FROM errors e",
                 "SCAN owners": "FROM owners",
                 "SCAN ft": "FROM due ft",
+                "SCAN CONSTANT ROW": "WITH RECURSIVE sources(id) AS",
+                "SCAN s": "FROM sources s CROSS JOIN concept_lineage l",
             }
             scans = set()
             for query, plan in plans.items():
+                if "WITH RECURSIVE sources(id) AS" in query:
+                    # Both scans of s are the recursive work table. A historical
+                    # edge lookup must use BOTH keys, even on a large course.
+                    assert any("SEARCH l " in step and "course=? AND concept_id=?" in step
+                               for step in plan), plan
                 for step in plan:
                     if not step.startswith("SCAN ") or "VIRTUAL TABLE" in step:
                         continue

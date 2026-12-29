@@ -58,11 +58,12 @@ static class CourseFolderDialog
                               NoChangeDir | DontAddToRecent);
             dialog.SetTitle(english ? "Choose a course folder" : "选择课程资料文件夹");
             int result = dialog.Show(owner);
-            if (result == Cancelled) return "";
+            if (result == Cancelled) return null;
             Marshal.ThrowExceptionForHR(result);
             dialog.GetResult(out folder);
             string path;
             folder.GetDisplayName(FileSystemPath, out path);
+            if (String.IsNullOrWhiteSpace(path)) throw new COMException("Missing file system path");
             return path;
         }
         finally {

@@ -7,8 +7,9 @@ from unicodedata import normalize
 
 EMPTY_PAGE = "原页无可提取文字"
 LOW_CONFIDENCE = "暂未提炼到可靠要点"
+OCR_LABEL = "⚠️ 图片转写（待核对）"
 _NO_PAGE_TEXT = re.compile(
-    r"(?:本页|原页|此页)?(?:无可提取文字|没有可提取的?文字|无可用(?:的)?文字)"
+    r"(?:本页|原页|此页)?(?:无可提取的?文字|没有可提取的?文字|无可用(?:的)?文字)"
     r"|no (?:extractable|readable) text",
     re.I,
 )
@@ -17,7 +18,7 @@ _NO_ANSWER = re.compile(
 )
 _HIDDEN_HTML = re.compile(r"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
 _HTML = re.compile(
-    r"<\s*(/?)\s*(div|span|p|table|tbody|thead|tfoot|tr|td|th|br|hr|ul|ol|li|"
+    r"<(/?)(div|span|p|table|tbody|thead|tfoot|tr|td|th|br|hr|ul|ol|li|"
     r"b|i|u|em|strong|small|sup|sub|a|img|pre|code|section|article|html|head|body|"
     r"caption|font|figure|figcaption|blockquote|mark|math|mrow|mi|mo|mn|h[1-6])\b"
     r"""(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*?)?\s*/?>""",
@@ -25,14 +26,19 @@ _HTML = re.compile(
 )
 _FIELD = re.compile(
     r"""(?<![\w])["']?(?:record[ _-]?id|page_id|question_id|attempt_id|card_id|"""
-    r"""concept_id|source_id|file_id|scope_id|mistake_tag|qid|rowid|id)["']?\s*[:：=#]\s*"""
+    r"""concept_id|source_id|file_id|scope_id|mistake_tag|qid|rowid)["']?\s*[:：=#]\s*"""
     r"""(?:"[^"]*"|'[^']*'|[\w.-]+)\s*[,，;；]?|"""
     r"\b(?:no_idea|forgot_formula|wrong_method|calc_error|misread|guessed|too_slow)\b"
-    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
-    r"|\b(?=[0-9a-f]*\d)[0-9a-f]{16,}\b",
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.I,
 )
-_NOISE = re.compile(r"[\ufffd\ue000-\uf8ff]|(?:Ã.|Â.|â..){2,}|([^\W\d_])\1{5,}")
+_NOISE = re.compile(r"[\ufffd\ue000-\uf8ff]|(?:Ã.|Â.|â..){2,}")
+_CODE = re.compile(
+    r"^\s*[>#]?\s*(?:select|insert|update|delete|where|from|join|create|alter|"
+    r"def|class|import|return|if|elif|else|while|for)\b", re.I
+)
+_FENCE = re.compile(r"^\s*(~{3,}|\x60{3,})")
+_ENTITY = re.compile(r"&(?:#(?:\d+|[xX][a-fA-F\d]+)|[a-zA-Z][a-zA-Z\d]+);")
 _FILENAME = re.compile(
     r"(?<![\w.])[\w.-]+\.(?:pdf|docx?|pptx?|xlsx?|md|txt|png|jpe?g|webp)\b",
     re.I,
@@ -101,7 +107,8 @@ _BRACKETS = dict(zip("([{（【《〈「『“‘\"'", ")]}）】》〉」』”
 
 
 def key(text):
-    return re.sub(r"\s+", "", normalize("NFKC", text)).casefold()
+    # Compatibility folding conflates x² with x2, and case matters for SI units.
+    return re.sub(r"\s+", "", normalize("NFC", text))
 
 
 def empty_page(text):
@@ -112,7 +119,26 @@ def missing_page_text(text):
     return bool(_NO_PAGE_TEXT.search(text))
 
 
+def page_state(text, *, ocr=False, sealed=False, pending=False):
+    """Classify the public layer without inventing substitute page content."""
+    if sealed:
+        return "restricted"
+    text = text or ""
+    if pending or OCR_LABEL in text:
+        return "pending_review"
+    if ocr:
+        return "scan"
+    if not text.strip() or (
+        missing_page_text(text)
+        and not _NO_PAGE_TEXT.sub("", clean(text)).strip(" \t\n。.!！()（）[]【】")
+    ):
+        return "empty"
+    return "low_density" if len("".join(text.split())) < 40 else "text"
+
+
 def _html_separator(tag, closing, mark_headings):
+    if tag in ("sup", "sub"):
+        return "}" if closing else "^{" if tag == "sup" else "_{"
     if re.fullmatch(r"h[1-6]", tag):
         return "\n# " if mark_headings and not closing else "\n"
     if tag in {
@@ -132,25 +158,77 @@ def _html_separator(tag, closing, mark_headings):
 
 
 def clean(text, *, mark_headings=False):
-    """Remove presentation markup and internal fields before rendering."""
+    """Filter display prose only. Literal source examples are never HTML."""
     if not text:
         return ""
-    text = _HIDDEN_HTML.sub("", unescape(text))
-    text = _HTML.sub(
-        lambda m: _html_separator(m[2].lower(), bool(m[1]), mark_headings), text
-    )
-    lines = []
+    lines, prose = [], []
+    fence = ""
     for line in text.splitlines():
+        marker = _FENCE.match(line)
+        if fence or marker or _CODE.match(line) or line.count("\x60") >= 2:
+            if prose:
+                lines.extend(_clean_prose("\n".join(prose), mark_headings))
+                prose.clear()
+            if marker and not fence:
+                fence = marker[1]
+            elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = ""
+            lines.append(line)
+        else:
+            prose.append(line)
+    if prose:
+        lines.extend(_clean_prose("\n".join(prose), mark_headings))
+    return "\n".join(lines)
+
+
+def _clean_prose(text, mark_headings):
+    # Decode entities after parsing actual markup. A literal a&lt;b&gt;c is a
+    # comparison, and a bare <b> is ambiguous without a matching close tag.
+    text = _HIDDEN_HTML.sub("", text)
+    markup = {"br", "hr", "img"} | {
+        match[2].lower() for match in _HTML.finditer(text) if match[1]
+    }
+    text = _HTML.sub(
+        lambda m: _html_separator(m[2].lower(), bool(m[1]), mark_headings)
+        if m[2].lower() in markup else m[0], text
+    )
+    for line in text.splitlines():
+        line = _ENTITY.sub(lambda m: unescape(m[0]), line)
         line = _FIELD.sub("", line)
         line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\u200b\ufeff]", "", line)
-        line = re.sub(r"[^\S\n]+", " ", line).strip()
+        line = line.strip()
         if (
             line
             and not _NOISE.search(line)
-            and not re.fullmatch(r"[\s|·#_=-]*\d{10,}[\s|·#_=-]*|[|·#_=-]+", line)
+            and not re.fullmatch(r"[|·#_=-]{3,}", line)
         ):
-            lines.append(line)
-    return "\n".join(lines)
+            yield line
+
+
+_SHEET_LINK = re.compile(r"!?\[([^\]\n]*)\]\s*\((?:https?://|www\.)[^\n)]*\)?", re.I)
+_SHEET_URL = re.compile(
+    r"(?:https?://|www\.)[^\s<>\[\]（）。，；！？]+|"
+    r"(?:[?&]|&amp;)(?:wfr|from|utm_\w+|spm|source|ref|share_token)=[^\s<>\[\]（）。，；！？]+",
+    re.I,
+)
+
+
+def sheet_text(value, *, keep_filename=False):
+    """Plain text for print only. Never edit source evidence or literal code views."""
+    text = _SHEET_LINK.sub(r"\1", unescape(value or ""))
+    text = _SHEET_URL.sub("", text)
+    text = re.sub(r"(?m)^[ \t]*(?:#{1,6}|•+)[ \t]*", "", text)
+    # A leading minus, an inequality and an exponent carry mathematical meaning.
+    text = re.sub(r"^[-*>]\s+(?=[\u3400-\u9fff])", "", text)
+    text = re.sub(r"(?<=[a-zA-Z0-9)])\*\*(?=[+-]?[a-zA-Z0-9(])", "^", text)
+    text = re.sub(r"\*{2,}|_{2,}|~{2,}|\x60+|!\[", "", text)
+    text = _ENTITY.sub("", clean(text))
+    if not keep_filename:
+        text = without_citations(text)
+    text = " ".join(text.split()).strip(" *#|·")
+    if not balanced(text):
+        text = text.strip(" []")
+    return text if balanced(text) and not empty_page(text) else ""
 
 
 def without_citations(text, filename=""):

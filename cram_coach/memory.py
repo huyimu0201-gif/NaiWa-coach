@@ -155,39 +155,164 @@ def _concept(db, course, cid):
         raise LookupError("Unknown concept")
 
 
-def trace(db, course, kind, text, concept_id=None):
+def trace(db, course, kind, text, concept_id=None, *, occurred_at=None):
     _concept(db, course, concept_id)
     mistake = kind if kind in ("feynman_miss", "live_miss") else None
     mid = db.execute(
-        """INSERT INTO memories(course,layer,kind,concept_id,text,mistake)
-        VALUES(?,'L1',?,?,?,?)""",
-        (course, kind, concept_id, text, mistake),
+        """INSERT INTO memories(course,layer,kind,concept_id,text,mistake,created_at)
+        VALUES(?,'L1',?,?,?,?,coalesce(?,CURRENT_TIMESTAMP))""",
+        (course, kind, concept_id, text, mistake, occurred_at),
     ).lastrowid
     if mistake:
         _aggregate(db, course, concept_id, mistake)
     return mid
 
 
-def context(db, course):
+# Keep decisions in the learner's ledger, not in the historical transcript.
+# An L2 decision retires its underlying traces. An L1 decision retires only
+# that observation. A new miss after verification is independent of old ones.
+_TRACES = """
+WITH passed AS (
+    SELECT concept_id,max(occurred_at) verified FROM learning_events
+    WHERE course=:course AND (:cid IS NULL OR concept_id=:cid)
+      AND via IS NOT NULL AND rules=1 GROUP BY concept_id
+), retired AS (
+    SELECT w.id,max(h.source_id) last_closed FROM memories w
+    CROSS JOIN memory_history h ON h.id=w.id AND h.course=w.course
+    WHERE w.course=:course AND w.layer='L2' AND h.mastered AND h.source_id IS NOT NULL
+      AND (:cid IS NULL OR w.concept_id IS NULL OR w.concept_id=:cid) GROUP BY w.id
+), traces AS (
+    SELECT m.*,CAST(CASE WHEN m.kind='attempt' THEN m.source_id
+                    WHEN m.kind='review' THEN l.attempt_id END AS INTEGER) attempt_id,
+       (m.mastered OR coalesce(w.mastered,0) OR
+        coalesce(m.id<=r.last_closed AND r.last_closed<w.source_id,0) OR
+        (m.mistake IS NOT NULL AND p.verified IS NOT NULL AND
+         replace(m.created_at,'T',' ')<=replace(p.verified,'T',' '))) resolved
+    FROM memories m
+    LEFT JOIN review_logs l ON m.kind='review' AND l.id=m.source_id
+    LEFT JOIN passed p ON p.concept_id=m.concept_id
+    LEFT JOIN memories w ON w.course=m.course AND w.layer='L2' AND w.kind!='manual'
+         AND ifnull(w.concept_id,0)=ifnull(m.concept_id,0) AND w.kind=m.mistake
+    LEFT JOIN retired r ON r.id=w.id
+    WHERE m.course=:course AND m.layer='L1'
+      AND (:cid IS NULL OR m.concept_id IS NULL OR m.concept_id=:cid)
+)
+"""
+
+_CAUSES = _TRACES + """
+, resolved AS MATERIALIZED (SELECT * FROM traces WHERE resolved),
+active_causes AS (
+    SELECT e.* FROM error_causes e
+    LEFT JOIN passed p ON p.concept_id=e.concept_id
+    LEFT JOIN resolved a ON a.attempt_id=e.attempt_id
+    LEFT JOIN resolved r ON r.kind='review' AND r.source_id=e.review_log_id
+    LEFT JOIN resolved t ON t.kind='live_miss' AND t.concept_id=e.concept_id
+        AND t.created_at IN (e.occurred_at,datetime(e.occurred_at))
+    WHERE e.course=:course AND e.concept_id=:cid AND e.tag!=''
+      AND (p.verified IS NULL OR e.occurred_at>p.verified)
+      AND a.id IS NULL AND r.id IS NULL AND t.id IS NULL
+)
+"""
+
+_WEAKNESSES = _TRACES + """
+, counts AS (
+    SELECT concept_id,mistake,sum(NOT resolved) active FROM traces
+    WHERE mistake IS NOT NULL GROUP BY concept_id,mistake
+), weaknesses AS (
+    SELECT m.id,m.kind,m.concept_id,c.title,substr(m.text,1,240) text,
+           coalesce(n.active,m.count) count
+    FROM memories m LEFT JOIN concepts c ON c.course=m.course AND c.id=m.concept_id
+    LEFT JOIN counts n ON n.concept_id IS m.concept_id AND n.mistake=m.kind
+    WHERE m.course=:course AND m.layer='L2' AND coalesce(n.active,m.count)>0 AND NOT m.mastered
+      AND (:cid IS NULL OR m.concept_id IS NULL OR m.concept_id=:cid)
+)
+"""
+
+
+def weakness_counts(db, course):
+    return db.execute(
+        _WEAKNESSES + """SELECT concept_id,sum(count) FROM weaknesses
+                         WHERE concept_id IS NOT NULL GROUP BY concept_id""",
+        dict(course=course, cid=None),
+    )
+
+
+def error_profile(db, course, cid):
+    """Only current, non-dismissed hypotheses belong in a teaching prompt."""
+    from .learning_evidence import TAGS
+
+    return [
+        dict(tag=tag, label=TAGS[tag][0], count=n, intervention=TAGS[tag][1])
+        for tag, n in db.execute(
+            _CAUSES + """SELECT tag,count(*) FROM active_causes GROUP BY tag
+               ORDER BY max(corrected) DESC,count(*) DESC,max(id) DESC LIMIT 3""",
+            dict(course=course, cid=cid),
+        )
+        if tag in TAGS
+    ]
+
+
+def self_assessment(db, course, cid):
+    """A superseded diagnosis must not re-enter the prompt via the last rating."""
+    from . import study_settings
+
+    feedback = db.execute(
+        """SELECT f.mastery_level,CASE WHEN NOT EXISTS (
+            SELECT 1 FROM memories m WHERE m.course=f.course AND m.concept_id=f.concept_id
+            AND m.mastered AND (m.kind=f.mistake_tag OR m.mistake=f.mistake_tag)
+            AND m.updated_at>=f.created_at
+        ) AND NOT EXISTS (
+            SELECT 1 FROM learning_events e WHERE e.course=f.course AND e.concept_id=f.concept_id
+            AND e.via IS NOT NULL AND e.rules=1 AND datetime(e.occurred_at)>=f.created_at
+        ) THEN f.mistake_tag END mistake_tag FROM study_feedback f
+        WHERE f.course=? AND f.concept_id=? ORDER BY f.id DESC LIMIT 1""",
+        (course, cid),
+    ).fetchone()
+    return dict(feedback, remediation=study_settings.remediation(feedback["mistake_tag"])) if feedback else None
+
+
+def recent_mistakes(db, node, lesson, *, followup=False):
+    """Join practice and live misses to their current evidence, never stored keys."""
+    params = dict(course=node["course"], cid=node["id"])
+    if followup:
+        active = dict(db.execute(_CAUSES + "SELECT occurred_at,tag FROM active_causes", params))
+        for miss in reversed(lesson.get("mistakes", [])):
+            tag = active.get(miss.get("occurred_at"))
+            if tag and miss.get("response"):
+                return [dict(stem=miss["point"], mistake_tag=tag, response=miss["response"])]
+        return []
+    return [
+        dict(row) for row in db.execute(
+            _CAUSES + """
+            SELECT substr(q.stem,1,300) stem,e.tag mistake_tag,substr(a.response,1,180) response
+            FROM active_causes e JOIN attempts a ON a.id=e.attempt_id AND a.course=e.course
+            JOIN active_questions q ON q.id=a.qid AND q.course=a.course
+            WHERE a.score<100 AND (q.concept_id IS NULL OR q.concept_id=e.concept_id)
+              AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=q.page_id)
+              AND NOT EXISTS (SELECT 1 FROM verification_trials v WHERE v.course=q.course
+                              AND v.question_id=q.id AND v.outcome IS NULL)
+            ORDER BY a.id DESC LIMIT 3""",
+            params,
+        )
+    ]
+
+
+def context(db, course, cid=None):
     """Bound prompt growth and keep raw conversations and review notes private."""
+    params = dict(course=course, cid=cid)
     recent = db.execute(
-        """SELECT id,kind,concept_id,mistake,created_at,
+        _TRACES + """SELECT id,kind,concept_id,mistake,created_at,
            CASE WHEN kind='manual' OR edited THEN substr(text,1,240) END AS summary
-        FROM memories m
-        WHERE course=? AND layer='L1' AND NOT mastered
-          AND NOT EXISTS(SELECT 1 FROM memories w WHERE w.layer='L2' AND w.mastered
-            AND w.course=m.course AND w.concept_id IS m.concept_id AND w.kind=m.mistake)
+        FROM traces WHERE NOT resolved
         ORDER BY id DESC LIMIT 5""",
-        (course,),
+        params,
     )
     weak = db.execute(
-        """SELECT m.id,m.kind,m.concept_id,c.title,substr(m.text,1,240) text,m.count
-        FROM memories m LEFT JOIN concepts c ON c.course=m.course AND c.id=m.concept_id
-        WHERE m.course=? AND m.layer='L2' AND m.count>0 AND NOT m.mastered
-        ORDER BY m.count DESC,m.id DESC LIMIT 8""",
-        (course,),
+        _WEAKNESSES + "SELECT * FROM weaknesses ORDER BY count DESC,id DESC LIMIT 8",
+        params,
     )
-    prefs = db.execute("""SELECT kind,substr(text,1,240) text FROM memories
+    fields = "id,kind" if cid is not None else "kind"
+    prefs = db.execute(f"""SELECT {fields},substr(text,1,240) text FROM memories
         WHERE course IS NULL AND layer='L3' AND NOT mastered ORDER BY id DESC LIMIT 6""")
     return {
         "recent": list(map(dict, recent)),

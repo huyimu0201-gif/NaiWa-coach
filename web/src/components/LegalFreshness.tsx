@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ExternalLink, Scale } from 'lucide-react';
-import { apiPost } from '../lib/api';
+import { ChevronDown, ExternalLink, FileText, Scale } from 'lucide-react';
+import { apiPost, studyApi, type LegalGroups, type SourceReference } from '../lib/api';
+import { useWorkspace } from '../lib/workspaceStore';
 import type { Lang } from '../lib/types';
 import '../styles/legal-freshness.css';
 
@@ -18,6 +19,15 @@ type Citation = {
   effective_date?: string;
   source_url?: string;
   stale?: boolean;
+  source?: SourceReference | null;
+  page_count?: number;
+  editions?: Array<{
+    year: string;
+    status: 'updated' | 'current' | 'unchecked' | 'repealed';
+    reason?: string;
+    source: SourceReference | null;
+    page_count: number;
+  }>;
 };
 
 export type LegalReport = {
@@ -27,6 +37,9 @@ export type LegalReport = {
   old_syllabus: boolean;
   legal_update: Citation | null;
   unavailable?: boolean;
+  grouped?: boolean;
+  anomaly_count?: number;
+  has_more?: boolean;
 };
 
 type Props = {
@@ -39,13 +52,23 @@ type Props = {
 const recordKey = (item: Citation) => [item.title, item.article, item.year].join('|');
 const sourceUrl = /^https:\/\/(?:flk\.npc\.gov\.cn\/detail|openstd\.samr\.gov\.cn\/bzgk\/std\/newGbInfo)\?/;
 
-export function LegalNotice({ report, lang, busy, verify, switchSyllabus, paginate }: {
+function editionStatusLabel(status: string, zh: boolean): string {
+  switch (status) {
+    case 'updated': return zh ? '已更新' : 'Updated';
+    case 'repealed': return zh ? '已废止' : 'Repealed';
+    case 'current': return zh ? '现行' : 'Current';
+    default: return zh ? '待核查' : 'Unchecked';
+  }
+}
+
+export function LegalNotice({ report, lang, busy, verify, switchSyllabus, paginate, onOpenSource }: {
   report: LegalReport;
   lang: Lang;
   busy: string;
   verify: (item: Citation) => void;
   switchSyllabus: (old: boolean) => void;
   paginate: (offset: number) => void;
+  onOpenSource?: (ref: SourceReference) => void;
 }) {
   const zh = lang === 'zh';
   const next = report.offset + report.items.length;
@@ -66,22 +89,39 @@ export function LegalNotice({ report, lang, busy, verify, switchSyllabus, pagina
       const changed = item.status === 'updated' || item.status === 'repealed';
       const title = item.title.startsWith('GB') ? item.title : '《' + item.title + '》';
       const label = [title, item.article, item.year && '(' + item.year + ')'].filter(Boolean).join(' ');
-      return <section className="law-entry" key={key} aria-label={label}>
+      return <section className="law-entry nw-legal-group" key={key} aria-label={label}>
         <div className="law-check-row">
           <strong>{label}</strong>
-          <button type="button" className="study-quiet" disabled={!!busy}
-            onClick={() => verify(item)} aria-label={(zh ? '联网核查 ' : 'Check online ') + label}>
-            {busy === key ? (zh ? '核查中…' : 'Checking…')
-              : item.checked_at ? (zh ? '重新核查' : 'Check again') : (zh ? '联网核查' : 'Check online')}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {item.source && onOpenSource && (
+              <button type="button" className="study-quiet" onClick={() => onOpenSource(item.source!)}>
+                <FileText size={13} aria-hidden />{zh ? '定位原文' : 'Open source'}
+              </button>
+            )}
+            <button type="button" className="study-quiet" disabled={!!busy}
+              onClick={() => verify(item)} aria-label={(zh ? '联网核查 ' : 'Check online ') + label}>
+              {busy === key ? (zh ? '核查中…' : 'Checking…')
+                : item.checked_at ? (zh ? '重新核查' : 'Check again') : (zh ? '联网核查' : 'Check online')}
+            </button>
+          </div>
         </div>
+        {item.editions && item.editions.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {item.editions.map((ed, idx) => (
+              <span key={`${ed.year}-${idx}`} className="nw-chip muted">
+                {ed.year || (zh ? '未注年份' : 'No year')} · {editionStatusLabel(ed.status, zh)}
+                {ed.page_count > 0 ? (zh ? ` · ${ed.page_count} 页` : ` · ${ed.page_count}p`) : ''}
+              </span>
+            ))}
+          </div>
+        )}
         {changed && <>
           <strong className="law-warning">{item.status === 'repealed'
             ? (zh ? '⚠️ 引用版本已废止' : '⚠️ Cited version repealed')
             : (zh ? '⚠️ 课件法条可能已更新' : '⚠️ The cited law may have changed')}</strong>
           <div className="law-compare">
             <div><b>{zh ? '课件原条文' : 'Course excerpt'}</b>
-              <p>{item.original_text || label}</p>
+              <p>{item.original_text || item.source?.quote || label}</p>
             </div>
             <div><b>{zh ? '最新现行条文' : 'Current text'}</b>
               <p>{item.status === 'repealed' ? (zh ? '已废止，无现行正文。' : 'Repealed. No current text.')
@@ -111,39 +151,103 @@ export function LegalNotice({ report, lang, busy, verify, switchSyllabus, pagina
         </div>}
       </section>;
     })}
-    {(report.offset > 0 || next < report.total) && <div className="law-check-row">
+    {(report.offset > 0 || next < report.total || report.has_more) && <div className="law-check-row">
       <button type="button" className="study-quiet" disabled={!!busy || report.offset === 0}
         onClick={() => paginate(Math.max(0, report.offset - 6))}>{zh ? '上一页' : 'Previous'}</button>
-      <small>{report.offset + 1}–{next} / {report.total}</small>
-      <button type="button" className="study-quiet" disabled={!!busy || next >= report.total}
+      <small>{report.items.length ? `${report.offset + 1}–${next}` : '0'} / {report.total}</small>
+      <button type="button" className="study-quiet" disabled={!!busy || (!report.has_more && next >= report.total)}
         onClick={() => paginate(next)}>{zh ? '下一页' : 'Next'}</button>
     </div>}
   </div>;
 }
 
+function adaptGroups(groups: LegalGroups): LegalReport {
+  const items: Citation[] = groups.items.map(g => ({
+    title: g.title,
+    article: g.article,
+    year: g.year,
+    page_id: g.page_id,
+    status: g.status,
+    reason: g.reason as Citation['reason'],
+    source: g.source,
+    page_count: g.page_count,
+    editions: g.editions,
+    original_text: g.source?.quote,
+  }));
+  const firstAnomaly = items.find(i => i.status === 'updated' || i.status === 'repealed') ?? null;
+  return {
+    items,
+    total: groups.total,
+    offset: groups.offset,
+    old_syllabus: groups.old_syllabus,
+    legal_update: firstAnomaly,
+    grouped: true,
+    anomaly_count: groups.anomaly_count,
+    has_more: groups.has_more,
+  };
+}
+
 function CitationList({ course, conceptId, lang, onChange }: Props) {
   const zh = lang === 'zh';
+  const ui = useWorkspace();
   const [report, setReport] = useState<LegalReport>();
+  const [anomaliesOnly, setAnomaliesOnly] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState(false);
   const [open, setOpen] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const reqSeq = useRef(0);
   const scope = { course, concept_id: conceptId };
 
+  // On Today home, load grouped anomalies only so hundreds of citations never push
+  // the primary study CTA off the first screen (#75).
   useEffect(() => {
+    const seq = ++reqSeq.current;
     const controller = new AbortController();
     pending.current = controller;
-    void apiPost<LegalReport>('legal_status', { course, concept_id: conceptId }, undefined, controller.signal)
+    void studyApi.legalGroups(course, {
+      anomalies_only: true,
+      limit: 6,
+      ...(conceptId ? { concept_id: conceptId } : {}),
+    })
       .then(result => {
-        if (!controller.signal.aborted) {
-          setReport(result);
-          setOpen(!!conceptId && (!!result.legal_update || result.items.some(item => item.checked_at)));
-        }
-      }).catch(() => { /* Do not show a prompt unless local detection succeeded. */ });
-    return () => pending.current?.abort();
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
+        const adapted = adaptGroups(result);
+        setReport(adapted);
+        setAnomaliesOnly(true);
+        // Never auto-open on Today home; only expand inside a specific concept when an anomaly exists.
+        setOpen(Boolean(conceptId && result.anomaly_count > 0));
+      })
+      .catch(() => { /* Do not show a prompt unless local detection succeeded. */ });
+    return () => {
+      controller.abort();
+      reqSeq.current++;
+    };
   }, [course, conceptId]);
 
-  async function run(action: 'legal_status' | 'legal_verify' | 'study_settings', extra: object, key: string) {
+  async function loadGrouped(nextAnomaliesOnly: boolean, offset = 0) {
+    if (busy) return;
+    const seq = ++reqSeq.current;
+    setBusy('page');
+    setError(false);
+    try {
+      const result = await studyApi.legalGroups(course, {
+        anomalies_only: nextAnomaliesOnly,
+        offset,
+        limit: 6,
+        ...(conceptId ? { concept_id: conceptId } : {}),
+      });
+      if (seq !== reqSeq.current) return;
+      setAnomaliesOnly(nextAnomaliesOnly);
+      setReport(adaptGroups(result));
+    } catch {
+      if (seq === reqSeq.current) setError(true);
+    } finally {
+      if (seq === reqSeq.current) setBusy('');
+    }
+  }
+
+  async function run(action: 'legal_verify' | 'study_settings', extra: object, key: string) {
     if (busy || !report) return;
     pending.current?.abort();
     const controller = new AbortController();
@@ -157,13 +261,18 @@ function CitationList({ course, conceptId, lang, onChange }: Props) {
         setReport({ ...report, old_syllabus: settings.old_syllabus });
         onChange?.();
       } else {
-        const next = await apiPost<LegalReport>(action, { ...scope, ...extra }, undefined, controller.signal);
+        const next = await apiPost<LegalReport & { grouped?: true; anomaly_count?: number; has_more?: boolean }>(
+          action,
+          { ...scope, grouped: true, limit: 6, ...(anomaliesOnly ? { anomalies_only: true } : {}), ...extra },
+          undefined,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
-        setReport(next);
+        setReport(next.grouped ? adaptGroups(next as unknown as LegalGroups) : next);
         if (next.unavailable) { setError(true); return; }
-        // Keep the user's result visible when checking a registry did not change the lesson.
-        if (action === 'legal_verify' && conceptId &&
-          (next.legal_update || report.legal_update || next.items.some(item => item.latest_text))) onChange?.();
+        if (conceptId && (next.legal_update || report.legal_update || next.items.some(item => item.latest_text))) {
+          onChange?.();
+        }
       }
     } catch {
       if (!controller.signal.aborted) setError(true);
@@ -172,26 +281,77 @@ function CitationList({ course, conceptId, lang, onChange }: Props) {
     }
   }
 
-  if (!report?.total) return null;
-  return <aside className="law-check" data-warning={!!report.legal_update} data-testid="legal-freshness">
+  async function openSource(ref: SourceReference) {
+    try {
+      const resolved = await studyApi.resolveSource(course, ref);
+      ui.source.set({
+        pageId: resolved.page_id,
+        cite: resolved.cite || (resolved.filename ? `(${resolved.filename} p.${resolved.num ?? ''})` : ''),
+        quote: resolved.quote,
+      });
+    } catch {
+      if (ref.page_id) {
+        ui.source.set({ pageId: ref.page_id, cite: ref.cite || '', quote: ref.quote });
+      }
+    }
+  }
+
+  const anomalyCount = report?.anomaly_count ?? 0;
+  // Hide completely when no anomalies exist on Today (keep course-level home uncluttered #75)
+  // unless the user already toggled to view all groups or we're inside a concept with citations.
+  if (!report) return null;
+  if (!conceptId && anomalyCount === 0 && anomaliesOnly && report.total === 0) return null;
+  if (conceptId && report.total === 0 && anomalyCount === 0) return null;
+
+  return <aside className="law-check nw-legal-group" data-warning={anomalyCount > 0} data-testid="legal-freshness">
     <button type="button" className="law-check-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
       <Scale size={16} aria-hidden />
-      {zh ? '法条/规范时效核查' : 'Law & standard freshness'}
-      <span>{zh ? '发现 ' + report.total + ' 处引用' : 'Citations found · ' + report.total}</span>
-      {report.legal_update && <strong className="law-warning">
-        {zh ? '⚠️ 课件法条可能已更新' : '⚠️ The cited law may have changed'}
+      {zh ? '法条/规范核查' : 'Law & standard check'}
+      <span>
+        {anomalyCount > 0
+          ? (zh ? `${anomalyCount} 组可能有更新（已归并同类版本）` : `${anomalyCount} grouped update(s)`)
+          : (zh ? `已归并 ${report.total} 组引用 · 暂无异常` : `${report.total} grouped · no anomalies`)}
+      </span>
+      {anomalyCount > 0 && <strong className="law-warning">
+        {zh ? '⚠️ 课件法条可能已更新' : '⚠️ Cited law may have changed'}
       </strong>}
       <ChevronDown size={15} aria-hidden />
     </button>
     {open && <>
       {error && <p role="alert">{zh ? '未能确认结果，请检查网络或到官方来源核对。已有核查记录将保留。'
         : 'Could not confirm the result. Check the connection or official source. Existing results were kept.'}</p>}
-      <LegalNotice report={report} lang={lang} busy={busy}
-        verify={item => void run('legal_verify', {
-          title: item.title, article: item.article, consent: true, refresh: !!item.checked_at,
-        }, recordKey(item))}
-        switchSyllabus={old_syllabus => void run('study_settings', { old_syllabus }, 'syllabus')}
-        paginate={offset => void run('legal_status', { offset }, 'page')} />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-2 text-xs">
+        <span className="text-[var(--mute)]">
+          {anomaliesOnly
+            ? (zh ? '仅展示已检测到更新或废止的归并项' : 'Showing grouped anomalies only')
+            : (zh ? `全部归并标准（共 ${report.total} 组）` : `All grouped standards (${report.total})`)}
+        </span>
+        <button
+          type="button"
+          className="study-quiet"
+          data-testid="legal-toggle-scope"
+          disabled={!!busy}
+          onClick={() => void loadGrouped(!anomaliesOnly, 0)}
+        >
+          {anomaliesOnly
+            ? (zh ? '查看全部归并标准' : 'Show all grouped standards')
+            : (zh ? '仅看异常更新' : 'Anomalies only')}
+        </button>
+      </div>
+      {report.items.length === 0 && anomaliesOnly ? (
+        <p className="law-check-help px-3 py-2">
+          {zh ? '目前尚未检出影响结论的法条更新。可点右上角按需核查全部归并标准。'
+            : 'No anomalies detected yet. Switch to all grouped standards to inspect or verify specific citations.'}
+        </p>
+      ) : (
+        <LegalNotice report={report} lang={lang} busy={busy}
+          onOpenSource={ref => void openSource(ref)}
+          verify={item => void run('legal_verify', {
+            title: item.title, article: item.article, consent: true, refresh: !!item.checked_at,
+          }, recordKey(item))}
+          switchSyllabus={old_syllabus => void run('study_settings', { old_syllabus }, 'syllabus')}
+          paginate={offset => void loadGrouped(anomaliesOnly, offset)} />
+      )}
     </>}
   </aside>;
 }

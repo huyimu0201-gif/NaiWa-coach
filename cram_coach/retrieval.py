@@ -10,7 +10,7 @@ from . import embeddings, lexical
 def _terms(query):
     """Plain terms for excerpt selection in lessons and local follow-ups."""
     words, pairs = lexical.terms(query)
-    return words + pairs
+    return lexical.literals(query) + words + pairs
 
 
 def _rrf(*rankings, k=60):
@@ -27,14 +27,14 @@ def _rrf(*rankings, k=60):
     return scores
 
 
-def rank(db, course, query, *, passages=None):
+def rank(db, course, query, *, passages=None, exact=None):
     """Fuse independent model and FTS5 rankings without exposing raw vector scores."""
     lexical_hits, terms = lexical.matches(db, course, query)
     # Numbers, option keys, code identifiers and formulas are literal lookups.
     # A nearby embedding must not turn a wrong value into a search hit.
     literal = re.fullmatch(
         r"[\W\d_]+|[A-Z0-9]{2,}|\s*\d+[.)、]\s*[A-H]\s*", query
-    ) or re.search(r"[a-z][A-Z]|[_=]", query)
+    ) or re.search(r"[a-z][A-Z]|[_=]", query) or lexical.literals(query)
     semantic = (
         embeddings.rank(db, course, query, passages=passages)
         if terms and not literal
@@ -48,10 +48,12 @@ def rank(db, course, query, *, passages=None):
         if pid in lexical_hits or score >= 0.74
     }
     fused = _rrf(lexical_hits, vector_hits)
-    # Reward an exact match even when a model prefers a topical neighbour.
+    # Two first-place RRF votes sum to < .033. A literal always comes first.
     for pid, weight in lexical_hits.items():
         if weight >= lexical.EXACT_WEIGHT:
-            fused[pid] += 0.02
+            fused[pid] += 0.04
+            if exact is not None:
+                exact.add(pid)
     return fused, terms
 
 
@@ -83,15 +85,11 @@ def window(text, terms, budget, *, offset=0):
     """Center the excerpt on the most specific matching phrase, even near EOF."""
     if len(text) <= budget:
         return text
-    lower = text.lower()
     start = min(len(text) - budget, max(0, offset))
-    for term in sorted(terms, key=len, reverse=True):
-        pos = lower.find(term.lower())
-        if pos >= 0:
-            start = min(
-                len(text) - budget, max(0, pos - max(0, budget - len(term)) // 3)
-            )
-            break
+    hit = lexical.locate(text, terms)
+    if hit:
+        pos, end = hit
+        start = min(len(text) - budget, max(0, pos - max(0, budget - end + pos) // 3))
     return text[start : start + budget]
 
 
@@ -102,9 +100,25 @@ def tier_metadata(tier):
     return metadata
 
 
+def passages(sources):
+    """Deduplicate model evidence at span granularity, before budget accounting."""
+    seen = set()
+    for source in sources:
+        for ref in source.get("references") or [source]:
+            span = ref.get("span")
+            if span and ref.get("verified"):
+                key = (ref.get("file_id"), ref["page_id"], ref["source_revision"],
+                       span.get("field", "body"), span["start"], span["end"])
+            else:
+                key = json.dumps(ref, ensure_ascii=False, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                yield {k: v for k, v in ref.items() if k not in ("references", "body_evidence")}
+
+
 def question_context(db, course, qid, budget):
     """Recover a practice question's prerequisite without forwarding its answer page."""
-    from . import engine, providers
+    from . import engine, providers, source_refs
 
     row = db.execute(
         """SELECT p.id,t.tier,c.id cid FROM active_questions q
@@ -131,14 +145,14 @@ def question_context(db, course, qid, budget):
     for p in refs:
         meta = dict(hop=2, page_id=p["id"], concept_id=p["concept_id"], tier=p["tier"])
         hops.append(meta)
-        sources.append(dict(meta, cite=engine.citation(p), quote=p["body"]))
+        sources.append(source_refs.bind(db, course, dict(meta, cite=engine.citation(p), quote=p["body"])))
     providers.status("evidence", evidence_hops=hops)
     return dict(evidence_hops=hops, sources=sources)
 
 
 def _dictionary(db, course, cid, primary, budget, terms=()):
     """Stream one visible passage per prerequisite, within the caller's budget."""
-    from .ingest import OCR_LABEL
+    from .source_refs import public_body
 
     if not cid or budget < 32:
         return []
@@ -153,6 +167,8 @@ def _dictionary(db, course, cid, primary, budget, terms=()):
         WHERE c.id=? AND c.course=? AND c.active AND p.id!=? AND parent.id!=c.id
           AND (c.stars=3 OR ? OR coalesce(parent.mastery_level,parent.mastery,0)<3)
           AND coalesce(t.tier,'T2') IN ('T1','T2') AND length(trim(p.body))>0
+          AND NOT coalesce(p.ocr,0)
+          AND NOT EXISTS(SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
           AND NOT EXISTS(SELECT 1 FROM questions WHERE page_id=p.id AND label=''
             AND (answer!='' OR analysis!=''))
         ORDER BY coalesce(parent.mastery_level,parent.mastery,0),
@@ -172,7 +188,7 @@ def _dictionary(db, course, cid, primary, budget, terms=()):
     for i, row in enumerate(picks):
         targets = [*terms, row.pop("term")]
         share = budget // (len(picks) - i)
-        quote = window(row["body"].partition(OCR_LABEL)[0], targets, share)
+        quote = window(public_body(row), targets, share)
         if not quote.strip():
             continue
         partial = len(quote) < len(row["body"])
@@ -218,7 +234,9 @@ def recall(
     if requested:
         valid = db.execute(
             """SELECT count(*) FROM json_each(?) j CROSS JOIN active_pages p ON p.id=j.value
-            WHERE p.course=? AND (? IS NULL OR EXISTS(
+            WHERE p.course=? AND NOT EXISTS(
+                SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
+            AND (? IS NULL OR EXISTS(
                 SELECT 1 FROM concept_pages cp WHERE cp.page_id=p.id AND cp.concept_id=?))""",
             (json.dumps(list(requested)), course, cid, cid),
         ).fetchone()[0]
@@ -226,7 +244,8 @@ def recall(
             raise ValueError("Unrelated page")
     order = {pid: i for i, pid in enumerate(requested)}
     passages = {}
-    fused, terms = rank(db, course, query, passages=passages)
+    exact = set()
+    fused, terms = rank(db, course, query, passages=passages, exact=exact)
     if not fused and not requested and terms and cid is None:
         return [], False
     errors = _misses(db, course)
@@ -249,7 +268,9 @@ def recall(
           FROM {scope} active_pages p {target} LEFT JOIN concept_pages m ON m.page_id=p.id
           LEFT JOIN file_tiers t ON t.file_id=p.file_id AND t.course=p.course
           LEFT JOIN concepts c ON c.id=m.concept_id AND c.course=p.course AND c.active
-          WHERE p.course=? GROUP BY p.id""",
+          WHERE p.course=? AND NOT EXISTS(
+              SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id AND s.hidden)
+          GROUP BY p.id""",
         (*params, course),
     ):
         if pid in order and (cid is None or linked):
@@ -268,11 +289,11 @@ def recall(
         if tier == "T0":
             score += 4 + 90 * fused.get(pid, 0)
         candidates.append(
-            (order.get(pid, len(order)), not linked, -score, position or 0, pid)
+            (order.get(pid, len(order)), pid not in exact, not linked, -score, position or 0, pid)
         )
     if requested:
         raise ValueError("Unrelated page")
-    from .ingest import OCR_LABEL
+    from . import source_refs
     from .verification import Pool
 
     pages = []
@@ -285,11 +306,12 @@ def recall(
             truncated = True
             break
         row = db.execute(
-            """SELECT id,filename,num,title,anchor,body FROM active_pages WHERE course=? AND id=?""",
+            """SELECT id,filename,num,title,anchor,body,ocr FROM active_pages WHERE course=? AND id=?""",
             (course, pid),
         ).fetchone()
-        if not row or not (row["body"] or "").strip():
+        if not row or row["ocr"] or not (text := source_refs.public_body(row)).strip():
             continue
+        included.add(pid)
         refs = []
         if hops is not None and not pages:
             refs = _dictionary(
@@ -308,7 +330,7 @@ def recall(
 
             status("evidence", evidence_hops=hops)
         body = window(
-            row["body"].partition(OCR_LABEL)[0], terms, min(6000, budget), offset=passages.get(pid, 0)
+            text, terms, min(6000, budget), offset=passages.get(pid, 0)
         )
         partial = len(body) != len(row["body"])
         pages.append(dict(row, body=body, partial=partial, **tier_metadata(tiers[pid])))
@@ -316,7 +338,14 @@ def recall(
         budget -= len(body)
         truncated |= partial or any(ref["partial"] for ref in refs)
     if pages:
-        Pool(db, course).sanitize(db, pages)
+        pool = Pool(db, course)
+        pool.sanitize(db, pages)
         truncated |= any(p["partial"] for p in pages)
         pages = [p for p in pages if p["body"].strip()]
+        for p in pages:
+            ref = source_refs.bind(db, course, dict(page_id=p["id"], quote=p["body"]), pool=pool)
+            ref.pop("quote")
+            if ref["verified"] and p["id"] not in exact:
+                ref["match"] = "related"
+            p.update(ref)
     return pages, truncated

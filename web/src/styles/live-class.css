@@ -354,9 +354,9 @@
 }
 
 .tb-jump-latest {
-  position: sticky;
-  bottom: 16px;
-  margin-inline: auto;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  justify-self: center;
   display: inline-flex;
   align-items: center;
   gap: 6px;

@@ -18,18 +18,19 @@ MAX_BYTES = 1024**3
 # unallocated SQLite pages from leaking into a course-only export.
 DIRECT = (
     "files pages questions attempts taught issues concepts source_roots "
-    "tutor_sessions srs_cards mock_exams little_threads memories memory_history "
+    "tutor_sessions tutor_drafts outline_positions srs_cards mock_exams little_threads memories memory_history "
     "vision_solutions media ai_batches study_resume lens_topics lens_probes "
     "file_tiers t0_mastery t0_events mobile_events srs_parameters "
-    "package_sources package_links package_errata learning_state error_causes question_views verification_trials study_feedback"
+    "package_sources package_links package_errata learning_state learning_events mastery_holds concept_lineage error_causes question_views verification_trials study_feedback"
 ).split()
 SCOPE = {"courses": "name=?", **{t: "course=?" for t in DIRECT}}
 # Global templates travel only with full snapshots. A course restore must
 # neither replace local templates nor accept a payload containing them.
 SCOPE["custom_lenses"] = "? IS NULL"
+SCOPE["lens_trash"] = "? IS NULL"
 for parent, children in {
     "files": "text_only:file_id retired_files:id bindings:file_id paper_sources:file_id paper_batches:file_id",
-    "pages": "page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id scan_drafts:page_id",
+    "pages": "private_page_text:page_id page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id scan_drafts:page_id",
     "concepts": "concept_pages:concept_id concept_notes:concept_id concept_messages:concept_id",
     "tutor_sessions": "tutor_turns:session_id",
     "srs_cards": "review_logs:card_id card_media:card_id card_anchors:card_id",
@@ -116,12 +117,12 @@ def _backup(data, course, portable, *, connection=None):
         dest.execute("BEGIN IMMEDIATE")
         with _copying(dest):
             for table in SCOPE:
-                if portable and table in ("source_roots", "bindings"):
+                if portable and table in ("source_roots", "bindings", "lens_trash", "private_page_text", "tutor_drafts"):
                     continue
                 where, args = _filter(table, course)
                 fields = _columns(dest, table)
                 if portable and table == "custom_lenses":
-                    where, args = "", ()
+                    where, args = " WHERE id NOT IN (SELECT id FROM lens_trash)", ()
                 if portable and table == "files":
                     fields[fields.index("root")] = "''"
                 if table == "media":
@@ -167,7 +168,7 @@ def _backup(data, course, portable, *, connection=None):
 ENTITIES = (
     "files pages questions attempts concepts concept_messages source_roots media "
     "tutor_sessions tutor_turns srs_cards review_logs mock_exams mock_items "
-    "little_threads little_turns memories vision_solutions lens_probes t0_events error_causes study_feedback"
+    "little_threads little_turns memories vision_solutions lens_probes t0_events learning_events error_causes study_feedback"
 ).split()
 LINKS = dict(
     file_id="files",
@@ -175,6 +176,7 @@ LINKS = dict(
     root_id="source_roots",
     page_id="pages",
     concept_id="concepts",
+    source_concept_id="concepts",
     practice_concept="concepts",
     question_id="questions",
     parent="questions",
@@ -193,10 +195,12 @@ LINKS = dict(
     question_page="pages",
     rule_page="pages",
     turn_id="tutor_turns",
+    solution_id="vision_solutions",
     pages="pages",
     prereqs="concepts",
     repaired="concepts",
     practice_queue="questions",
+    retired_question_ids="questions",
     ids="memories",
 )
 JSON_FIELDS = {
@@ -247,6 +251,8 @@ def _translate(row, table, offsets):
         if type(value) is not int:
             return value
         target = LINKS.get(key)
+        if key == "parent_turn_id" and value:
+            target = "tutor_turns"
         if key == "id":
             target = {
                 "memory_history": "memories",
@@ -255,6 +261,8 @@ def _translate(row, table, offsets):
                 "question": "questions",
                 "media": "media",
             }.get(context, context)
+        elif key == "event_id" and table == "mastery_holds":
+            target = "t0_events"
         elif key == "source_id":
             if table == "t0_events":
                 target = {"grade": "attempts", "mock": "mock_items"}.get(row["kind"])
@@ -320,7 +328,9 @@ def _merge_templates(src, dest):
     from . import lenses
 
     imported = 0
-    for row in src.execute("SELECT * FROM custom_lenses"):
+    has_trash = src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lens_trash'").fetchone()
+    where = " WHERE id NOT IN (SELECT id FROM lens_trash)" if has_trash else ""
+    for row in src.execute("SELECT * FROM custom_lenses" + where):
         key = lenses._text(row["id"], 80)
         if key in lenses.BUILTINS or key != row["id"]:
             raise ValueError("Invalid template id")
@@ -352,7 +362,9 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
     expected = set(SCOPE) - additions if legacy else set(SCOPE)
     expected -= {
         "package_sources", "package_links", "package_errata", "scan_drafts", "learning_state",
-        "error_causes", "question_views", "verification_trials", "study_feedback",
+        "outline_positions", "tutor_drafts",
+        "lens_trash", "concept_lineage", "private_page_text",
+        "learning_events", "mastery_holds", "error_causes", "question_views", "verification_trials", "study_feedback",
     } - tables
     if "card_anchors" not in tables:
         expected.remove("card_anchors")
@@ -416,6 +428,8 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
                 "courses": ("study_mode", "old_syllabus", "remaining_hours", "baseline", "goal", "focus", "intake_prompt_day"),
                 "questions": ("pending_hint",),
                 "attempts": ("assisted",),
+                "t0_events": ("event_order",),
+                "review_logs": ("event_order",),
                 "concepts": ("assessed", "lesson_passed"),
                 "source_roots": ("include_meta",),
             }
@@ -424,6 +438,8 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
                     fields.remove(flag)
             if set(fields) != provided:
                 raise ValueError("Unexpected columns")
+            if portable and table in ("lens_trash", "private_page_text"):
+                continue
             if portable and table == "custom_lenses":
                 imported = _merge_templates(src, dest)
                 continue
@@ -485,6 +501,9 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
         from .study_cards import validate_import
 
         validate_import(dest, course)
+        from .public_text import protect_legacy
+
+        protect_legacy(dest, course, rebuilding=True)
         # FTS is derived from public page text, never from imported executable schema.
         dest.execute(
             """INSERT INTO idx(rowid,title,anchor,body)

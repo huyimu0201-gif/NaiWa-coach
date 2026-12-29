@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Loader2,
@@ -11,6 +11,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { apiPost } from '@/lib/api';
 import { useTeacher } from '@/lib/teacher';
 import { useLightboxOpenEffect, useOverlayLayer } from '@/lib/overlayStack';
+import { isComposerEnterKey, isSafeEscapeKey } from '@/lib/tutorStudio';
 import { detectSectionTone } from '@/lib/v5Helpers';
 import type {
   ConceptSummary,
@@ -30,6 +31,7 @@ import { toast } from '@/components/ui/sonner';
 import { UnverifiedReply } from '@/components/ui/UnverifiedReply';
 
 import { sourceTextRegistry } from '@/lib/littleSource';
+
 interface PendingSelection {
   text: string;
   source: LittleSource;
@@ -44,6 +46,23 @@ const SOURCE_LABELS: Record<LittleSource, { zh: string; en: string }> = {
   text: { zh: '划词摘录', en: 'Excerpt' },
 };
 
+function draftBucketKey(
+  course: string,
+  thread: LittleThread | null,
+  selection: { text: string; source: LittleSource; sourceId: number | null } | null,
+): string {
+  if (thread) return `${course}:thread:${thread.thread_id}`;
+  if (selection) return `${course}:sel:${selection.source}:${selection.sourceId ?? 'none'}:${selection.text.slice(0, 48)}`;
+  return `${course}:empty`;
+}
+
+/**
+ * Compatibility export kept clean and safe (#47, #50, #51).
+ * In Phase 2B, WorkspacePanels no longer mounts a competing floating box; selection-to-quote
+ * routes directly into the main "问老师" composer. If mounted standalone, drafts are bucketed
+ * per thread/anchor, never cleared prior to confirmed success, guarded against stale responses
+ * (#50), and Enter/Esc respect IME composition (#51).
+ */
 export function LittleTutorOverlay({
   course,
   lenses = [],
@@ -81,11 +100,30 @@ export function LittleTutorOverlay({
   } | null>(null);
   const [activeThread, setActiveThread] = useState<LittleThread | null>(null);
   const [recentThreads, setRecentThreads] = useState<Array<{ id: number; label: string }>>([]);
-  const [message, setMessage] = useState('');
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
   const [selectedLensId, setSelectedLensId] = useState<string | null>(null);
   const [compareTarget, setCompareTarget] = useState('');
   const [useAi, setUseAi] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  // Monotonic guards for stale responses and course switches (#50)
+  const reqSeqRef = useRef(0);
+  const courseRef = useRef(course);
+  courseRef.current = course;
+  const activeKey = draftBucketKey(course, activeThread, activeSelection);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
+  const message = draftsByKey[activeKey] ?? '';
+
+  const setMessageForKey = useCallback((bucket: string, nextValue: string) => {
+    setDraftsByKey((prev) => {
+      if ((prev[bucket] ?? '') === nextValue) return prev;
+      const updated = { ...prev };
+      if (nextValue) updated[bucket] = nextValue;
+      else delete updated[bucket];
+      return updated;
+    });
+  }, []);
 
   const { zClass } = useOverlayLayer('little-tutor', 'little-tutor', drawerOpen, () =>
     setDrawerOpen(false),
@@ -94,13 +132,12 @@ export function LittleTutorOverlay({
   const teacher = useTeacher();
   const reasoningEnabled = teacher.configured;
 
-  // V5-09: Close selection pill whenever a lightbox opens
   useLightboxOpenEffect(() => {
     setPopover(null);
   });
 
-  // Reset state when course switches or locks
   useEffect(() => {
+    reqSeqRef.current++;
     setPopover(null);
     setActiveThread(null);
     setRecentThreads([]);
@@ -108,9 +145,9 @@ export function LittleTutorOverlay({
     setDrawerOpen(false);
     setSelectedLensId(null);
     setCompareTarget('');
+    setBusy(false);
   }, [course, courseLocked]);
 
-  // Selection watcher using @floating-ui/react-dom virtual element
   useEffect(() => {
     if (!course || courseLocked) return;
     let timerId: number | null = null;
@@ -202,7 +239,7 @@ export function LittleTutorOverlay({
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.shiftKey || e.key === 'Shift') {
         scheduleInspect();
-      } else if (e.key === 'Escape') {
+      } else if (isSafeEscapeKey(e)) {
         setPopover((prev) => (prev === null ? prev : null));
       }
     };
@@ -229,7 +266,6 @@ export function LittleTutorOverlay({
       sourceId: popover.sourceId,
     });
     setActiveThread(null);
-    setMessage('');
     setUseAi(false);
     setPopover(null);
     setDrawerOpen(true);
@@ -251,14 +287,19 @@ export function LittleTutorOverlay({
   }, []);
 
   const handleSwitchThread = async (threadId: number) => {
+    const seq = ++reqSeqRef.current;
+    const reqCourse = course;
     setBusy(true);
     try {
-      const res = await apiPost<LittleThread>('little_get', { course, thread_id: threadId });
+      const res = await apiPost<LittleThread>('little_get', { course: reqCourse, thread_id: threadId });
+      if (seq !== reqSeqRef.current || courseRef.current !== reqCourse) return;
       applyThread(res);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (seq === reqSeqRef.current && courseRef.current === reqCourse) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (seq === reqSeqRef.current) setBusy(false);
     }
   };
 
@@ -268,10 +309,13 @@ export function LittleTutorOverlay({
     const isFollowup = Boolean(activeThread);
     if (!isFollowup && !activeSelection) return;
 
+    const seq = ++reqSeqRef.current;
+    const reqCourse = course;
+    const reqBucket = activeKey;
     const payload: Record<string, unknown> = isFollowup
-      ? { course, thread_id: activeThread!.thread_id, message: msg }
+      ? { course: reqCourse, thread_id: activeThread!.thread_id, message: msg }
       : {
-          course,
+          course: reqCourse,
           source: activeSelection!.source,
           ...(activeSelection!.source !== 'text' && activeSelection!.sourceId !== null
             ? { source_id: activeSelection!.sourceId }
@@ -287,7 +331,15 @@ export function LittleTutorOverlay({
       }
     }
 
-    setMessage('');
+    // #50: NEVER clear draft before server confirms success!
+    const clearDraftIfUnchanged = () => {
+      setDraftsByKey((prev) => {
+        if ((prev[reqBucket] ?? '').trim() !== msg) return prev;
+        const next = { ...prev };
+        delete next[reqBucket];
+        return next;
+      });
+    };
 
     if (useAi && reasoningEnabled) {
       setBusy(true);
@@ -295,17 +347,18 @@ export function LittleTutorOverlay({
         const res = await onRunAsyncJob<LittleThread>(
           'little_ask',
           payload,
-          lang === 'zh' ? '小助教正在结合原页解答...' : 'Little Tutor is answering...',
+          lang === 'zh' ? '正在结合原页解答...' : 'Answering with source context...',
         );
-        if (!res) return;
+        if (!res || seq !== reqSeqRef.current || courseRef.current !== reqCourse) return;
         if (res.error) {
           toast.error(res.error);
           return;
         }
+        clearDraftIfUnchanged();
         playSound('pebble');
         applyThread(res);
       } finally {
-        setBusy(false);
+        if (seq === reqSeqRef.current) setBusy(false);
       }
       return;
     }
@@ -313,12 +366,20 @@ export function LittleTutorOverlay({
     setBusy(true);
     try {
       const res = await apiPost<LittleThread>('little_ask', { ...payload, offline: true });
+      if (seq !== reqSeqRef.current || courseRef.current !== reqCourse) return;
+      if (res.error) {
+        toast.error(res.error);
+        return;
+      }
+      clearDraftIfUnchanged();
       playSound('pebble');
       applyThread(res);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (seq === reqSeqRef.current && courseRef.current === reqCourse) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (seq === reqSeqRef.current) setBusy(false);
     }
   };
 
@@ -326,7 +387,6 @@ export function LittleTutorOverlay({
 
   return (
     <>
-      {/* Floating UI Positioned Selection Trigger Pill */}
       <FloatingPopover
         open={Boolean(popover)}
         reference={popover?.virtualRef ?? null}
@@ -346,18 +406,18 @@ export function LittleTutorOverlay({
             e.stopPropagation();
           }}
           onClick={handleOpenFromSelection}
-          className="glass-island inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-[var(--accent)] hover:brightness-105 cursor-pointer"
+          className="nw-selection-pill glass-island inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-[var(--accent)] hover:brightness-105 cursor-pointer"
         >
           <MessageSquareQuote className="size-3.5" />
-          <span>{lang === 'zh' ? '问小助教' : 'Ask Little Tutor'}</span>
+          <span>{lang === 'zh' ? '问这句' : 'Ask about quote'}</span>
         </motion.button>
       </FloatingPopover>
 
-      {/* Independent Slide-Over Drawer (z-65 — SourcePane modal sits above at z-78, fixing P1-16!) */}
       <AnimatePresence>
         {drawerOpen ? (
           <div className={cn('fixed inset-0 flex justify-end pointer-events-none nw-drawer-frame', zClass)}>
             <div
+              data-modal-scrim="1"
               className="pointer-events-auto fixed inset-0 bg-black/25"
               onClick={() => setDrawerOpen(false)}
             />
@@ -373,18 +433,18 @@ export function LittleTutorOverlay({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-sm font-bold text-[var(--ink)]">
                     <Sparkles className="size-4 text-[var(--accent)]" />
-                    <span>{lang === 'zh' ? '划词小助教' : 'Little Tutor'}</span>
+                    <span>{lang === 'zh' ? '选区追问' : 'Selection Follow-up'}</span>
                   </div>
                   <div className="text-[10px] text-[var(--mute)]">
                     {lang === 'zh'
-                      ? '独立追问 · 支持 10 大认知透镜 · 不推进主线或记忆'
-                      : 'Side thread with Thinking Lenses · never alters main step'}
+                      ? '就选中内容追问 · 不改变当前学习进度'
+                      : 'Ask about this selection without altering main progress'}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
-                  aria-label={lang === 'zh' ? '关闭小助教' : 'Close Little Tutor'}
+                  aria-label={lang === 'zh' ? '关闭选区追问' : 'Close'}
                   className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm text-[var(--ink)] hover:bg-[var(--side)] cursor-pointer"
                 >
                   <X className="size-4" />{lang === 'zh' ? '关闭' : 'Close'}
@@ -418,11 +478,10 @@ export function LittleTutorOverlay({
                       {lang === 'zh'
                         ? SOURCE_LABELS[activeSelection.source].zh
                         : SOURCE_LABELS[activeSelection.source].en}
-                      {activeSelection.sourceId !== null ? ` #${activeSelection.sourceId}` : ''}
                     </span>
                     {activeThread ? (
                       <span className="font-mono text-[10px] text-[var(--mute)]">
-                        thread #{activeThread.thread_id}
+                        #{activeThread.thread_id}
                       </span>
                     ) : null}
                   </div>
@@ -435,11 +494,11 @@ export function LittleTutorOverlay({
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {!activeThread?.turns.length ? (
                   <div className="rounded-2xl border border-dashed border-[var(--line)] p-5 text-center text-xs text-[var(--mute)] space-y-1">
-                    <p>{lang === 'zh' ? '就上面划选片段提问，可选上方认知透镜：' : 'Ask about the excerpt with an optional lens:'}</p>
+                    <p>{lang === 'zh' ? '就上面划选片段提问：' : 'Ask about the selected excerpt:'}</p>
                     <p className="text-[var(--ink)]">
                       {lang === 'zh'
-                        ? '「这两个量分别指什么？」「换个生活例子」'
-                        : '"What does each variable mean?" "Give an analogy"'}
+                        ? '「这两个量分别指什么？」「换个反例说明」'
+                        : '"What does each symbol mean?" "Give a counterexample"'}
                     </p>
                   </div>
                 ) : (
@@ -458,7 +517,7 @@ export function LittleTutorOverlay({
                           <div className="max-w-[96%] rounded-2xl rounded-bl-md border border-[var(--line)] bg-[var(--paper)]/85 px-3.5 py-2.5 space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--mute)]">
                               <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent)]">
-                                <span>{lang === 'zh' ? '小助教' : 'Little Tutor'}</span>
+                                <span>{lang === 'zh' ? '老师解答' : 'Teacher'}</span>
                                 {lensTitle ? (
                                   <span className="rounded-full bg-[var(--tint)] px-1.5 py-0.5 text-[9px] text-[var(--accent)]">
                                     {lensTitle}
@@ -488,11 +547,11 @@ export function LittleTutorOverlay({
                                         <span className="text-[11px] font-bold text-[var(--ink)]">{sec.title}</span>
                                         {tone === 'inferred' ? (
                                           <span className="cc-badge-danger rounded-full px-1.5 py-0.5 text-[9px] font-semibold">
-                                            {lang === 'zh' ? '⚠️ 推断/自编' : '⚠️ Inferred'}
+                                            {lang === 'zh' ? '推断/自编' : 'Inferred'}
                                           </span>
                                         ) : tone === 'extra' ? (
                                           <span className="cc-badge-warn rounded-full px-1.5 py-0.5 text-[9px] font-semibold">
-                                            {lang === 'zh' ? '🟡 资料外类比' : '🟡 Analogy'}
+                                            {lang === 'zh' ? '补充类比' : 'Analogy'}
                                           </span>
                                         ) : null}
                                       </div>
@@ -530,7 +589,7 @@ export function LittleTutorOverlay({
                                     type="button"
                                     onClick={() => onOpenPage(src.page_id, src.cite, src.quote)}
                                     title={src.quote}
-                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                                    className="nw-cite-pill inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                                   >
                                     <FileText className="size-2.5" />
                                     <span>{src.cite}</span>
@@ -591,21 +650,21 @@ export function LittleTutorOverlay({
                     data-testid="little-tutor-input"
                     rows={2}
                     value={message}
-                    onChange={(e) => setMessage(e.target.value)}
+                    onChange={(e) => setMessageForKey(activeKey, e.target.value)}
                     onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey || !e.shiftKey) && e.key === 'Enter') {
+                      if (isComposerEnterKey(e, false)) {
                         e.preventDefault();
-                        handleSend();
+                        void handleSend();
                       }
                     }}
-                    placeholder={lang === 'zh' ? '输入追问，回车发送...' : 'Ask a question...'}
+                    placeholder={lang === 'zh' ? '输入追问，回车发送（Shift+Enter 换行）...' : 'Ask a question (Enter to send)...'}
                     className="flex-1 resize-none rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
                     type="button"
                     data-testid="little-tutor-send"
                     disabled={busy || !message.trim()}
-                    onClick={handleSend}
+                    onClick={() => void handleSend()}
                     className="inline-flex h-9 items-center justify-center rounded-xl bg-[var(--solid)] px-3 text-xs font-semibold text-[var(--solid-ink)] cursor-pointer disabled:opacity-50"
                   >
                     {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}

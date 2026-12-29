@@ -16,7 +16,7 @@ try {
             throw "Missing application resource: $file"
         }
     }
-    & .\packaging\build_desktop.ps1 -WebView2Package $WebView2Package
+    & .\packaging\build_desktop.ps1 -WebView2Package $WebView2Package -Python $Python
     if ($DesktopOnly) { return }
     & $Python -c 'import PyInstaller, fsrs, genanki, tzlocal, PIL, pypdfium2, pypdf, docx, pptx'
     if ($LASTEXITCODE) {

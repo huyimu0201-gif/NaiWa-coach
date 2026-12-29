@@ -284,3 +284,164 @@ button.nw-trace-role-card:hover { border-color: var(--accent); }
   .nw-graph .nw-segment button { padding-inline: 8px; }
   .nw-graph-stats { gap: 6px; }
 }
+
+/* Exam logic canvas. Keep all movable surfaces opaque enough to read over
+   links. Only the single floating focus card needs a backdrop filter. */
+.nw-graph .nw-subtabs > .nw-logic-entry {
+  color: var(--accent); border-color: var(--accent); border-radius: 999px;
+  background: var(--tint); font-weight: 640;
+}
+.nw-subtabs > .nw-logic-entry[aria-pressed=true],
+.nw-logic-header .nw-subtabs button[aria-pressed=true] {
+  background: var(--solid); color: var(--solid-ink); border-color: var(--solid);
+}
+.nw-logic, .nw-logic-placeholder {
+  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  height: clamp(510px, calc(100dvh - 258px), 920px);
+  font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.nw-logic-full {
+  position: fixed; inset: 0; height: 100dvh; background: var(--paper);
+  overscroll-behavior: contain;
+}
+.nw-logic-header, .nw-logic-footer {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px 14px; flex-wrap: wrap; padding: 10px 16px; background: var(--glass-surface-2);
+}
+.nw-logic-header { border-bottom: 1px solid var(--glass-hairline); }
+.nw-logic-full .nw-logic-header {
+  padding-right: max(138px, var(--native-safe-right)); min-height: max(60px, var(--native-safe-top));
+}
+/* The host paints the three caption buttons outside the WebView with this token. */
+html[data-native-frame] .nw-logic-full .nw-logic-header { background: var(--window-surface); }
+.nw-logic-header .nw-btn { padding: 5px 10px; font-size: 13px; min-height: 34px; }
+.nw-logic-header .nw-subtabs { border-radius: 22px; }
+.nw-logic-header .nw-subtabs button { border-radius: 20px; min-height: 32px; padding: 5px 12px; }
+.nw-logic-footer, .nw-logic-local { font-size: 12.5px; line-height: 1.5; color: var(--mute); }
+.nw-logic-footer { border-top: 1px solid var(--glass-hairline); }
+.nw-logic-stage {
+  container: logic-stage / inline-size;
+  isolation: isolate; flex: 1; min-height: 0; position: relative;
+  background:
+    radial-gradient(ellipse at 12% 0, var(--desk-prism-a), transparent 52%),
+    radial-gradient(ellipse at 96% 95%, var(--desk-prism-b), transparent 52%),
+    var(--paper);
+}
+.nw-logic-stage > .nw-blank { display: grid; place-content: center; gap: 14px; height: 100%; }
+.nw-logic-stage .react-flow {
+  --xy-controls-button-background-color: var(--glass-surface-3);
+  --xy-controls-button-color: var(--ink);
+  --xy-controls-button-background-color-hover: var(--tint);
+  --xy-controls-button-border-color: var(--glass-hairline);
+}
+.nw-logic-stage .react-flow__controls {
+  border-radius: 13px; border: 1px solid var(--control-border); overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+.nw-logic-stage .react-flow__controls-button { width: 34px; height: 34px; color: var(--ink); }
+.nw-logic-stage .react-flow__controls-button svg { fill: currentColor; }
+.nw-logic-stage .react-flow__handle { opacity: 0; pointer-events: none; }
+.nw-logic-cluster {
+  height: 100%; display: flex; align-items: center; gap: 10px;
+  color: var(--mute); font-size: 14px;
+}
+.nw-logic-cluster b {
+  color: var(--accent); font-weight: 680; font-size: 13px;
+  padding-right: 10px; border-right: 1px solid var(--control-border);
+}
+.nw-logic-cluster strong {
+  flex: 1; font-weight: 640; color: var(--ink);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.nw-logic-node {
+  pointer-events: auto; width: 100%; height: 100%; display: grid; align-content: center;
+  align-items: center; grid-template-columns: auto 1fr; gap: 9px 6px;
+  padding: 12px 14px; border-radius: 16px; text-align: left;
+  color: var(--ink); border: 1.5px solid var(--control-border); background: var(--card);
+  box-shadow: inset 0 1px var(--glass-rim-highlight), var(--shadow-card);
+}
+.nw-logic-node[data-weight=core] {
+  border: 2px solid var(--accent);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--tint) 88%, var(--card)), var(--card));
+}
+.nw-logic-node[data-weight=key] {
+  border-color: var(--warn);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--warn-tint) 46%, var(--card)), var(--card));
+}
+.nw-logic-node[data-linked=true] {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-glow), var(--shadow-card);
+}
+.nw-logic-node:is([aria-pressed=true], :focus-visible, :hover) {
+  outline: 2px solid var(--focus); outline-offset: 3px;
+  box-shadow: 0 0 18px var(--aperture-halo), var(--shadow-card);
+}
+.nw-logic-weight {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+  font-size: 12px; font-weight: 680; background: var(--side); color: var(--mute);
+}
+.nw-logic-node[data-weight=core] .nw-logic-weight { background: var(--solid); color: var(--solid-ink); }
+.nw-logic-node[data-weight=key] .nw-logic-weight { background: var(--warn-tint); color: var(--warn); }
+.nw-logic-progress { text-align: right; color: var(--mute); font-size: 12px; }
+.nw-logic-progress[data-status=weak] { color: var(--danger); font-weight: 650; }
+.nw-logic-node strong {
+  grid-column: 1 / -1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; font-weight: 580; line-height: 1.35; font-size: 15px;
+}
+.nw-logic-node[data-weight=core] strong { font-size: 16px; font-weight: 700; }
+.nw-logic-link { color: var(--mute); pointer-events: none; }
+/* A highlighted path can share a bend with another link. Paint every
+   caption above the complete SVG path layer, independent of link order. */
+.nw-logic-stage .react-flow__edgelabel-renderer { z-index: 2; }
+.nw-logic-caption { position: absolute; top: 0; left: 0; overflow: visible; }
+.nw-logic-link .react-flow__edge-path { stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.nw-logic-link[data-cross=true] .react-flow__edge-path { stroke-dasharray: 5 4; }
+.nw-logic-link circle, .nw-logic-tip { fill: currentColor; }
+.nw-logic-edge-pill rect { fill: var(--card); stroke: var(--control-border); }
+.nw-logic-edge-pill text { fill: currentColor; font-size: 12px; font-weight: 600; }
+.nw-logic-link[data-linked=true] { color: var(--accent); }
+.nw-logic-link[data-linked=true] .react-flow__edge-path { stroke-width: 2.75; stroke-dasharray: none; }
+.nw-logic-link[data-linked=true] .nw-logic-edge-pill rect {
+  fill: var(--solid); stroke: var(--accent); filter: drop-shadow(0 2px 6px var(--focus-glow));
+}
+.nw-logic-link[data-linked=true] .nw-logic-edge-pill text { fill: var(--solid-ink); }
+.nw-logic-focus {
+  position: absolute; z-index: 10; top: 14px; right: 14px; width: min(336px, 44%);
+  max-height: calc(100% - 28px); overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 10px; padding: 12px 17px 16px; border-radius: 20px;
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--desk-mint) 18%, transparent), transparent 46%),
+    var(--glass-surface-3);
+  backdrop-filter: blur(26px) saturate(1.36); -webkit-backdrop-filter: blur(26px) saturate(1.36);
+  border: 1px solid var(--glass-hairline-strong);
+  box-shadow: inset 0 1px var(--glass-rim-highlight), var(--glass-shadow-float);
+  font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.nw-logic-focus[data-left=true] { right: auto; left: 14px; }
+.nw-logic-focus > * { flex-shrink: 0; }
+.nw-logic-focus > header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  color: var(--accent); font-size: 13px; font-weight: 640;
+}
+.nw-logic-focus h3 { font-size: 18px; line-height: 1.4; font-weight: 680; }
+.nw-logic-focus small, .nw-logic-reason, .nw-logic-neighbor { font-size: 13px; color: var(--mute); }
+.nw-logic-focus .nw-cite-pill { align-self: flex-start; border-color: var(--control-border); }
+.nw-logic-focus .nw-cite-pill .truncate { min-width: 0; }
+.nw-logic-neighbor { display: grid; text-align: left; gap: 5px; border-top: 1px solid var(--line); padding-top: 9px; }
+.nw-logic-neighbor strong { display: flex; align-items: center; gap: 5px; color: var(--accent); }
+.nw-logic-neighbor svg { flex-shrink: 0; }
+.nw-logic-neighbor:hover strong { text-decoration: underline; }
+@container logic-stage (max-width: 660px) {
+  .nw-logic-focus, .nw-logic-focus[data-left=true] {
+    top: auto; inset-inline: 8px; bottom: 8px; width: auto; max-height: 46%;
+  }
+}
+@media (max-width: 720px) {
+  .nw-logic:not(.nw-logic-full), .nw-logic-placeholder { height: max(620px, 78dvh); }
+  .nw-logic-header { padding: 8px; gap: 6px; }
+  .nw-logic-full .nw-logic-header { padding: max(60px, var(--native-safe-top)) 8px 8px; }
+  .nw-logic-header .nw-subtabs button, .nw-logic-header .nw-btn { font-size: 12px; padding-inline: 7px; }
+  .nw-logic-footer { font-size: 12px; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nw-logic *, .nw-logic { animation: none !important; transition: none !important; }
+}

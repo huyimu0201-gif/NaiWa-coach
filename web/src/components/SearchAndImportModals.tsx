@@ -90,9 +90,13 @@ export function ImportDrawer({
   }
 
   const common: MaterialProps = {
-    course, settings, lang, onRun: onRunIndexJob, onImported, busy, runTask,
+    course, settings, lang, onRun: onRunIndexJob,
+    onImported: async (name, stats, restored) => {
+      await onImported(name, stats, restored);
+    },
+    busy, runTask,
     notify: (name, stats, batch) => {
-      setReports(old => [...old, { course: name, stats }]);
+      if (visible.current) setReports(old => [...old, { course: name, stats }]);
       if (!batch && !visible.current) announceResult(stats, lang);
     },
   };

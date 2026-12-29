@@ -116,11 +116,15 @@ def _create(db, course, args, model, context_limit):
     if mode not in ("closed", "open"):
         raise ValueError("Unknown exam mode")
     dual = _dual(args)
+    allow_short = args.get("allow_short", "count" not in args)
+    if type(allow_short) is not bool:
+        raise ValueError("Expected boolean allow_short")
 
     _begin(db, course, "mock_create", args)
     outline.index(db, course)
     now = _now().isoformat()
-    chosen, needs = exam_plan.draw(db, course, now, count, slots, timezone=args.get("timezone"))
+    options = dict(timezone=args.get("timezone"), closed=mode == "closed")
+    chosen, needs = exam_plan.draw(db, course, now, count, slots, **options)
     if model and needs:
         db.commit()
         staged = exam_plan.supplement(
@@ -128,12 +132,17 @@ def _create(db, course, args, model, context_limit):
         )
         _begin(db, course, "mock_create", args)
         exam_plan.insert_generated(db, course, staged)
-        chosen, needs = exam_plan.draw(db, course, now, count, slots, timezone=args.get("timezone"))
-    if needs["short"] or needs["any"]:
+        chosen, needs = exam_plan.draw(db, course, now, count, slots, **options)
+    if mode == "open" and (needs["short"] or needs["any"]):
         exam_plan.seed(
             db, course, now, needs["short"] or needs["any"], args.get("lang") == "en"
         )
-        chosen, needs = exam_plan.draw(db, course, now, count, slots, timezone=args.get("timezone"))
+        chosen, needs = exam_plan.draw(db, course, now, count, slots, **options)
+    if mode == "closed" and (not chosen or (needs and (slots or not allow_short))):
+        raise LookupError(
+            f"No matching paper ({len(chosen)}/{count}). "
+            "闭卷题量不足，请减少题数或补充带答案的题目。复述练习不计入闭卷。"
+        )
     if not chosen or (slots and needs):
         raise LookupError("No matching paper")
     values = exam_plan.points(chosen, total, slots)
@@ -382,20 +391,15 @@ def _save(db, exam, args):
 
 def _local(q, en):
     response = q["student_answer"].strip()
-    if q["transcript"] and exam_plan.question_type(q) != "short":
-        # A typed final answer follows the OCR lines. For a photo alone,
-        # compare the final line/result, not every intermediate calculation.
-        response = (
-            response.splitlines()[-1].replace("＝", "=").rsplit("=", 1)[-1].strip()
-        )
     result = engine.mark_answer(q, response, en)
-    if "rubric" in result:
-        return result["mistake_tag"], result["rubric"]
-    return result["mistake_tag"], [
+    lines = result.get("rubric") or [
         dict(hit=bool(response) and line.startswith("✓"), feedback=line)
         for line in result["feedback"]
         if line.startswith(("✓ ", "✗ "))
     ]
+    if not lines:
+        lines = [dict(hit=False, feedback=result["feedback"][-1])]
+    return result, lines
 
 
 def _online(model, items, tier, *, auxiliary=False):
@@ -586,13 +590,17 @@ def _memory_text(exam, q, earned):
     )
 
 
-def _record_final(db, exam, q, earned, level, zone=None):
+def _record_final(db, exam, q, earned, level, local, zone=None):
+    # A score granted by a grader or a manual adjudication alone is not
+    # independent evidence. Never promote a missing key or a flagged answer.
+    verified = (local["passed"] and not local.get("pending_verification")
+                and bool((q["answer"] or "").strip()) and not exam_plan.recitation(q))
     mastery.record(
         db,
         exam["course"],
         q["question_id"],
         earned == q["points"],
-        dict(closed_book=exam["mode"] == "closed", uncertain=level < 4, timezone=zone),
+        dict(closed_book=exam["mode"] == "closed", uncertain=level < 4 or not verified, timezone=zone),
         kind="mock",
         source_id=q["id"],
     )
@@ -601,17 +609,23 @@ def _record_final(db, exam, q, earned, level, zone=None):
 def _grade(db, exam, items, online, auxiliary, en, zone):
     course = exam["course"]
     for q in items:
-        local_tag, lines = _local(q, en)
-        earned, lines, cross = _select(
-            q, online.get(q["id"], lines), auxiliary.get(q["id"])
-        )
+        local, lines = _local(q, en)
+        # Objective scores are keyed locally. For a correct calculation a
+        # second examiner can still raise a dispute over the working, but
+        # neither grading nor adjudication can pass a failed objective key.
+        objective = engine.is_objective(q)
+        unkeyed = not (q["answer"] or "").strip() or exam_plan.recitation(q)
+        veto = unkeyed or local.get("conflict") or (objective and not local["passed"])
+        primary = lines if objective or veto else online.get(q["id"], lines)
+        secondary = None if veto or exam_plan.question_type(q) == "choice" else auxiliary.get(q["id"])
+        earned, lines, cross = _select(q, primary, secondary)
         if cross:
             # Keep the learner's explicit tag distinct from an inferred miss.
             cross["student_tag"] = q["mistake_tag"]
-        level, tag = _rating(q, earned, local_tag)
+        level, tag = _rating(q, earned, local["mistake_tag"])
         log_id = None
         papers.reveal(db, course, q["question_id"])
-        _record_final(db, exam, q, earned, level, zone)
+        _record_final(db, exam, q, earned, level, local, zone)
         if level < 4:
             card = srs.record(
                 db,
@@ -738,7 +752,7 @@ def _adjudicate(db, exam, args):
         db.execute(
             """UPDATE mock_items SET dispute_priority_log_id=(
                 SELECT id FROM review_logs WHERE card_id=?
-                ORDER BY review_time_ms DESC,id DESC LIMIT 1) WHERE id=?""",
+                ORDER BY review_time_ms DESC,event_order DESC,id DESC LIMIT 1) WHERE id=?""",
             (q["card_id"], item_id),
         )
         db.execute(
@@ -753,10 +767,14 @@ def _adjudicate(db, exam, args):
         earned = chosen["earned_points"]
         q["mistake_tag"] = cross["student_tag"]
         _merge_draft(q)
-        local_tag, _ = _local(q, False)
-        level, tag = _rating(q, earned, local_tag)
+        local, _ = _local(q, False)
+        if earned == q["points"] and (
+            (engine.is_objective(q) and not local["passed"]) or local.get("conflict")
+        ):
+            raise ValueError("Adjudication conflicts with the answer key")
+        level, tag = _rating(q, earned, local["mistake_tag"])
         if earned != q["earned_points"]:
-            _record_final(db, exam, q, earned, level, args.get("timezone"))
+            _record_final(db, exam, q, earned, level, local, args.get("timezone"))
             srs.correct_mock_review(
                 db, exam["course"], q["review_log_id"], level, tag, level < 4
             )

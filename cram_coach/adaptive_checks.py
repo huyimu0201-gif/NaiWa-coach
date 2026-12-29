@@ -153,6 +153,7 @@ def public(item):
         for k in (
             "check_id",
             "question_id",
+            "source",
             "kind",
             "format",
             "stem",
@@ -316,10 +317,11 @@ def _size(value):
 
 
 def _request(data, material, instruction, cancel, feedback):
+    from . import teacher_context
     if _size(material) > providers.context_budget(data, "tutor_live"):
         feedback["error_code"] = "context_length"
         return None, "offline", "题目与依据超出本次字符预算。"
-    response = providers.run(
+    response = teacher_context.request(
         data, "tutor_live", material, cancel, instruction=instruction
     )
     provider = response.get("provider", "offline")

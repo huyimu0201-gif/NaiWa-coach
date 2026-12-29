@@ -26,14 +26,17 @@ function readInitialTheme(): ThemeName {
 
 function useIsMobileViewport(): boolean {
   const ui = useWorkspace();
+  // A desktop window snapped to half a monitor is still a desktop. LAN
+  // clients always use Pocket, regardless of their pointing device.
+  const pocketQuery = '(max-width: 767.98px) and (pointer: coarse)';
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(max-width: 767.98px)').matches
+      ? window.matchMedia(pocketQuery).matches
       : false,
   );
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(max-width: 767.98px)');
+    const mq = window.matchMedia(pocketQuery);
     const onChange = (e: MediaQueryListEvent) => {
       // A resize must not silently leave a timed paper or discard an open form.
       const keepDesk = e.matches && (ui.clock.remaining.get() !== null || !!ui.panel.get() ||

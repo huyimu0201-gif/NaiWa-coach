@@ -23,6 +23,7 @@ export function MaterialPicker({ lang, variant, appendTo, previous, onSelect, di
   const hero = variant === 'welcome';
   const folder = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
+  const [manualPath, setManualPath] = useState<string | null>(null);
   const readError = () => toast.error(zh ? '无法读取资料，请检查文件权限或重新选择。' : 'Could not read the files. Check access and try again.');
 
   function selectFiles(picked: File[]) {
@@ -53,7 +54,10 @@ export function MaterialPicker({ lang, variant, appendTo, previous, onSelect, di
     try {
       const path = await pickNativeFolder();
       if (path) onSelect({ folder: path, appendTo });
-    } catch { readError(); }
+    } catch {
+      setManualPath(current => current ?? '');
+      toast.error(zh ? '选择器未能回复，请粘贴文件夹路径或重试。' : 'Folder picker unavailable. Paste the path or retry.');
+    }
     finally { setPicking(false); }
   }
 
@@ -99,6 +103,15 @@ export function MaterialPicker({ lang, variant, appendTo, previous, onSelect, di
         <button type="button" className="nw-btn" data-testid={variant === 'drawer' ? 'native-pick-folder-0' : variant + '-pick-folder'}
           disabled={blocked} onClick={chooseFolder}><FolderOpen aria-hidden />{dirButton}</button>
       </div>
+      {manualPath !== null && <div className="nw-picker-actions">
+        <label>{zh ? '资料文件夹路径' : 'Course folder path'}
+          <input className="nw-input" value={manualPath} autoFocus onChange={e => setManualPath(e.target.value)} />
+        </label>
+        <button type="button" className="nw-btn" disabled={blocked || !manualPath.trim()}
+          onClick={() => onSelect({ folder: manualPath.trim(), appendTo })}>
+          {zh ? '使用此路径' : 'Use this path'}
+        </button>
+      </div>}
       {hero && <p className="nw-student-drop-hint" role="status">
         {picker.isProcessing ? <Loader2 className="animate-spin" aria-hidden /> : <Upload aria-hidden />}
         {picker.isDragActive || picker.isProcessing ? title

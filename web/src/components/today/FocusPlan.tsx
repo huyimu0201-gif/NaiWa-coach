@@ -14,6 +14,7 @@ type Props = {
   course: string;
   titles: Map<number, string>;
   lang: Lang;
+  budget?: number;
   dataVersion: number;
   onPlan: (items: PriorityItem[]) => Promise<void>;
   openingPlan: boolean;
@@ -110,16 +111,19 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
   </>;
 }
 
-export function FocusPlan({ course, titles, lang, dataVersion, onPlan, openingPlan, onRefresh, onLearn, onReview, due, hasConcepts }: Props) {
+export function FocusPlan({ course, titles, lang, budget, dataVersion, onPlan, openingPlan, onRefresh, onLearn, onReview, due, hasConcepts }: Props) {
   const zh = lang === 'zh';
   const { study, panel } = useWorkspace();
   const cram = useStore(study.cram24h);
   const [energy, setEnergy] = useState<Energy>('normal');
-  const [minutes, setMinutes] = useState<number>();
+  const [customMinutes, setCustomMinutes] = useState<number>();
+  const minutes = customMinutes ?? (energy === 'normal' ? budget : undefined);
+  const setMinutes = setCustomMinutes;
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<{ key: string; queue?: PriorityQueue; failed?: boolean }>();
   const [manual, setManual] = useState<{ original: PriorityQueue; items: PriorityItem[] }>();
+  useEffect(() => { setCustomMinutes(undefined); }, [budget, course]);
   const key = JSON.stringify([course, energy, minutes, cram, dataVersion]);
   const same = result?.key === key;
   const queue = same ? result?.queue : undefined;

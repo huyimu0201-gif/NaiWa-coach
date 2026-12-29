@@ -1,13 +1,14 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Focus, Maximize2,
-  Minus, Plus, Scan, SquareDashed, TextQuote, X,
+  MessageSquareQuote, Minus, Plus, Scan, SquareDashed, TextQuote, X,
 } from 'lucide-react';
-import { apiPost, MAX_UPLOAD_BYTES } from '@/lib/api';
+import { apiPost, MAX_UPLOAD_BYTES, type TeacherSelection } from '@/lib/api';
 import { parseSourceBodySegments } from '@/lib/codeHighlight';
 import {
   locateGlyphs, locateText, nudge, rectangle, regionText, type Glyph, type Point, type Region,
 } from '@/lib/sourceGeometry';
+import { buildPageSelectionReference, isPlaceholderSourceText } from '@/lib/tutorStudio';
 import type { CardAnchor, Lang, PageRecord } from '@/lib/types';
 import { CodeSnippetCard } from './ui/CodeSnippetCard';
 import '@/styles/source.css';
@@ -20,6 +21,7 @@ type Neighbor = { id: number; num: number } | null;
 export type SourcePage = PageRecord & {
   scope_id?: string;
   page_version?: string;
+  source_revision?: string;
   linked_cards?: Link[];
   can_edit: boolean;
   can_transcribe?: boolean;
@@ -27,7 +29,7 @@ export type SourcePage = PageRecord & {
   previous: Neighbor;
   following: Neighbor;
 };
-type Selection = { box: Region | null; text: string };
+type Selection = { box: Region | null; text: string; before?: string };
 type Edit = { mode: 'excerpt' } | { mode: 'occlusion'; image: Blob; region: Region };
 type Props = {
   course: string;
@@ -38,11 +40,10 @@ type Props = {
   lang: Lang;
   onInspect: () => void;
   onNavigate: (id: number) => void;
+  onQuoteSelection?: (selection: TeacherSelection) => void;
   origin: number;
 };
 
-// Draw only the verified page bitmap. Reader highlights, answer layers and pen
-// strokes are DOM siblings, never part of the exported image.
 async function crop(image: HTMLImageElement, box: Region) {
   const w = image.naturalWidth, h = image.naturalHeight;
   const left = Math.floor(box.x * w), top = Math.floor(box.y * h);
@@ -81,24 +82,31 @@ const Transcript = memo(function Transcript({ page, lang, quote, onPick }: {
   page: SourcePage; lang: Lang; quote: string; onPick?: (text: string, before: string) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const segments = useMemo(() => parseSourceBodySegments(page.body || ''), [page.body]);
+  const placeholderBody = isPlaceholderSourceText(page.body);
+  const segments = useMemo(
+    () => (placeholderBody ? [] : parseSourceBodySegments(page.body || '')),
+    [page.body, placeholderBody],
+  );
   const marked = useMemo(() => {
+    if (!quote || isPlaceholderSourceText(quote)) return undefined;
     for (const [i, segment] of segments.entries()) {
       if (segment.kind !== 'code') {
         const range = locateText(segment.text, quote);
         if (range) return { index: i, ...range };
       }
     }
+    return undefined;
   }, [segments, quote]);
+
   useEffect(() => {
-    if (!onPick) return;
+    if (!onPick || placeholderBody) return;
     function capture() {
       const selection = window.getSelection();
       if (!selection?.rangeCount || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
       if (!root.current?.contains(range.commonAncestorContainer)) return;
       const text = selection.toString().trim();
-      if (!text) return;
+      if (!text || isPlaceholderSourceText(text)) return;
       const prefix = range.cloneRange();
       prefix.collapse(true);
       prefix.setStart(root.current, 0);
@@ -106,17 +114,23 @@ const Transcript = memo(function Transcript({ page, lang, quote, onPick }: {
     }
     document.addEventListener('selectionchange', capture);
     return () => document.removeEventListener('selectionchange', capture);
-  }, [onPick]);
+  }, [onPick, placeholderBody]);
 
   return (
     <div
       ref={root}
       data-testid="source-page-body"
-      data-little-source={page.current !== false ? 'page' : undefined}
-      data-little-id={page.current !== false ? page.id : undefined}
+      data-little-source={page.current !== false && !placeholderBody ? 'page' : undefined}
+      data-little-id={page.current !== false && !placeholderBody ? page.id : undefined}
       className="source-transcript cc-reading-prose"
     >
-      {!segments.length && <span className="nw-help">{lang === 'zh' ? '本页无文本内容' : 'No extracted text'}</span>}
+      {!segments.length && (
+        <span className="nw-help" data-testid="source-empty-text">
+          {lang === 'zh'
+            ? '本页无可提取文字（扫描图或空白页，请查看原图或先执行 OCR 转写）'
+            : 'No extracted text on this page (scan or blank page)'}
+        </span>
+      )}
       {segments.map((segment, i) => segment.kind === 'code' ? (
         <CodeSnippetCard key={i} language={segment.language} source={segment.source} lang={lang} />
       ) : (
@@ -128,17 +142,29 @@ const Transcript = memo(function Transcript({ page, lang, quote, onPick }: {
   );
 });
 
-export default function SourceReader({ course, page, image, quote = '', region, lang, onInspect, onNavigate, origin }: Props) {
+export default function SourceReader({
+  course, page, image, quote = '', region, lang, onInspect, onNavigate, onQuoteSelection, origin,
+}: Props) {
   const zh = lang === 'zh';
-  const posKey = `naiwa.source.pos:${course}:${page.id}`;
-  const [zoom, setZoom] = useState(() => {
+  const posKey = `naiwa.source.pos:${course}:${page.id}${image ? '' : ':text'}`;
+  const savedPos = useMemo<{ zoom?: number; top?: number; left?: number } | null>(() => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(posKey) || 'null');
-      if (saved && typeof saved.zoom === 'number' && saved.zoom >= 1 && saved.zoom <= 4) return saved.zoom;
-    } catch { /* ignore */ }
+      const parsed = JSON.parse(sessionStorage.getItem(posKey) || 'null');
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [posKey]);
+
+  const [zoom, setZoom] = useState(() => {
+    if (savedPos && typeof savedPos.zoom === 'number' && savedPos.zoom >= 1 && savedPos.zoom <= 4) return savedPos.zoom;
     return 1;
   });
-  const [selecting, setSelecting] = useState(() => window.matchMedia('(pointer: fine)').matches);
+  const [selecting, setSelecting] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: fine)').matches
+      : false,
+  );
   const [ready, setReady] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [dragging, setDragging] = useState<Region | null>(null);
@@ -153,34 +179,62 @@ export default function SourceReader({ course, page, image, quote = '', region, 
   const viewport = useRef<HTMLDivElement>(null);
   const illustration = useRef<HTMLImageElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const occlusionTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterClose = useRef(false);
+  useEffect(() => {
+    if (!editing && focusAfterClose.current) {
+      focusAfterClose.current = false;
+      occlusionTrigger.current?.focus();
+    }
+  }, [editing]);
   const drag = useRef<{ id: number; start: Point; bounds: DOMRect } | null>(null);
   const editable = page.can_edit && page.scope_id && page.page_version;
   const locked = busy || !!editing;
   const isPdf = /\.pdf$/i.test(page.filename);
+  const hasRealText = !isPlaceholderSourceText(page.body);
   const readableTitle = [page.title, page.anchor]
     .map(v => (v || '').trim())
     .find(v => v && v !== page.filename && v !== page.filename.replace(/\.[^.]+$/, '')) || '';
+
+  // #42 & #69: Prioritize explicit citation/region; do NOT run heuristic anchor positioning
+  // over a remembered scroll position or on placeholder/empty text!
   const { marker, phrase, matched } = useMemo(() => {
-    const lines = (page.body || '').split('\n').filter(line => line.trim());
-    // A paraphrase may have no literal text in a source written in another
-    // language. Distinguish the page's own anchor from a matching passage.
-    const candidates = [quote, lines.find(line => line.includes('=')), page.anchor, lines[0]];
-    for (const phrase of candidates) {
-      if (!phrase) continue;
-      const area = locateGlyphs(page.glyphs, phrase);
-      if (area || (!page.glyphs.length && locateText(page.body || '', phrase))) {
-        return { marker: region ?? area, phrase, matched: quote === phrase };
+    if (!hasRealText) {
+      return { marker: region ?? null, phrase: '', matched: false };
+    }
+    const cleanQuote = isPlaceholderSourceText(quote) ? '' : quote.trim();
+    if (cleanQuote) {
+      const area = locateGlyphs(page.glyphs, cleanQuote);
+      if (area || (!page.glyphs.length && locateText(page.body || '', cleanQuote))) {
+        return { marker: region ?? area, phrase: cleanQuote, matched: true };
+      }
+      return { marker: region ?? null, phrase: cleanQuote, matched: false };
+    }
+    if (region) {
+      return { marker: region, phrase: '', matched: false };
+    }
+    // If the user has a remembered scroll position for this page, don't override it with heuristics (#69).
+    if (savedPos && Number.isFinite(savedPos.top)) {
+      return { marker: null, phrase: '', matched: false };
+    }
+    const lines = (page.body || '').split('\n').filter(line => line.trim() && !isPlaceholderSourceText(line));
+    const candidates = [lines.find(line => line.includes('=')), page.anchor, lines[0]];
+    for (const candidate of candidates) {
+      if (!candidate || isPlaceholderSourceText(candidate)) continue;
+      const area = locateGlyphs(page.glyphs, candidate);
+      if (area || (!page.glyphs.length && locateText(page.body || '', candidate))) {
+        return { marker: area, phrase: candidate, matched: false };
       }
     }
-    return { marker: region ?? null, phrase: quote, matched: false };
-  }, [region, page, quote]);
+    return { marker: null, phrase: '', matched: false };
+  }, [region, page, quote, hasRealText, savedPos]);
+
   const box = dragging || (selection ? selection.box : marker);
-  const excerpt = useMemo(
-    () => selection?.text ?? (marker ? regionText(page.glyphs, marker) : ''),
-    [selection, marker, page.glyphs],
-  );
-  // For a text source, an optional PDF/image sidecar is a preview only.
-  // Its pixels are not identified by the indexed text file's version.
+  const excerpt = useMemo(() => {
+    const candidate = selection?.text ?? (marker ? regionText(page.glyphs, marker) : '');
+    return isPlaceholderSourceText(candidate) ? '' : candidate;
+  }, [selection, marker, page.glyphs]);
+  const canExcerpt = hasRealText || Boolean(excerpt);
   const canSelect = isPdf && !locked && !!editable && ready;
 
   useEffect(() => {
@@ -188,45 +242,59 @@ export default function SourceReader({ course, page, image, quote = '', region, 
     return () => { alive.current = false; };
   }, []);
 
-  // Only scroll the private viewport. Opening a source must not move the
-  // question, change focus, or generate an idle animation loop.
-  // Restore remembered zoom & scroll position when returning to a page without a new explicit highlight.
-  useEffect(() => {
-    const el = viewport.current;
-    if (!ready || !el) return;
-    const focus = selection ? selection.box : marker;
-    if (focus) {
-      el.scrollLeft = (focus.x + focus.w / 2) * el.scrollWidth - el.clientWidth / 2;
-      el.scrollTop = (focus.y + focus.h / 2) * el.scrollHeight - el.clientHeight / 2;
+  // Restore once, after layout. A later zoom or cleared selection must not
+  // snap back to the position that was saved when the page first opened.
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    const el = image ? viewport.current : panel.current?.closest<HTMLElement>('.source-scroll');
+    if (!el || (image && !ready)) return;
+    const first = !restored.current;
+    restored.current = true;
+    if (!image) {
+      const mark = panel.current?.parentElement?.querySelector('mark');
+      if (mark && (matched || (first && !savedPos))) reveal(mark);
+      else if (first) el.scrollTop = savedPos?.top ?? 0;
       return;
     }
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(posKey) || 'null');
-      if (saved && typeof saved.top === 'number') el.scrollTop = saved.top;
-      if (saved && typeof saved.left === 'number') el.scrollLeft = saved.left;
-    } catch { /* ignore */ }
-  }, [marker, ready, zoom, selection, posKey]);
+    const explicitFocus = selection ? selection.box : (region || matched ? marker : null);
+    if (explicitFocus) {
+      el.scrollLeft = (explicitFocus.x + explicitFocus.w / 2) * el.scrollWidth - el.clientWidth / 2;
+      el.scrollTop = (explicitFocus.y + explicitFocus.h / 2) * el.scrollHeight - el.clientHeight / 2;
+      return;
+    }
+    if (!first) return;
+    if (savedPos) {
+      if (typeof savedPos.top === 'number') el.scrollTop = savedPos.top;
+      if (typeof savedPos.left === 'number') el.scrollLeft = savedPos.left;
+      return;
+    }
+    if (marker) {
+      el.scrollLeft = (marker.x + marker.w / 2) * el.scrollWidth - el.clientWidth / 2;
+      el.scrollTop = (marker.y + marker.h / 2) * el.scrollHeight - el.clientHeight / 2;
+    }
+  }, [image, marker, matched, phrase, region, ready, zoom, selection, savedPos]);
 
-  useEffect(() => {
-    const el = viewport.current;
+  // #69: Only persist scroll AFTER the image has stabilized (`ready`), so initial 0 never clobbers savedPos!
+  useLayoutEffect(() => {
+    const el = image ? viewport.current : panel.current?.closest<HTMLElement>('.source-scroll');
+    if (!el || (image && !ready)) return;
     const savePos = () => {
       try {
         sessionStorage.setItem(posKey, JSON.stringify({
           zoom,
-          top: el?.scrollTop ?? 0,
-          left: el?.scrollLeft ?? 0,
+          top: el.scrollTop,
+          left: el.scrollLeft,
         }));
       } catch { /* ignore */ }
     };
     savePos();
-    if (!el) return;
     el.addEventListener('scroll', savePos, { passive: true });
     return () => el.removeEventListener('scroll', savePos);
-  }, [posKey, zoom]);
+  }, [image, posKey, zoom, ready]);
 
   useEffect(() => {
-    if (!image || (!marker && matched)) reveal(panel.current?.parentElement?.querySelector('mark'));
-  }, [image, marker, matched, phrase]);
+    if (image && !marker && matched && ready) reveal(panel.current?.parentElement?.querySelector('mark'));
+  }, [image, marker, matched, phrase, ready]);
 
   useEffect(() => {
     if (!(editing || saved) || !panel.current) return;
@@ -236,7 +304,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
   }, [editing, saved]);
 
   const selectText = useCallback((text: string, before: string) => {
-    setSelection({ text, box: locateGlyphs(page.glyphs, text, before) });
+    setSelection({ text, before, box: locateGlyphs(page.glyphs, text, before) });
     setError('');
     setSaved(0);
   }, [page.glyphs]);
@@ -264,11 +332,20 @@ export default function SourceReader({ course, page, image, quote = '', region, 
     if (area.w * state.bounds.width >= 3 && area.h * state.bounds.height >= 3) select(area);
   }
 
+  // #42: NEVER prefill empty/placeholder strings like "本页无可提取文字" into a review card draft!
   function beginExcerpt() {
-    const suggested = (selection || region) ? excerpt : excerpt || page.body?.split('\n')[0];
+    if (!canExcerpt) {
+      setError(zh ? '本页无可提取文字，无法摘录文字卡；可使用「图像遮挡」或先 OCR 识别。' : 'No extracted text available for an excerpt card.');
+      return;
+    }
+    const firstValidLine = (page.body || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line && !isPlaceholderSourceText(line)) || '';
+    const suggested = (selection || region) ? excerpt : excerpt || firstValidLine;
     setFront(zh ? '复述「' + page.filename + '」第 ' + page.num + ' 页的这段内容。'
       : 'Recall the passage from ' + page.filename + ', p.' + page.num + '.');
-    setBack(suggested || '');
+    setBack(isPlaceholderSourceText(suggested) ? '' : suggested);
     setEditing({ mode: 'excerpt' });
     setError('');
     setSaved(0);
@@ -289,6 +366,15 @@ export default function SourceReader({ course, page, image, quote = '', region, 
     }
   }
 
+  function handleSendQuoteToComposer() {
+    if (!onQuoteSelection || !selection?.text) return;
+    const ref = buildPageSelectionReference(page, selection.text, selection.before ?? '');
+    if (!ref) return;
+    onQuoteSelection(ref);
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+  }
+
   async function added(ids: number[]) {
     if (!alive.current) return;
     setEditing(null);
@@ -304,6 +390,10 @@ export default function SourceReader({ course, page, image, quote = '', region, 
   }
 
   async function saveExcerpt() {
+    if (isPlaceholderSourceText(back)) {
+      setError(zh ? '请填写有效的原文内容，不能保存空白或占位文字。' : 'Enter valid source text before saving.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -377,7 +467,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
             }}
             onKeyDown={e => {
               if (!canSelect || e.ctrlKey || e.metaKey || e.altKey) return;
-              if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(e.key)) return;
+              if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' '].includes(e.key)) return;
               e.preventDefault();
               e.stopPropagation();
               const current = box || { x: .15, y: .4, w: .7, h: .2 };
@@ -405,24 +495,49 @@ export default function SourceReader({ course, page, image, quote = '', region, 
         {matched ? zh ? '匹配内容已在正文中高亮。' : 'Match highlighted in the transcript.'
           : zh ? '本页未匹配到文字位置，可对照页图框选。' : 'No text position matched. Select a region on the page.'}
       </p>}
-      {editable && !editing && <>
-        {selection && <div className="source-picked">
-          <span data-testid="source-selected-text">{selection.text || (zh ? '选区无可提取文字，可手填或制作遮挡卡。' : 'No text in region. Enter text or create an occlusion.')}</span>
+
+      {/* Selection bar: ask teacher directly (#47) + clear */}
+      {selection && !editing && (
+        <div className="source-picked" data-testid="source-selection-bar">
+          <span data-testid="source-selected-text">
+            {selection.text || (zh ? '选区无可提取文字，可制作遮挡卡。' : 'No text in region. Create an occlusion card instead.')}
+          </span>
+          {onQuoteSelection && selection.text && !isPlaceholderSourceText(selection.text) && (
+            <button
+              type="button"
+              className="nw-btn primary"
+              data-testid="source-ask-quote-btn"
+              onClick={handleSendQuoteToComposer}
+            >
+              <MessageSquareQuote size={14} />
+              <span>{zh ? '问这句' : 'Ask this'}</span>
+            </button>
+          )}
           <button type="button" className="nw-icon" disabled={busy} aria-label={zh ? '清除选区' : 'Clear selection'}
             onClick={() => { setSelection(null); setError(''); }}><X /></button>
-        </div>}
+        </div>
+      )}
+
+      {editable && !editing && (
         <div className="source-actions source-toolbar">
           {image && isPdf && <button type="button" className="nw-btn" data-testid="source-select" disabled={!canSelect}
             aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>
             <SquareDashed />{zh ? '框选' : 'Select'}
           </button>}
-          <button type="button" className="nw-btn" disabled={busy} data-testid="source-excerpt" onClick={beginExcerpt}>
+          <button
+            type="button"
+            className="nw-btn"
+            disabled={busy || !canExcerpt}
+            title={!canExcerpt ? (zh ? '本页暂无可提取文字，不能制文字摘录卡' : 'No extracted text on this page') : undefined}
+            data-testid="source-excerpt"
+            onClick={beginExcerpt}
+          >
             <TextQuote />{zh ? '摘录制卡' : 'Excerpt'}
           </button>
-          {image && isPdf && <button type="button" className="nw-btn primary" data-testid="source-occlusion" disabled={!canSelect}
+          {image && isPdf && <button type="button" ref={occlusionTrigger} className="nw-btn primary" data-testid="source-occlusion" disabled={!canSelect}
             onClick={beginOcclusion}><Scan />{zh ? '图像遮挡' : 'Occlude'}</button>}
         </div>
-      </>}
+      )}
       <div ref={panel} className="source-editor">
         {editing?.mode === 'excerpt' && (
           <form onSubmit={e => { e.preventDefault(); void saveExcerpt(); }}>
@@ -437,7 +552,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
             </p>}
             <div className="source-actions">
               <button type="button" className="nw-btn" disabled={busy} onClick={() => { setEditing(null); setError(''); }}>{zh ? '取消' : 'Cancel'}</button>
-              <button type="submit" className="nw-btn primary" data-testid="excerpt-save" disabled={busy || !front.trim() || !back.trim() || back.length > 12000}>
+              <button type="submit" className="nw-btn primary" data-testid="excerpt-save" disabled={busy || !front.trim() || isPlaceholderSourceText(back) || back.length > 12000}>
                 {zh ? '加入复习' : 'Add to review'}<ArrowRight />
               </button>
             </div>
@@ -448,7 +563,7 @@ export default function SourceReader({ course, page, image, quote = '', region, 
             <OcclusionEditor
               course={course} scopeId={page.scope_id!} lang={lang} image={editing.image}
               source={{ page_id: page.id, page_version: page.page_version!, region: editing.region }}
-              onSaved={added} onClose={() => setEditing(null)}
+              onSaved={added} onClose={() => { focusAfterClose.current = true; setEditing(null); }}
             />
           </Suspense>
         )}
@@ -482,7 +597,12 @@ export default function SourceReader({ course, page, image, quote = '', region, 
         </div>
       )}
       {page.title && page.title.trim() !== readableTitle && <h4>{page.title}</h4>}
-      <Transcript page={page} lang={lang} quote={phrase} onPick={editable && !locked ? selectText : undefined} />
+      <Transcript
+        page={page}
+        lang={lang}
+        quote={phrase}
+        onPick={(editable || onQuoteSelection) && !locked ? selectText : undefined}
+      />
     </section>
   );
 }

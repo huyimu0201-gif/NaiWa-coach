@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from hashlib import sha256
 from io import BytesIO
 import os
@@ -11,12 +10,12 @@ import re
 import stat
 from zipfile import ZipFile
 
-from . import material_tier
+from . import content_hygiene, material_tier, public_text
+from .content_hygiene import OCR_LABEL as OCR_LABEL
 
 SNIPPETS = {".http", ".log", ".sql", ".sh", ".py", ".c"}
 TEXT = {".md", ".txt", ".csv", ".json"} | SNIPPETS
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
-OCR_LABEL = "⚠️ 图片转写（待核对）"
 DOCUMENT = {".pdf", ".pptx", ".docx", ".doc", ".ppt"} | IMAGES
 BLOCKED = set(
     """
@@ -63,10 +62,10 @@ ROLES = {
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 PAGE = r"^##[ \t]+(?:第[ \t]*(\d+)[ \t]*页|Page[ \t]+(\d+))[^\n]*$"
 RULES = {
-    "question": r"^(?:(?:题干|题目|问题|Q(?:uestion)?\b)\s*[:：]|(?:第\s*)?\d{1,5}(?:题|[.、．)）]))\s*[:：]?\s*(.*)",
+    "question": r"^(?:(?:题干|题目|问题|Q(?:uestion)?\b)\s*[:：]|(?:第\s*)?\d{1,5}(?:题|[.．](?!\d)|[、)）]))\s*[:：]?\s*(.*)",
     "option": r"^([A-H])\s*[.、．)）:：]\s*(.+)",
     "answer": r"^(?:【?(?:参考|标准|正确)?答案】?|Answer)\s*[:：]?\s*(.*)",
-    "analysis": r"^(?:【?(?:答案)?解析】?|解答|Explanation|Analysis)\s*[:：]?\s*(.*)",
+    "analysis": r"^(?:【?(?:答案)?解析】?|【?解答】?|Explanation|Analysis|Solution)\s*[:：]?\s*(.*)",
 }
 
 
@@ -173,19 +172,33 @@ def split_pages(parts, cfg):
         text = parts[0]
         marks = list(re.finditer(cfg.get("page_pattern", PAGE), text, re.M | re.I))
         if marks:
-            return mapped, [
+            pages = [
                 (
                     int(next(g for g in mark.groups() if g)),
                     text[mark.end() : nxt.start() if nxt else None],
                 )
                 for mark, nxt in zip(marks, marks[1:] + [None])
             ]
+            prefix = text[:marks[0].start()].strip()
+            if prefix:
+                if pages[0][0] > 1:
+                    pages.insert(0, (1, prefix))
+                else:
+                    # An unnumbered preamble shares the first folio. Avoid a
+                    # fake page zero or two ambiguous copies of page one.
+                    pages[0] = (pages[0][0], prefix + "\n" + pages[0][1].lstrip("\n"))
+            return mapped, pages
     return mapped, enumerate(parts, 1)
+
+
+def _unbold(text):
+    # Only unwrap paired Markdown emphasis, not Python's power operator.
+    return re.sub(r"(?<![\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])", r"\1", text)
 
 
 def cells(line):
     return [
-        v.strip().replace("**", "") for v in re.split(r"(?<!\\)\|", line.strip("|"))
+        _unbold(v.strip()) for v in re.split(r"(?<!\\)\|", line.strip("|"))
     ]
 
 
@@ -226,19 +239,6 @@ def question_row(header, row):
     return stem, "\n".join(options), answer, analysis
 
 
-def table_questions(lines):
-    header = None
-    for line in lines:
-        if "|" not in line:
-            header = None
-            continue
-        row = cells(line)
-        if question_header(row):
-            header = row
-        elif header and (item := question_row(header, row)) and item[0]:
-            yield item
-
-
 def _marked_lines(body):
     """Keep fenced examples literal, even when they contain bank syntax."""
     lines = body.splitlines()
@@ -260,51 +260,80 @@ def _marked_lines(body):
             yield lines[i], False
 
 
-def questions(body, rules, bank):
-    lines = [
-        (
-            line
-            if code
-            else re.sub(r"^(?:#+|[-*])\s+", "", line.strip().replace("**", "")),
-            code,
-        )
-        for line, code in _marked_lines(body)
-    ]
-    rows = list(table_questions("" if code else line for line, code in lines))
-    if rows:
-        lines = [(x, code) for x, code in lines if code or "|" not in x]
+_HEADING = re.compile(
+    r"^\s*(?:#{1,6}\s+|第[一二三四五六七八九十百零〇\d]+\s*[章节篇部]|chapter\s+\d+\b)", re.I
+)
+
+
+def questions(body, rules, bank, *, public_lines=None):
+    """Project stems and adjacent lecture blocks in order, omitting private fields."""
+    rows = []
     item = None
     field = 0
+    header = None
+    public = [] if public_lines is None else public_lines
 
     def finish():
+        if item:
+            public.extend(item[0])
+            public.extend(item[1])
         if item and item[0] and (bank or item[1] or item[2]):
             rows.append(tuple("\n".join(lines).strip() for lines in item))
 
-    for line, code in lines:
+    for raw, code in _marked_lines(body):
         if code:
-            if item:
-                item[field].append(line)
+            (item[field] if item else public).append(raw)
             continue
-        if not line:
-            continue
-        for name in ("analysis", "answer", "option", "question"):
-            if match := rules[name].match(line):
-                break
-        else:
-            if item:
-                item[field].append(line)
-            continue
-        if name == "question":
+        line = re.sub(r"^#+\s+", "", _unbold(raw.strip()))
+        bullet = re.match(r"^[-*]\s+(.+)", line)
+        if bullet and any(pattern.match(bullet[1]) for pattern in rules.values()):
+            line = bullet[1]
+        if "|" in line:
+            cells_in_row = cells(line)
+            if question_header(cells_in_row):
+                finish()
+                item, header = None, cells_in_row
+                continue
+            if header:
+                row = question_row(header, cells_in_row)
+                if row and row[0]:
+                    rows.append(row)
+                    public.extend(value for value in row[:2] if value)
+                continue
+        header = None
+        if _HEADING.match(raw) and not any(
+            rules[key].match(line) for key in ("analysis", "answer", "option", "question")
+        ):
             finish()
-            item = [[match[1]] if match[1] else [], [], [], []]
-            field = 0
-        elif item:
-            field = {"option": 1, "answer": 2, "analysis": 3}[name]
-            value = line if field == 1 else match[1]
-            item[field].append(value)
+            item = None
+        if not (item or rules["question"].match(line)):
+            if not re.match(r"(?i)^\s*(?:Anchor|锚点)\s*[:：]", line):
+                public.append(raw)
+            continue
+        for fragment in public_text.split_inline(line):
+            line = fragment.strip()
+            if not line:
+                continue
+            for name in ("analysis", "answer", "option", "question"):
+                if match := rules[name].match(line):
+                    break
+            else:
+                if item:
+                    item[field].append(line)
+                continue
+            if name == "question":
+                finish()
+                item = [[match[1]] if match[1] else [], [], [], []]
+                field = 0
+            elif item:
+                field = {"option": 1, "answer": 2, "analysis": 3}[name]
+                value = line if field == 1 else match[1]
+                item[field].append(value)
     finish()
     result = []
     for stem, options, answer, analysis in rows:
+        if content_hygiene.missing_page_text(answer):
+            answer = ""
         match = re.fullmatch(r"([A-H]{1,8})[、.．:：)）\s]+(.+)", answer, re.S)
         if match and (options or len(match[1]) == 1):
             analysis = "\n".join(filter(None, (analysis, answer)))
@@ -318,12 +347,7 @@ def transcript(text):
     rules = {key: re.compile(pattern, re.I) for key, pattern in RULES.items()}
     # Consume the entire marker once. A zero-width lookahead can split
     # 参考答案 into overlapping fragments and publish the prefix as a stem.
-    text = re.sub(
-        r"(?i)(?:【(?:(?:参考|标准|正确)?答案|(?:答案)?解析|解答)】|"
-        r"(?:(?:参考|标准|正确)?答案(?:解析)?|解析|解答|\b(?:answer|explanation|analysis))\s*[:：])",
-        r"\n\g<0>",
-        text,
-    ).strip()
+    text = public_text.SOLUTION.sub(r"\n\g<0>", text).strip()
     quiz = questions(text, rules, True)
     prefix = []
     for line in text.splitlines():
@@ -603,69 +627,96 @@ def _relink(db, previous, current):
         )
 
 
-def _save_pages(db, course, fid, path, parts, template, cfg, bank, rules, issue, stats):
+def _prepare_pages(path, parts, template, cfg, bank, rules):
     from . import media
 
+    issues = []
+    prepared = []
     meta, pages = split_pages(parts, cfg)
     title = meta["title"] or Path(meta["source"].replace("\\", "/")).stem or path.stem
     ocr = meta["ocr"].lower() not in {"", "false", "0", "no", "否", "none", "null"}
     literal = path.suffix.lower() in SNIPPETS
     for num, page in pages:
         text = page.rstrip("\n") if literal else page.strip()
-        compact = "".join(text.split())
-        scan = bool(getattr(page, "ocr", False))
-        if len(compact) < 40 or scan:
-            issue("scan" if scan else "low_density")
-            stats["ocr"] += 1
-        counts = Counter(
-            line.strip() for line in text.splitlines() if len(line.strip()) >= 12
-        )
-        duplicated = sum(
-            len(line) * (count - 1) for line, count in counts.items() if count >= 4
-        )
-        if not hasattr(page, "images") and (
-            (len(compact) >= 40 and compact in (compact + compact)[1:-1])
-            or duplicated > len(text) / 2
-        ):
-            issue("repeated_layer")
-            continue
+        scan = bool(ocr or getattr(page, "ocr", False))
+        # A repeated option doesn't establish that a whole question was
+        # duplicated. Even a perfectly periodic layer is only a warning.
+        if not literal and len(text) >= 40:
+            block = text + "\n" if "\n" in text else text
+            if block in (block + block)[1:-1]:
+                issues.append("repeated_layer")
+        main, marker, notes = text.partition(public_text.NOTES)
+        private = None
+        if not literal and marker and public_text.SOLUTION.search(notes):
+            private = text
+            text = main.rstrip()
+            marker = ""
         explicit = re.search(r"(?im)^\s*(?:Anchor|锚点)\s*[:：]\s*(.+)$", text)
-        main, marker, notes = text.partition("【演讲者备注】")
-        quiz = [] if literal else questions(main, rules, bank)
+        public = []
+        quiz = [] if literal else questions(main, rules, bank, public_lines=public)
+        if private:
+            # Only attach a note key to a single unambiguous, unkeyed question.
+            marked = public_text.SOLUTION.search(notes)
+            candidates = questions(main + "\n" + notes[marked.start():], rules, True)
+            if len(candidates) == 1 and (not quiz or not quiz[0][2]):
+                quiz = candidates
         if quiz:
-            # Keep lecture text around a bank, but never leak answers in page prompts.
-            prefix = []
-            for line, code in _marked_lines(main):
-                if code:
-                    prefix.append(line)
-                    continue
-                if rules["question"].match(line.strip().lstrip("# ")) or "|" in line:
-                    break
-                if not re.match(r"(?i)^\s*(?:Anchor|锚点)\s*[:：]", line):
-                    prefix.append(line)
-            text = "\n".join(prefix + [f"{q[0]}\n{q[1]}" for q in quiz])
+            text = "\n".join(public)
             if marker:
                 text += "\n" + marker + notes
+        state = content_hygiene.page_state(text, ocr=scan)
+        if state == "empty":
+            text = ""
+            quiz = []
+        if state in ("scan", "empty", "low_density"):
+            issues.append(state)
+        if scan and len("".join(text.split())) < 40 and text:
+            issues.append("low_density")
         caption = getattr(page, "heading", "") or title
+        if quiz or private:
+            caption = public_text.visible(caption) or path.stem
         anchor = (
             explicit[1][:240] if explicit else anchor_for(text, template, caption, cfg)
         )
+        images = []
+        for raw in getattr(page, "images", ()):
+            try:
+                images.append(media._normalize(raw, None))
+            except (ValueError, ImportError):
+                issues.append("unreadable_image")
+        if quiz or private:
+            anchor = public_text.visible(anchor) or caption
+        prepared.append((num, caption, text, int(scan), anchor, quiz, images, private))
+    return prepared, issues
+
+
+def _save_pages(db, course, fid, path, prepared, issue, stats):
+    from . import media
+
+    pages, issues = prepared
+    for reason in issues:
+        issue(reason)
+    for num, caption, text, ocr, anchor, quiz, images, private in pages:
+        stats["ocr"] += ocr
         pid = db.execute(
             """INSERT INTO pages(course,file_id,filename,num,title,body,ocr,anchor)
             VALUES (?,?,?,?,?,?,?,?)""",
-            (course, fid, path.name, num, caption, text, int(ocr or scan), anchor),
+            (course, fid, path.name, num, caption, text, ocr, anchor),
         ).lastrowid
+        if private:
+            db.execute("INSERT INTO private_page_text VALUES(?,?)", (pid, private))
         db.execute(
             "INSERT INTO idx(rowid,title,anchor,body) VALUES (?,?,?,?)",
             (pid, caption, anchor, text),
         )
         db.executemany(
-            "INSERT INTO questions(course,page_id,stem,options,answer,analysis) VALUES (?,?,?,?,?,?)",
-            [(course, pid, *q) for q in quiz],
+            """INSERT INTO questions(course,page_id,stem,options,answer,analysis,label)
+               VALUES (?,?,?,?,?,?,?)""",
+            [(course, pid, *q, OCR_LABEL if ocr else "") for q in quiz],
         )
-        for raw in getattr(page, "images", ()):
-            if media.attach(db, course, pid, raw) is None:
-                issue("unreadable_image")
+        for image in images:
+            stored = media.store_normalized(db, course, image)
+            db.execute("INSERT OR IGNORE INTO page_media VALUES(?,?)", (pid, stored["id"]))
         stats["pages"] += 1
         stats["questions"] += len(quiz)
 
@@ -703,6 +754,7 @@ def ingest(
     paper_source=False,
     tier_batch=None,
     include_meta=None,
+    check_publish=None,
 ):
     from . import papers
 
@@ -719,6 +771,10 @@ def ingest(
     cfg = (config or {}).get("ingest", {})
     limit = int(cfg.get("max_mb", 50) * 1024**2)
     rules = {k: re.compile(cfg.get(k + "_pattern", v), re.I) for k, v in RULES.items()}
+    if check_publish:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        check_publish()
     template = db.execute(
         "SELECT template FROM courses WHERE name=?", (course,)
     ).fetchone()[0]
@@ -742,8 +798,41 @@ def ingest(
             "UPDATE source_roots SET include_meta=? WHERE id=?", (include_meta, rid)
         )
     stats = empty_stats()
+    # Direct library callers may supply their own all-or-nothing transaction.
+    # The service and progress-aware callers publish validated files separately.
+    managed = check_publish is not None or progress is not None
+    version_sql = "SELECT token FROM course_revisions WHERE course=?"
+    version = None
+
+    def before_io():
+        nonlocal version
+        if managed:
+            db.commit()
+            version = db.execute(version_sql, (course,)).fetchone()
+
+    def publish():
+        if not managed or db.in_transaction:
+            return
+        db.execute("BEGIN IMMEDIATE")
+        if check_publish:
+            check_publish()
+        if (not version or db.execute(version_sql, (course,)).fetchone() != version
+                or not db.execute(
+                    """SELECT 1 FROM source_roots r JOIN courses c ON c.name=r.course
+                    WHERE r.id=? AND r.root=? AND r.course=? AND r.safe=?
+                        AND r.include_meta=? AND c.template=?""",
+                    (rid, str(root), course, safe, include_meta, template),
+                ).fetchone()):
+            raise ValueError("Sources changed while importing")
+
+    def directories():
+        before_io()
+        for entry in _scan(root, safe, limit):
+            yield entry
+            before_io()
 
     def issue(reason):
+        publish()
         if not db.execute(
             "SELECT 1 FROM issues WHERE course=? AND path=? AND reason=?",
             (course, rel, reason),
@@ -759,8 +848,9 @@ def ingest(
 
     scanned = 0
     rejected = set()
-    for base, files, blocked, oversize in _scan(root, safe, limit):
+    for base, files, blocked, oversize in directories():
         if blocked:
+            publish()
             # Keep the existing issues ledger without committing once per noise file.
             prefix = base.relative_to(root).as_posix() + "/" if base != root else ""
             db.executemany(
@@ -783,10 +873,9 @@ def ingest(
                 stats["ignored_meta"] += 1
                 stats["skipped_noise"] += 1
                 continue
+            before_io()
             if progress:
-                db.commit()
                 progress("scan", scanned, 0, name)
-                db.execute("BEGIN IMMEDIATE")
             scanned += 1
             ext = path.suffix.lower()
             try:
@@ -803,6 +892,8 @@ def ingest(
                     "SELECT file_id,stamp FROM bindings WHERE root_id=? AND path=?",
                     (rid, rel),
                 ).fetchone()
+                previous = prior["file_id"] if prior else None
+                role = None
                 stamp = _stamp(info)
                 if prior and prior["stamp"] == stamp and not verify_hash:
                     if (
@@ -810,6 +901,7 @@ def ingest(
                         and ext == ".pdf"
                         and not papers.is_answer(db, prior["file_id"])
                     ):
+                        publish()
                         papers.seal_source(db, prior["file_id"], "paper")
                         material_tier.record(db, course, prior["file_id"], rel, "paper")
                     stats["unchanged"] += 1
@@ -833,8 +925,6 @@ def ingest(
                 )
                 fid = matches.get(course)
                 if not fid:
-                    if matches:
-                        issue("duplicate_cross")
                     # For an identified paper only probe the header and folio
                     # count here. PDF extraction itself belongs to the resumable
                     # split task, not a second full pass at folder-scan time.
@@ -860,6 +950,15 @@ def ingest(
                             ext in SNIPPETS and re.search(r"[\s=:\[\],{}]", line)
                         ):
                             raise Notice("fragment")
+                    if ext == ".pdf" and blob.startswith(b"%PDF-"):
+                        old = db.execute(
+                            "SELECT role FROM paper_sources WHERE file_id=?", (previous,)
+                        ).fetchone()
+                        role = papers.detect(name, parts, paper_source or (old and old[0] == "paper"))
+                    if not role:
+                        prepared = _prepare_pages(path, parts, template, cfg, bank, rules)
+                    if _stamp(path.stat()) != stamp:
+                        raise Notice("changed_during_read")
             except Notice as ex:
                 issue(str(ex))
                 continue
@@ -867,11 +966,12 @@ def ingest(
                 issue("missing_adapter")
                 continue
             except Exception:
+                if managed and db.in_transaction:
+                    raise
                 issue("damaged")
                 continue
 
-            previous = prior["file_id"] if prior else None
-            role = None
+            publish()
             if fid == previous and fid:
                 stats["unchanged"] += 1
                 if not paper_source:
@@ -884,6 +984,8 @@ def ingest(
             elif fid:
                 issue("duplicate_same")
             else:
+                if matches:
+                    issue("duplicate_cross")
                 db.execute("SAVEPOINT imported_file")
                 before_file = stats.copy()
                 fid = db.execute(
@@ -893,32 +995,13 @@ def ingest(
                 if safe:
                     db.execute("INSERT INTO text_only VALUES (?)", (fid,))
                 before = stats["pages"]
-                if ext == ".pdf" and blob.startswith(b"%PDF-"):
-                    old = db.execute(
-                        "SELECT role FROM paper_sources WHERE file_id=?", (previous,)
-                    ).fetchone()
-                    role = papers.detect(
-                        name, parts, paper_source or (old and old[0] == "paper")
-                    )
                 try:
                     if role:
                         # Do not pass unredacted pages through the lecture parser.
                         papers.register(db, course, fid, path, role, len(parts))
                         stats["pages"] += len(parts)
                     else:
-                        _save_pages(
-                            db,
-                            course,
-                            fid,
-                            path,
-                            parts,
-                            template,
-                            cfg,
-                            bank,
-                            rules,
-                            issue,
-                            stats,
-                        )
+                        _save_pages(db, course, fid, path, prepared, issue, stats)
                 except (ValueError, OverflowError, OSError, Notice):
                     # A malformed page marker or damaged media must not leave
                     # a half-indexed file, nor roll back the previous good one.
@@ -955,6 +1038,7 @@ def ingest(
                 )
             _relink(db, previous, fid)
     if stats["questions"] or stats["updated"]:
+        publish()
         refresh_frequency(db, course)
     return stats
 

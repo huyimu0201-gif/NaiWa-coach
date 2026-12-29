@@ -1,8 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { apiPost } from './api';
-import { teacherStatus } from './teacherSetup';
+import { studyApi, type TeacherConnection } from './api';
+import {
+  deriveTeacherConnection,
+  mergeLocalToolsReport,
+  teacherStatus,
+  type TeacherSettingsLike,
+} from './teacherSetup';
 import { useStore, useWorkspace } from './workspaceStore';
-import type { DoctorResult, Lang, SettingsConfig } from './types';
+import type { Lang } from './types';
 
 export type TeachingTask = 'reasoning' | 'indexing' | 'core' | 'vision' | 'light' | 'auxiliary';
 interface Access {
@@ -10,6 +15,7 @@ interface Access {
   configured: boolean;
   status: string;
   destination: string;
+  connection: TeacherConnection | null;
   prompt: TeachingTask | null;
   request: (role?: TeachingTask) => boolean;
   open: () => void;
@@ -17,23 +23,29 @@ interface Access {
 }
 
 export const TeacherContext = createContext<Access>({
-  ready: false, configured: false, status: '', destination: '', prompt: null,
+  ready: false, configured: false, status: '', destination: '', connection: null, prompt: null,
   request: () => false, open: () => {}, dismiss: () => {},
 });
 
 export const useTeacher = () => useContext(TeacherContext);
 
-export function useTeacherAccess(settings: SettingsConfig | null, lang: Lang) {
+export function useTeacherAccess(settings: TeacherSettingsLike | null, lang: Lang) {
   const { study } = useWorkspace();
   const report = useStore(study.doctor);
   const [prompt, setPrompt] = useState<TeachingTask | null>(null);
+  const [toolConnection, setToolConnection] = useState<TeacherConnection | null>(null);
   const hasSettings = !!settings;
-  // Discover only local applications. Never start a client or send a test prompt at boot.
+  // Discover only local applications via studyApi.teacherTools(), merging safely so
+  // binary discovery never erases a known sign-in failure (#63).
   useEffect(() => {
     if (!hasSettings || report) return;
     let current = true;
-    void apiPost<DoctorResult>('local_tools').then(res => {
-      if (current && !study.doctor.get()) study.doctor.set(res);
+    void studyApi.teacherTools().then(res => {
+      if (!current) return;
+      const merged = mergeLocalToolsReport(study.doctor.get(), res);
+      study.doctor.set(merged);
+      const activeToolConn = Object.values(res).find(t => t?.connection)?.connection ?? null;
+      if (activeToolConn) setToolConnection(activeToolConn);
     }).catch(() => {});
     return () => { current = false; };
   }, [hasSettings, study, report]);
@@ -44,12 +56,25 @@ export function useTeacherAccess(settings: SettingsConfig | null, lang: Lang) {
     setPrompt(role);
     return false;
   }, [settings, report, lang]);
+
   return useMemo(() => {
     const teacher = teacherStatus(settings, report, lang, 'reasoning');
+    const connection = deriveTeacherConnection(
+      settings,
+      report,
+      'reasoning',
+      settings?.connection ?? toolConnection,
+    );
     return {
-      ready: teacher.ready, configured: teacher.configured, destination: teacher.destination,
+      ready: teacher.ready,
+      configured: teacher.configured,
+      destination: settings?.reasoning_destination || teacher.destination,
+      connection,
       status: (lang === 'zh' ? 'AI 老师' : 'AI teacher') + ' · ' + teacher.status,
-      prompt, request, open: () => setPrompt('reasoning'), dismiss: () => setPrompt(null),
+      prompt,
+      request,
+      open: () => setPrompt('reasoning'),
+      dismiss: () => setPrompt(null),
     };
-  }, [lang, settings, report, prompt, request]);
+  }, [lang, settings, report, toolConnection, prompt, request]);
 }

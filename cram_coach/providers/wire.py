@@ -32,6 +32,7 @@ _ERROR_CODES = {
     "Quota exhausted": "quota",
     "HTTP 402": "quota",
     "CLI timeout": "timeout",
+    "CLI queue timeout": "queue_timeout",
     "Request timeout": "timeout",
     "HTTP 408": "timeout",
     "HTTP 504": "timeout",
@@ -72,6 +73,7 @@ class Failed(Exception):
     def __init__(self, message, *, code=None):
         super().__init__(message)
         self.code = code or error_code(message)
+        self.details = ""
 
     def diagnostic(self):
         message = str(self)
@@ -296,6 +298,28 @@ class AnswerStream:
         self.final = False
         self.seen = False
         self.model = ""
+        # Item updates are replaceable snapshots. Text deltas remain live.
+        self.items = {}
+        self.completed = set()
+        self.sent = set()
+        self.unclaimed = []
+
+    def _flush_items(self, final=False):
+        for key, text in self.items.items():
+            if key in self.sent:
+                continue
+            if not final and key not in self.completed:
+                break
+            # Some runners emit unkeyed text deltas before a keyed snapshot.
+            # Only reconcile against those deltas, never against other items.
+            prior = "".join(self.unclaimed)
+            self.unclaimed.clear()
+            if prior and text.startswith(prior):
+                text = text[len(prior):]
+            elif prior.startswith(text):
+                text = ""
+            self._append(text)
+            self.sent.add(key)
 
     def feed(self, data):
         lines = self.terminal.feed(data).split("\n")
@@ -306,6 +330,12 @@ class AnswerStream:
             if self.confirmed:
                 return
         self.partial.append(lines[-1])
+        # A print runner can flush a complete object before its newline, and
+        # sometimes keeps the pipe open after the final object. Never wait for
+        # process exit to deliver a complete frame, or parse an incomplete one.
+        if self.name == "agy" and lines[-1].rstrip().endswith("}"):
+            if self._frame("".join(self.partial)):
+                self.partial.clear()
 
     def _append(self, text, snapshot=False):
         if not text:
@@ -348,6 +378,10 @@ class AnswerStream:
         if not isinstance(packet, dict):
             return
         self.seen = True
+        self._packet(packet)
+        return True
+
+    def _packet(self, packet):
         _check_status(packet)
         if packet.get("role") not in (None, "assistant", "model"):
             return
@@ -376,15 +410,22 @@ class AnswerStream:
             # AGY print mode emits a separate step_update for each fragment,
             # including a possible last newline alongside duration/usage.
             # The same field also occurs on tool and reasoning steps.
-            step = packet.get("step_update")
+            step = packet.get("step_update") or packet.get("stepUpdate")
             if (
-                kind == "step_update" and isinstance(step, dict)
-                and step.get("step_type") == "agent_response"
+                kind in ("step_update", "stepUpdate") and isinstance(step, dict)
+                and (step.get("step_type") or step.get("stepType")) == "agent_response"
                 and step.get("role") in (None, "assistant", "model")
             ):
                 _check_status(step)
-                self._append(_text(step.get("text_delta")))
-            return
+                self._append(_text(step.get("text_delta") or step.get("textDelta")))
+                return
+            # Some wrappers emit assistant messages or typed text frames.
+            # Generic text, progress, tools and reasoning are never answers.
+            if kind not in ("assistant", "message", "assistant_delta") and not (
+                kind in ("text", "text_delta", "delta")
+                and packet.get("role") in ("assistant", "model")
+            ):
+                return
         for key in ("message", "result", "delta"):
             _check_status(packet.get(key))
         if self.connection_probe:
@@ -399,6 +440,7 @@ class AnswerStream:
                 ):
                     return
         if kind == "result":
+            self._flush_items(final=True)
             result = packet.get("result")
             if isinstance(result, dict) and str(
                 result.get("status", "success")
@@ -406,8 +448,11 @@ class AnswerStream:
                 raise failure(result)
             if self.name == "agy":
                 # Only the response field can contain an AGY assistant answer.
-                response = result.get("response") if isinstance(result, dict) else None
-                text = response if isinstance(response, str) else ""
+                text = (
+                    _text(result.get("response"))
+                    if isinstance(result, dict) and result.get("role") in (None, "assistant", "model")
+                    else ""
+                )
             else:
                 text = _text(result)
             self._append(text, snapshot=True)
@@ -420,7 +465,16 @@ class AnswerStream:
                 and item.get("phase") in (None, "final_answer")
             ):
                 _check_status(item)
-                self._append(_text(item), snapshot=True)
+                key = item.get("id")
+                if isinstance(key, (str, int)) and key != "" and not self.connection_probe:
+                    if key not in self.sent:
+                        self.items[key] = _text(item) or self.items.get(key, "")
+                        if kind == "item.completed":
+                            self.completed.add(key)
+                            self._flush_items()
+                else:
+                    self._append(_text(item), snapshot=True)
+                    self.unclaimed.clear()
         elif kind in (
             "content_block_delta",
             "response.output_text.delta",
@@ -431,11 +485,9 @@ class AnswerStream:
             "delta",
             "text",
         ):
-            self._append(
-                _text(
-                    packet.get("delta") or packet.get("text") or packet.get("content")
-                )
-            )
+            delta = _text(packet.get("delta") or packet.get("text") or packet.get("content"))
+            self.unclaimed.append(delta)
+            self._append(delta)
         elif kind in ("assistant", "message"):
             message = packet.get("message") or packet.get("content")
             if kind == "message" and not (
@@ -457,6 +509,7 @@ class AnswerStream:
             self.partial.clear()
         if self.confirmed:
             return self.pieces[0]
+        self._flush_items(final=True)
         answer = "".join(self.pieces)
         if not answer.strip():
             raise Failed("Invalid CLI response")

@@ -29,7 +29,7 @@ function verificationOutcome(outcome: string, zh: boolean) {
     passed: ['已通过', 'Passed'],
     miss: ['待巩固', 'Needs practice'],
     skipped: ['已跳过', 'Skipped'],
-    assisted: ['参阅作答', 'Assisted'],
+    assisted: ['参阅作答 · 待核', 'Assisted · pending verification'],
     uncertain: ['不确定', 'Uncertain'],
     start_unverified: ['起步待核对', 'Start unverified'],
     self_report: ['自行标记', 'Flagged by you'],
@@ -54,7 +54,7 @@ export function RemediationPanel({
 
   // Inline single-item direct verification from remediation queue
   type RemediationDraft = typeof emptyAnswer & { check: VerificationCheck; item: RemediationItem };
-  const [draft, saveDraft] = useVerificationDraft<RemediationDraft>(['remediation', scopeId || course]);
+  const [draft, saveDraft, expire, expired] = useVerificationDraft<RemediationDraft>(['remediation', scopeId || course]);
   const activeCheck = draft?.check;
   const activeItem = draft?.item;
   const { answer, uncertain, guessed, closedBook } = draft ?? emptyAnswer;
@@ -116,7 +116,7 @@ export function RemediationPanel({
       void load();
     } catch (err) {
       if (isUnusableVerification(err)) {
-        saveDraft(null);
+        expire(activeCheck.stem, answer);
         toast.info(zh ? '此核验题已提交或已更新，可以重新取题。' : 'This check was already submitted or updated. You can draw another item.');
         void load();
       } else toast.error(err instanceof Error ? err.message : String(err));
@@ -163,6 +163,10 @@ export function RemediationPanel({
         </div>
       )}
 
+      {!activeCheck && expired.length > 0 && <details className="study-details">
+        <summary>{zh ? '已失效核验的本地草稿' : 'Local drafts for expired checks'}</summary>
+        <p className="whitespace-pre-wrap">{expired.join('\n\n')}</p>
+      </details>}
       {activeCheck && activeItem && (
         <div className="tb-quiz-stage study-prose" data-testid="remediation-verify-box">
           <div className="study-between">
@@ -281,7 +285,7 @@ export function BlindTestPanel({
     firstStepConfirmed: boolean;
   };
   const emptyStep = { ...emptyAnswer, firstStep: '', firstStepConfirmed: false };
-  const [draft, saveDraft] = useVerificationDraft<BlindDraft>(['blind', scopeId || course]);
+  const [draft, saveDraft, expire, expired] = useVerificationDraft<BlindDraft>(['blind', scopeId || course]);
   const { items, idx, results, firstStep, firstStepConfirmed, answer, uncertain, guessed, closedBook } =
     draft ?? { ...emptyStep, items: [], idx: 0, results: [] };
   const amend = (fields: Partial<BlindDraft>) => saveDraft(previous => previous && { ...previous, ...fields });
@@ -333,7 +337,8 @@ export function BlindTestPanel({
       onProgress?.();
     } catch (err) {
       if (isUnusableVerification(err)) {
-        amend({ ...emptyStep, idx: idx + 1 });
+        const remaining = items.filter((_, i) => i !== idx);
+        expire(current.stem, answer, firstStep, { ...emptyStep, items: remaining, idx, results });
         toast.info(zh ? '此题已提交或来源已更新，已进入下一题。' : 'This item was submitted or its source changed. Moved to the next item.');
       } else toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -377,6 +382,10 @@ export function BlindTestPanel({
         </p>
       )}
 
+      {!current && expired.length > 0 && <details className="study-details">
+        <summary>{zh ? '已失效核验的本地草稿' : 'Local drafts for expired checks'}</summary>
+        <p className="whitespace-pre-wrap">{expired.join('\n\n')}</p>
+      </details>}
       {!current && !finished && !reason && !loading && (
         <NaiWaReviewEmpty pose="desk"
           title={zh ? '先找线索，再动笔' : 'Start with a clue'}

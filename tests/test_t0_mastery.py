@@ -443,7 +443,7 @@ def test_invalid_history_time_never_clears_red(db, caplog):
     assert db.execute("SELECT count(*) FROM t0_events").fetchone()[0] == 3
 
 
-def test_unverified_flip_breaks_independent_pair_but_retains_its_fsrs_grade(db):
+def test_unverified_flip_breaks_independent_pair_and_caps_its_fsrs_grade(db):
     start = datetime.now(UTC) - timedelta(days=1)
     card = srs.record(db, "Atlas", 4, 4, 1, reviewed_at=start)
     mastery.record(db, "Atlas", 4, False, {}, now=start)
@@ -458,7 +458,7 @@ def test_unverified_flip_breaks_independent_pair_but_retains_its_fsrs_grade(db):
         db.execute(
             "SELECT rating FROM review_logs ORDER BY id DESC LIMIT 1"
         ).fetchone()[0]
-        == 4
+        == srs.RATINGS[1].value
     )
     mastery.record(db, "Atlas", 4, True, {}, now=start + timedelta(hours=5, minutes=1))
     assert mastery.progress(db, "Atlas")["red_card"] == 1

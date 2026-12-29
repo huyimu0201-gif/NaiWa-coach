@@ -82,7 +82,7 @@ describe('model discovery and draft connections', () => {
     const refresh = await startDoctorJob({}, {}, target.discovery);
     refresh.close();
     expect(calls).toEqual([
-      { action: 'start', task: 'test', role: 'core', draft: {
+      { action: 'start', operation_id: expect.stringMatching(/^[a-f0-9]{32}$/), task: 'test', role: 'core', draft: {
         core: 'agy', core_model: 'account-agent:low', core_effort: 'low', agy_path: draft.agy_path, timeout: 90,
       } },
       { action: 'doctor', provider: 'agy', draft: { agy_path: draft.agy_path } },

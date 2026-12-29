@@ -7,7 +7,7 @@ import json
 import re
 import string
 
-from . import course_cache, drill_filters, mastery
+from . import conversation, course_cache, drill_filters, learning_evidence, mastery, memory
 
 
 def markdown(text):
@@ -44,17 +44,12 @@ def _dependencies(rows):
     return deps, tuple(TopologicalSorter(deps).static_order())
 
 
-def _weaknesses(db, course):
-    """Read direct evidence, even before a learner has created any L2 notes."""
+def _weaknesses(db, course, rows, states, missed):
+    """One set of weak topics for badges, prerequisite ranking and review."""
     counts = defaultdict(
         lambda: dict(memory_count=0, t0_red=0, review_red=0, fsrs_lapses=0)
     )
-    for cid, n in db.execute(
-        """SELECT concept_id,sum(count) FROM memories
-        WHERE course=? AND layer='L2' AND mastered=0 AND count>0
-          AND concept_id IS NOT NULL GROUP BY concept_id""",
-        (course,),
-    ):
+    for cid, n in memory.weakness_counts(db, course):
         counts[cid]["memory_count"] = n
     # Do not implicate every topic on a shared page when there is no explicit
     # owner. An assigned question or a unique active page link is required.
@@ -90,6 +85,17 @@ def _weaknesses(db, course):
         (course,),
     ):
         counts[cid].update(fsrs_lapses=lapses, review_red=red)
+    for cid in missed:
+        counts[cid]["missed"] = 1
+    for row in rows:
+        cid, level = row["id"], row["mastery_level"]
+        state = states.get(cid, learning_evidence.EMPTY_STATE)
+        if state["verified_mastery"]:
+            counts.pop(cid, None)
+        elif state["in_remediation"]:
+            counts[cid]["remediation"] = 1
+        elif (level is not None and level <= 2) or (level is None and row["mastery"] == 1):
+            counts[cid]["low_mastery"] = 1
     return counts
 
 
@@ -107,26 +113,26 @@ def _chains(db, course, rows=None, topology=None, *, counts=None):
     Keep one longest witness per root and target. A diamond must not multiply
     missed points. Unknown mastery is not evidence of a weak prerequisite.
     """
-    if counts is None:
-        counts = _weaknesses(db, course)
-    if not counts:
-        return []
     if rows is None:
         rows = _rows(db, course)
+    if counts is None:
+        from .graph_trace import mistake_topics
+
+        counts = _weaknesses(db, course, rows, learning_evidence.states(db, course),
+                             mistake_topics(db, course))
+    if not counts:
+        return []
     nodes = {r["id"]: r for r in rows}
     deps, order = topology or _dependencies(rows)
     origins = {}
     groups = {}
     for cid in order:
-        row = nodes[cid]
         options = origins[cid] = {}
         for parent in deps[cid]:
             for root, (distance, _) in origins[parent].items():
                 if root not in options or distance + 1 > options[root][0]:
                     options[root] = (distance + 1, parent)
-        level = row["mastery_level"]
-        low = level <= 2 if level is not None else row["mastery"] == 1
-        if not options and (cid in counts or low):
+        if not options and cid in counts:
             options[cid] = (0, None)
         if cid not in counts:
             continue
@@ -151,7 +157,7 @@ def _chains(db, course, rows=None, topology=None, *, counts=None):
             # an L2 note. Report each signal, aggregate a conservative count.
             info["count"] += max(counts[cid].values())
             for signal, amount in counts[cid].items():
-                info[signal] += amount
+                info[signal] = info.get(signal, 0) + amount
             info["affected"] += 1
             if info["depth"] < distance:
                 info.update(depth=distance, end=cid)
@@ -170,18 +176,20 @@ def _chains(db, course, rows=None, topology=None, *, counts=None):
     return ranked
 
 
-def graph(db, course, args=None):
+def graph(db, course, args=None, *, structure_only=False):
     from .graph_trace import mistake_topics, trace
     from .study_cards import scope
 
     args = args or {}
     rows = _rows(db, course)
     topology = _dependencies(rows)
-    counts = _weaknesses(db, course)
+    missed = mistake_topics(db, course)
+    states = learning_evidence.states(db, course)
+    counts = _weaknesses(db, course, rows, states, missed)
     scope_id = scope(db, course)
     if mastery.flag(args, "trace"):
-        return trace(db, course, args, scope_id, rows, topology, counts)
-    missed = set(mistake_topics(db, course))
+        return trace(db, course, args, scope_id, rows, topology, counts, missed)
+    discussions = {} if structure_only else conversation.summaries(db, course, scope_id)
     deps, _ = topology
     sessions = {
         cid: (step, bool(completed))
@@ -204,9 +212,6 @@ def graph(db, course, args=None):
         )
     )
     nodes, edges = [], []
-    from . import learning_evidence
-
-    states = learning_evidence.states(db, course)
     chapters = defaultdict(list)
     lines = ["flowchart TD"]
     for row in rows:
@@ -218,17 +223,14 @@ def graph(db, course, args=None):
         status = "learning"
         signals = counts.get(cid, {})
         state = states.get(cid, learning_evidence.EMPTY_STATE)
-        if state["in_remediation"] or signals.get("t0_red") or signals.get("review_red"):
-            status = "weak"
-        elif state["verified_mastery"]:
+        if state.get("pending_verification"):
+            level = min(level, 4)
+        if state["verified_mastery"]:
             status = "mastered"
-        elif cid in missed:
+        elif signals:
             status = "weak"
-        elif level <= 2:
-            if row["mastery_level"] is not None or level:
-                status = "weak"
-            elif not step:
-                status = "unstarted"
+        elif not level and not step:
+            status = "unstarted"
         nodes.append(
             dict(
                 id=cid,
@@ -244,12 +246,17 @@ def graph(db, course, args=None):
                 review_red=signals.get("review_red", 0),
                 fsrs_lapses=signals.get("fsrs_lapses", 0),
                 status=status,
+                **discussions.get(cid, conversation.empty(scope_id, cid)),
                 **state,
             )
         )
         edges.extend(dict(source=p, target=cid) for p in deps[cid])
+        if structure_only:
+            continue
         lines.append(f'  n{cid}["{mermaid_label(row["title"])}"]')
         chapters[row["chapter"]].append(row["title"])
+    if structure_only:
+        return dict(scope_id=scope_id, nodes=nodes, edges=edges)
     lines.extend(f"  n{e['source']} --> n{e['target']}" for e in edges)
     mind = ["# " + markdown(course)]
     for chapter, titles in chapters.items():

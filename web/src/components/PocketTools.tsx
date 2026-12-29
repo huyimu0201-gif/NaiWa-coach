@@ -61,7 +61,7 @@ async function downloadEvents() {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export function PocketDevice({ lang, theme, onTheme, onToggleLang, onExit, ready, snapshot, pending, held, paused }: {
+export function PocketDevice({ lang, theme, onTheme, onToggleLang, onExit, ready, snapshot, pendingLabel, onUndo, held, paused }: {
   lang: Lang;
   theme?: ThemeName;
   onTheme?: (theme: ThemeName) => void;
@@ -69,7 +69,8 @@ export function PocketDevice({ lang, theme, onTheme, onToggleLang, onExit, ready
   onExit: () => void;
   ready: boolean;
   snapshot?: MobileSnapshot;
-  pending: number;
+  pendingLabel: string;
+  onUndo?: () => Promise<void>;
   held: number;
   paused: number;
 }) {
@@ -82,7 +83,11 @@ export function PocketDevice({ lang, theme, onTheme, onToggleLang, onExit, ready
         'Your text stays here. Only item IDs, ratings, assistance, confidence, timing and time zone are synced.'}</p>
       <p>{zh ? '回到同一局域网，打开本页即可补交。手动同步会立即提交，已发送的评分无法在手机上撤销。' :
         'Open this page on the same network to resume sync. Manual sync sends immediately. Sent ratings cannot be undone here.'}</p>
-      <p className="pocket-detail">{zh ? '待同步' : 'Pending'} <strong>{pending}</strong></p>
+      <p className="pocket-detail" data-testid="pocket-device-pending">{pendingLabel}</p>
+      <p>{zh ? '手动同步会提交此设备所有未锁定课程的待发评分。' : 'Manual sync submits pending ratings for all unlocked courses on this device.'}</p>
+      {onUndo && <button type="button" className="pocket-secondary" onClick={() => void onUndo()}>
+        {zh ? '撤销本课最近一条待发评分' : 'Undo last unsent rating in this course'}
+      </button>}
       {snapshot && <p className="pocket-detail">
         {zh ? '复习包更新时间' : 'Saved'} <strong>{new Date(snapshot.generated_at).toLocaleString(zh ? 'zh-CN' : 'en', {
           dateStyle: 'medium', timeStyle: 'short',

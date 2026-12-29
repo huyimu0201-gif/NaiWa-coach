@@ -81,8 +81,8 @@ def _mistakes(db, course):
 def sheet_pitfalls(items, en=False):
     result = {}
     for item in items:
-        cite = item["cite"]
-        stem = " ".join(hygiene.without_citations(hygiene.clean(item["stem"])).split())
+        cite = hygiene.sheet_text(item["cite"], keep_filename=True)
+        stem = hygiene.sheet_text(item["stem"])
         if hygiene.empty_page(stem) or not hygiene.balanced(stem):
             stem = hygiene.LOW_CONFIDENCE if not en else "Check the source page"
         fingerprint = (hygiene.key(stem), hygiene.key(cite))
@@ -96,7 +96,7 @@ def sheet_pitfalls(items, en=False):
             }.values())
             continue
         tag = _TAG_ALIASES.get(item["tag"], item["tag"])
-        correction = hygiene.without_citations(hygiene.clean(item["correction"]))
+        correction = hygiene.sheet_text(item["correction"])
         if hygiene.empty_page(correction) or not hygiene.balanced(correction):
             correction = ""
         result[fingerprint] = dict(
@@ -108,32 +108,47 @@ def sheet_pitfalls(items, en=False):
     return list(result.values())
 
 
-def print_sheet(db, course, *, reindex=True, en=False):
+def print_sheet(db, course, *, reindex=True, en=False, pool=None):
+    from . import source_refs
     from .mock_exam import cheatsheet_entries
     from .verification import Pool
 
     if reindex:
         outline.index(db, course)
-    pool = Pool(db, course)
+    pool = pool or Pool(db, course)
+
+    def source(item, quote):
+        # The print projection is clean text. Raw markup, paths and metadata
+        # belong only in the source reader after it verifies this reference.
+        reference = source_refs.bind(
+            db, course, dict(page_id=item.get("page_id"), quote=quote), pool=pool
+        )
+        return {
+            key: reference.get(key)
+            for key in ("file_id", "page_id", "source_revision", "span", "verified")
+        }
+
     topics, formulas, seen = {}, [], set()
     for row in db.execute(
         """
-        SELECT p.id page_id,p.filename,p.num,p.anchor,p.body,c.id concept_id,c.chapter,c.title
+        SELECT p.id page_id,p.filename,p.num,p.anchor,p.body,p.ocr,c.id concept_id,c.chapter,c.title
         FROM concepts c JOIN concept_pages cp ON cp.concept_id=c.id
         JOIN active_pages p ON p.id=cp.page_id AND p.course=c.course
         WHERE c.course=? AND c.active ORDER BY c.stars DESC,c.id,cp.position""",
         (course,),
     ):
         cid, pid = row["concept_id"], row["page_id"]
+        if hygiene.page_state(row["body"], ocr=row["ocr"]) not in ("text", "low_density"):
+            continue
         row = pool.sanitize(db, [dict(row, id=pid)])[0]
-        cite = citation(row)
-        anchor = hygiene.without_citations(hygiene.clean(row["anchor"]))
+        cite = hygiene.sheet_text(citation(row), keep_filename=True)
+        anchor = hygiene.sheet_text(row["anchor"])
         if hygiene.empty_page(anchor) or not hygiene.balanced(anchor):
             anchor = ""
         base = dict(
             concept_id=cid,
-            chapter=hygiene.clean(row["chapter"]),
-            title=hygiene.without_citations(hygiene.clean(row["title"])),
+            chapter=hygiene.sheet_text(row["chapter"]),
+            title=hygiene.sheet_text(row["title"]),
             page_id=pid,
             cite=cite,
             anchor=anchor,
@@ -143,9 +158,9 @@ def print_sheet(db, course, *, reindex=True, en=False):
         if papers.sealed(db, pid):
             continue
         for line in [anchor, *hygiene.clean(row["body"]).splitlines()]:
-            line = hygiene.without_citations(line)
+            line = hygiene.sheet_text(line)
             text = re.sub(r"^(?:Anchor|公式)\s*[:：]\s*", "", line.strip(), flags=re.I)
-            fingerprint = (hygiene.key(text), hygiene.key(cite))
+            fingerprint = hygiene.key(text)
             if (
                 not 2 <= len(text) <= 240
                 or not _FORMULA.search(text)
@@ -156,10 +171,10 @@ def print_sheet(db, course, *, reindex=True, en=False):
             ):
                 continue
             seen.add(fingerprint)
-            formulas.append(dict(base, formula=text))
+            formulas.append(dict(base, formula=text, source=source(base, text)))
     # Prefer pairs sharing notation, backed by different chapters. Bound the
     # candidate pool so the work stays linear for very large courses.
-    matrix, by_token, chapters = [], defaultdict(list), {}
+    matrix, by_token = [], defaultdict(list)
     for item in topics.values():
         terms = set(_SYMBOL.findall((item["anchor"] or "") + " " + item["title"]))
         matches = {}
@@ -171,13 +186,10 @@ def print_sheet(db, course, *, reindex=True, en=False):
                     ) + [term]
             if len(by_token[term]) < 8:
                 by_token[term].append(item)
-        previous = next(
-            (x for name, x in chapters.items() if name != item["chapter"]), None
-        )
-        chapters.setdefault(item["chapter"], item)
-        if matches:
-            previous = topics[max(matches, key=lambda k: len(matches[k]))]
-        if previous and previous["anchor"] != item["anchor"]:
+        if not matches:
+            continue
+        previous = topics[max(matches, key=lambda k: len(matches[k]))]
+        if previous["anchor"] != item["anchor"] and previous["title"] != item["title"]:
             matrix.append(
                 dict(
                     left=previous,
@@ -187,11 +199,18 @@ def print_sheet(db, course, *, reindex=True, en=False):
             )
         if len(matrix) >= 24:
             break
+    pitfalls = sheet_pitfalls([*_mistakes(db, course), *cheatsheet_entries(db, course)], en)[:50]
+    for item in pitfalls:
+        item["source"] = source(item, item["stem"])
+    for pair in matrix:
+        for entry in (pair["left"], pair["right"]):
+            if "source" not in entry:
+                entry["source"] = source(entry, entry["anchor"] or entry["title"])
     return dict(
         print_layout=dict(paper="A4", columns=3, margin_mm=8),
         formulas=formulas,
         confusion_matrix=matrix,
-        pitfalls=sheet_pitfalls([*_mistakes(db, course), *cheatsheet_entries(db, course)], en)[:50],
+        pitfalls=pitfalls,
     )
 
 

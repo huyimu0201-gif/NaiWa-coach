@@ -5,10 +5,12 @@ import {
 } from 'lucide-react';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { PrismProgressBar } from '@/components/ui/PrismPrimitives';
+import type { TeacherConnection } from '@/lib/api';
 import type { Lang } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
 import { formatClock } from '@/lib/utils';
 import { stageLabel } from '@/lib/i18n';
+import { progressLabel } from '@/lib/jobLifecycle';
 
 type Props = {
   lang: Lang;
@@ -16,6 +18,7 @@ type Props = {
   live?: boolean;
   model?: string;
   modelReady?: boolean;
+  connection?: TeacherConnection | null;
   hasCourse?: boolean;
   courseName?: string;
   due: number;
@@ -73,36 +76,87 @@ function useJobHeaders() {
   return useSyncExternalStore(jobs.subscribe, snapshot, snapshot);
 }
 
-function useActivityFlash(due: number, model?: string) {
-  const previous = useRef({ due: 0, model });
+function useDueFlash(due: number) {
+  const previous = useRef(due);
   const timer = useRef<number | undefined>(undefined);
-  const [flash, setFlash] = useState<'due' | 'model' | null>(null);
+  const [flash, setFlash] = useState(false);
   useEffect(() => {
-    const initial = previous.current;
-    previous.current = { due, model };
-    const changed = initial.model && model && initial.model !== model ? 'model'
-      : due > initial.due ? 'due' : null;
-    if (!changed) return;
+    const prev = previous.current;
+    previous.current = due;
+    if (due <= prev) return;
     window.clearTimeout(timer.current);
-    setFlash(changed);
-    timer.current = window.setTimeout(() => setFlash(null), 3800);
-  }, [due, model]);
+    setFlash(true);
+    timer.current = window.setTimeout(() => setFlash(false), 3600);
+  }, [due]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return flash;
 }
 
-function conciseModelLabel(model?: string, ready?: boolean, zh = true): string {
-  if (!model) return ready ? (zh ? '模型就绪' : 'Ready') : (zh ? 'AI 尚未连接' : 'AI not connected');
-  const trimmed = model.trim();
-  const tail = trimmed.split(' · ').at(-1)?.trim() || trimmed;
-  if (!ready && /未连接|离线|仅使用本地|not connected|offline/i.test(trimmed)) {
-    return zh ? 'AI 尚未连接' : 'AI not connected';
+/**
+ * Honest connection status summary inside the expanded cockpit (#100).
+ * Never collapses binary detection or reachability into a blanket "AI ready" claim.
+ */
+function honestPanelStatus(
+  connection: TeacherConnection | null | undefined,
+  model: string | undefined,
+  zh: boolean,
+): { text: string; tone: 'ok' | 'warn' | 'neutral' } {
+  if (connection) {
+    if (connection.turn_ready) {
+      return {
+        text: zh ? '最近已实际授课' : 'Verified on real turn',
+        tone: 'ok',
+      };
+    }
+    if (connection.last_error) {
+      return {
+        text: zh ? '最近连接存在异常' : 'Last connection failed',
+        tone: 'warn',
+      };
+    }
+    if (connection.protocol_ok) {
+      return {
+        text: zh ? '协议通过 · 尚未实测授课' : 'Protocol OK · Turn unverified',
+        tone: 'neutral',
+      };
+    }
+    if (connection.connection_reachable) {
+      return {
+        text: zh ? '连接可达 · 协议未验' : 'Reachable · Unverified',
+        tone: 'neutral',
+      };
+    }
+    if (connection.config_saved) {
+      return {
+        text: zh ? '配置已保存 · 待验证' : 'Config saved · Untested',
+        tone: 'neutral',
+      };
+    }
+    if (connection.binary_detected) {
+      return {
+        text: zh ? '仅检测到本机工具' : 'Local CLI detected only',
+        tone: 'neutral',
+      };
+    }
+    return {
+      text: zh ? '未配置外部 AI' : 'No external AI configured',
+      tone: 'neutral',
+    };
   }
-  return tail;
+  if (model?.startsWith('AI ')) {
+    return {
+      text: model.replace(/^AI 老师 · /, 'AI '),
+      tone: 'neutral',
+    };
+  }
+  return {
+    text: zh ? '长任务空闲' : 'No active jobs',
+    tone: 'neutral',
+  };
 }
 
 export function DynamicIsland({
-  lang, locked, live, model, modelReady, hasCourse, courseName, due, remediation,
+  lang, locked, live, model, connection, hasCourse, courseName, due, remediation,
   controller, onExam, onReview, onVision, onMaterials, onModel, open, toggle,
 }: Props) {
   const ui = useWorkspace();
@@ -110,59 +164,77 @@ export function DynamicIsland({
   const remaining = useStore(ui.clock.remaining);
   const jobs = useJobHeaders();
   const done = useStore(ui.completion);
-  const flash = useActivityFlash(due + remediation, model);
+  const dueFlash = useDueFlash(due + remediation);
   const { handlePauseJob, handleResumeJob, handleCancelJob, handleOfflineBridgeFromIsland } = controller;
-  const running = jobs.some(job => job.phase !== 'paused');
-  const visibleFlash = flash === 'due' && due + remediation === 0 ? null : flash;
-  const mood = locked ? 'exam' : visibleFlash === 'model' ? 'model' : running || live ? 'active' : jobs.length ? 'paused'
-    : done ? 'done' : visibleFlash ?? 'idle';
+
+  const runningJobs = jobs.filter(job => job.phase !== 'paused');
+  const running = runningJobs.length > 0;
+  const visibleDueFlash = dueFlash && due + remediation > 0;
+
+  // Strictly focused on active long-running jobs & calm optical presence (#100).
+  const mood = locked ? 'exam'
+    : running || live ? 'active'
+    : jobs.length ? 'paused'
+    : done ? 'done'
+    : visibleDueFlash ? 'due'
+    : 'idle';
+
   const apertureState: ApertureState =
     mood === 'active' ? 'active'
       : mood === 'exam' ? 'exam'
         : mood === 'paused' || mood === 'due' ? 'warn'
-          : mood === 'done' || mood === 'model' ? 'done'
+          : mood === 'done' ? 'done'
             : 'idle';
-  const beamState = mood === 'active' ? 'running' : mood === 'paused' ? 'paused' : 'idle';
-  const isModelOnline = modelReady === true;
-  const shortModel = conciseModelLabel(model, isModelOnline, zh);
 
+  const beamState = mood === 'active' ? 'running' : mood === 'paused' ? 'paused' : 'idle';
   const idleLabel = zh ? '奶蛙引擎' : 'NaiWa Engine';
+
   const status = locked ? (zh ? '闭卷进行中' : 'Exam in progress')
-    : mood === 'model' ? (zh ? 'AI 老师已切换' : 'AI teacher updated')
-    : live ? (zh ? '正在板书讲解' : 'Teaching live')
-    : jobs.length > 1 ? (zh ? jobs.length + ' 项后台任务' : jobs.length + ' background jobs')
+    : live ? (zh ? '正在讲解' : 'Teaching live')
+    : jobs.length > 1 ? (zh ? `${jobs.length} 项后台任务` : `${jobs.length} background jobs`)
     : jobs[0] ? jobs[0].label
     : done ? (done.kind === 'set' ? (zh ? '本组完成' : 'Set complete') : (zh ? '已完成' : 'Completed'))
-    : visibleFlash === 'due' ? (zh ? due + remediation + ' 项待复习' : due + remediation === 1 ? '1 review due' : due + remediation + ' reviews due')
+    : visibleDueFlash ? (zh ? `${due + remediation} 项待复习` : due + remediation === 1 ? '1 review due' : `${due + remediation} reviews due`)
     : idleLabel;
 
-  const headline = open && mood === 'idle' ? (zh ? '引擎控制台' : 'Engine cockpit') : status;
-  const subline = mood === 'model' && model ? shortModel
-    : mood === 'active' && live ? (isModelOnline ? shortModel : (zh ? '实时板书' : 'Live notes'))
-    : mood === 'active' && jobs[0] ? (
-      jobs[0].progress && jobs[0].progress.total > 0
-        ? `${jobs[0].progress.current} / ${jobs[0].progress.total}`
-        : (jobs[0].progress?.stage || jobs[0].stage)
-          ? stageLabel((jobs[0].progress?.stage || jobs[0].stage) as string, lang)
-          : (zh ? '处理中' : 'Running')
+  const headline = open && mood === 'idle' ? (zh ? '长任务中心' : 'Activity center') : status;
+
+  // Keep collapsed subline honest & job-centric; never impersonate a connection dot.
+  const subline = mood === 'active' && live ? (zh ? '流式生成中' : 'Streaming response')
+    : (mood === 'active' || mood === 'paused') && jobs[0] ? (
+      jobs[0].phase === 'paused'
+        ? (zh ? '已暂停' : 'Paused')
+        : jobs[0].progress && jobs[0].progress.total > 0
+          ? `${jobs[0].progress.current} / ${jobs[0].progress.total}`
+          : (jobs[0].progress?.stage || jobs[0].stage)
+            ? stageLabel((jobs[0].progress?.stage || jobs[0].stage) as string, lang)
+            : (zh ? '处理中' : 'Running')
     )
     : mood === 'idle' ? (
-      isModelOnline
-        ? shortModel
-        : hasCourse ? (zh ? '离线讲义可用' : 'Local notes ready') : shortModel
+      hasCourse ? (zh ? '离线讲义可用' : 'Courseware ready') : (zh ? '静默待命' : 'Idle')
     )
     : undefined;
 
-  const statusTag = locked ? (zh ? '闭卷锁屏中' : 'Closed exam')
-    : live ? (zh ? 'AI 讲解中' : 'Teaching live')
-    : mood === 'paused' ? (zh ? '任务已暂停' : 'Paused')
-    : isModelOnline ? (zh ? 'AI 已就绪' : 'AI ready')
-    : model?.startsWith('AI ') ? model.replace(/^AI 老师 · /, 'AI ')
-    : (zh ? 'AI 尚未连接' : 'AI not connected');
+  const panelStatus = locked
+    ? { text: zh ? '闭卷锁屏中' : 'Closed exam', tone: 'warn' as const }
+    : live
+      ? { text: zh ? 'AI 讲解进行中' : 'Streaming turn', tone: 'ok' as const }
+      : jobs.length > 0
+        ? {
+            text: running
+              ? (zh ? `${runningJobs.length} 项长任务运行中` : `${runningJobs.length} active job(s)`)
+              : (zh ? '后台任务已暂停' : 'Background job paused'),
+            tone: running ? ('ok' as const) : ('warn' as const),
+          }
+        : honestPanelStatus(connection, model, zh);
 
   const courseCue = hasCourse
     ? (zh ? '离线讲义可用' : 'Courseware ready')
     : (zh ? '待导入课程' : 'No course open');
+
+  const routeSummary = connection?.provider
+    ? `${connection.provider}${connection.model ? ` · ${connection.model}` : ''}`
+    : (model || (zh ? '查看五态连接与模型路由' : 'View 5-state connection & routes'));
 
   return (
     <div
@@ -181,7 +253,7 @@ export function DynamicIsland({
         onClick={toggle}
         aria-expanded={open}
         aria-controls={open ? 'nw-island-panel' : undefined}
-        aria-label={jobs.length ? (zh ? '后台任务' : 'Background jobs') : (zh ? '奶蛙活动与模型状态' : 'NaiWa activity and model status')}
+        aria-label={jobs.length ? (zh ? '后台长任务' : 'Background jobs') : (zh ? '奶蛙引擎与后台任务' : 'NaiWa engine and background jobs')}
       >
         <OpticalAperture state={apertureState} size="md" testId="island-aperture" />
         <span
@@ -192,11 +264,11 @@ export function DynamicIsland({
           data-testid={mood === 'done' ? 'island-done-pill' : undefined}
         >
           <span key={headline}>{headline}</span>
-          {subline && <small title={model || subline}>{subline}</small>}
+          {subline && <small title={subline}>{subline}</small>}
         </span>
-        {mood === 'done' || mood === 'model' ? <Check aria-hidden />
+        {mood === 'done' ? <Check aria-hidden />
           : mood === 'active' ? <span className="nw-island-wave" aria-hidden><i /><i /><i /></span>
-          : <span className="nw-island-signal" data-online={isModelOnline} aria-hidden="true" />}
+          : null}
         <ChevronDown className="nw-island-chevron" aria-hidden />
       </button>
       {remaining !== null && (
@@ -215,17 +287,16 @@ export function DynamicIsland({
           id="nw-island-panel"
           className="nw-popover nw-jobs"
           data-testid="island-live-panel"
-          aria-label={zh ? '奶蛙 · 引擎控制台' : 'NaiWa · Engine cockpit'}
+          aria-label={zh ? '奶蛙 · 长任务中心' : 'NaiWa · Activity center'}
         >
           <div className="nw-island-status-bar">
-            <span className="nw-island-status-pill">
-              <span className="nw-island-status-dot" data-ready={isModelOnline || live} aria-hidden="true" />
-              {statusTag}
+            <span className="nw-island-status-pill" data-tone={panelStatus.tone}>
+              {panelStatus.text}
             </span>
             <span className="nw-island-course-cue" title={courseName || courseCue}>
               <BookOpenCheck size={13} aria-hidden />
               {jobs.length > 0
-                ? (zh ? `${jobs.length} 项任务运行中` : `${jobs.length} active job(s)`)
+                ? (zh ? `${jobs.length} 项任务` : `${jobs.length} job(s)`)
                 : courseCue}
             </span>
           </div>
@@ -237,7 +308,7 @@ export function DynamicIsland({
             <div className="nw-island-live">
               <OpticalAperture state="active" size="xs" />
               <div className="nw-island-live-copy">
-                <strong>{zh ? '正在实时生成本节板书' : 'Working on your lesson'}</strong>
+                <strong>{zh ? '正在实时生成本轮回复' : 'Streaming current turn'}</strong>
                 <PrismProgressBar value={65} max={100} tone="prism" thin indeterminate />
               </div>
             </div>
@@ -245,6 +316,12 @@ export function DynamicIsland({
           {jobs.map(job => {
             const id = job.jobId;
             const paused = job.phase === 'paused';
+            const phase = job.phase === 'starting' ? (zh ? '等待受理' : 'Awaiting receipt')
+              : job.phase === 'accepted' ? (zh ? '已受理' : 'Accepted')
+              : job.phase === 'pause_requested' ? (zh ? '等待暂停确认' : 'Pause requested')
+              : job.phase === 'cancel_requested' ? (zh ? '停止请求已收到，等待任务结束' : 'Stop requested, awaiting completion')
+              : job.phase === 'committing' ? (zh ? '正在保存结果' : 'Committing')
+              : paused ? (zh ? '已暂停' : 'Paused') : progressLabel(job.progress, lang);
             const stage = job.progress?.stage || job.stage;
             const hasTotal = Boolean(job.progress && job.progress.total > 0);
             const pct = hasTotal ? Math.round((job.progress!.current / job.progress!.total) * 100) : null;
@@ -253,7 +330,8 @@ export function DynamicIsland({
                 <strong>{job.label}</strong>
                 {pct !== null && <span className="nw-island-job-pct">{pct}%</span>}
               </div>
-              <p>{paused ? (zh ? '已暂停' : 'Paused') : stage && stageLabel(stage, lang)}
+              <p>{phase || (stage && stageLabel(stage, lang))}
+                {job.operationId && <span title={job.operationId}> · #{job.operationId.slice(0, 8)}</span>}
                 {hasTotal ? ' · ' + job.progress!.current + ' / ' + job.progress!.total : null}</p>
               <PrismProgressBar
                 value={hasTotal ? job.progress!.current : 40}
@@ -275,13 +353,13 @@ export function DynamicIsland({
           })}
           {!locked && (
             <div className="nw-island-links">
-              <button type="button" className="nw-island-model-btn" data-testid="island-model-switch" onClick={onModel} title={model}>
+              <button type="button" className="nw-island-model-btn" data-testid="island-model-switch" onClick={onModel} title={routeSummary}>
                 <Settings2 />
                 <span className="nw-island-model-meta">
-                  <small>{zh ? '当前 AI 老师与模型' : 'Active AI teacher & model'}</small>
-                  <span className="nw-island-model">{model || (zh ? '配置 AI 老师' : 'Configure AI teacher')}</span>
+                  <small>{zh ? 'AI 老师连接与路由' : 'AI teacher & routing'}</small>
+                  <span className="nw-island-model">{routeSummary}</span>
                 </span>
-                <span className="nw-island-switch-tag">{zh ? '切换模型' : 'Switch'}</span>
+                <span className="nw-island-switch-tag">{zh ? '设置' : 'Setup'}</span>
                 <ArrowRight />
               </button>
               {(onVision || onMaterials) && (
@@ -309,7 +387,11 @@ export function DynamicIsland({
             </div>
           )}
           {!locked && !live && !jobs.length && !due && !remediation && (
-            <p className="nw-island-footnote">{zh ? '板书流式讲解、识图解析与资料索引均在此实时汇总。' : 'Live teaching, vision solving, and indexing jobs appear here.'}</p>
+            <p className="nw-island-footnote">
+              {zh
+                ? '顶部仅汇总长任务（流式讲解、识图解析与资料索引）；下一条消息的实际模型与去向显示在输入框旁。'
+                : 'Long-running jobs appear here; the next turn’s actual model and destination appear beside the composer.'}
+            </p>
           )}
         </section>
       )}

@@ -6,7 +6,7 @@ from io import BytesIO
 import json
 from math import ceil, floor, isfinite
 
-from . import engine, media, papers
+from . import content_hygiene, engine, media, papers
 
 KINDS = ("excerpt", "occlusion")
 MAX_MASKS = 24
@@ -198,6 +198,14 @@ def create(db, course, args):
     mid, digest, masks = None, "", []
     if mode == "excerpt":
         answer = _text(args.get("back"), 12000)
+        body, ocr = db.execute(
+            "SELECT body,ocr FROM active_pages WHERE id=? AND course=?", (pid, course)
+        ).fetchone()
+        if (
+            content_hygiene.empty_page(content_hygiene.clean(answer))
+            or content_hygiene.page_state(body, ocr=ocr) not in ("text", "low_density")
+        ):
+            raise ValueError("请先核对原页文字，再保存摘录。")
     else:
         masks = _masks(args.get("masks"))
         mime, encoded = args.get("mime"), args.get("image")

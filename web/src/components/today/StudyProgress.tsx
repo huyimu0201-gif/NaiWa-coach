@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, ChevronDown, ChevronRight, ClipboardCheck, Flag, Flame, Route, Sparkles } from 'lucide-react';
+import { ArrowRight, Award, ChevronDown, ChevronRight, ClipboardCheck, Flag, Flame, RotateCcw, Route, Sparkles } from 'lucide-react';
 import { BADGE_ASSETS } from '@/lib/assets';
+import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { readSubmittedExams } from '@/lib/v5Helpers';
 import { playSound } from '@/lib/prismSound';
 import { percent } from '@/lib/today';
@@ -12,12 +13,13 @@ type Props = {
   streak?: number;
   lang: Lang;
   onSelectConcept: (conceptId: number) => void;
+  onResumeStudy?: (kind: 'review' | 'practice' | 'tutor', targetId: number) => void;
   onResumeExam: (id: number) => void;
   onOpenMock: () => void;
   onRunLens: (lensId: string, opts?: { conceptId?: number | null; topic?: string }) => void;
 };
 
-export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcept, onResumeExam, onOpenMock, onRunLens }: Props) {
+export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcept, onResumeStudy, onResumeExam, onOpenMock, onRunLens }: Props) {
   const zh = lang === 'zh';
   const { t0_mastery: t0, course, recommended, resume, red_count } = dashboard;
   const submitted = useMemo(() => readSubmittedExams(course), [course, resume]);
@@ -43,13 +45,23 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
   return <>
     <section className="nw-sheet nw-progress" data-testid="study-progress">
       <h2 className="nw-section-title">{zh ? '复习记录' : 'Review history'}</h2>
-      {!!streak && <p className="nw-streak"><Flame />{zh ? `连续复习 ${streak} 天` : `${streak}-day review streak`}</p>}
+      {!!streak && (
+        <p className="nw-streak" aria-label={zh ? `连续复习 ${streak} 天` : `${streak}-day review streak`}>
+          <Flame />
+          {zh ? <>连续复习 <NumberFlow value={streak} /> 天</> : <><NumberFlow value={streak} />-day review streak</>}
+        </p>
+      )}
       {!!t0.total && !!(t0.green || t0.red_card || t0.mastered) && <>
         <div className="nw-t0">
           <p>{t0.cram_24h_mode ? (zh ? 'T0 首次闭卷通过' : 'T0 passed once') : (zh ? 'T0 间隔复测通过' : 'T0 spaced retests passed')}
-            <strong>{t0.green} / {t0.total}</strong></p>
+            <strong><NumberFlowGroup><NumberFlow value={t0.green} /> / <NumberFlow value={t0.total} /></NumberFlowGroup></strong></p>
           <progress max={t0.total} value={t0.green} aria-label={zh ? 'T0 完成比例' : 'T0 progress'} />
-          <p>{percent(t0.pass_rate)}<span className={t0.red_card ? 'red' : ''}><Flag />{zh ? 'T0 红牌 ' : 'Red cards '}{t0.red_card}</span></p>
+          <p>
+            {t0.pass_rate != null && t0.pass_rate >= 0.005
+              ? <NumberFlow value={Math.round(t0.pass_rate * 100)} suffix="%" />
+              : percent(t0.pass_rate)}
+            <span className={t0.red_card ? 'red' : ''}><Flag />{zh ? 'T0 红牌 ' : 'Red cards '}<NumberFlow value={t0.red_card} /></span>
+          </p>
         </div>
         {cleared && <p className="nw-milestone" role="status"><span className="nw-coach-avatar" data-pose="cheer" aria-hidden="true" />
           {zh ? '本课 T0 红牌清零' : 'T0 red cards cleared'}</p>}
@@ -75,6 +87,13 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
         <button className="nw-link" onClick={() => onRunLens('explain_twice', { conceptId: recommended.concept_id, topic: recommended.title })}>
           {zh ? '换个角度讲解' : 'Explain another way'}</button>
       </div>}
+      {resume && onResumeStudy && (
+        <button type="button" className="nw-review-link" onClick={() => onResumeStudy(resume.kind, resume.target_id)}>
+          <RotateCcw />
+          <span>{zh ? '回到上次学习位置' : 'Return to last study session'}</span>
+          <ChevronRight />
+        </button>
+      )}
       {!dashboard.active_exam && <button className="nw-review-link" onClick={() => latest ? onResumeExam(latest.exam_id) : onOpenMock()}>
         <ClipboardCheck /><span>{latest ? (zh ? '最近一次模考' : 'Latest exam') : (zh ? '安排模拟考试' : 'Take a mock exam')}</span>
         {latest && <b>{latest.score ?? '—'} / {latest.total_points}</b>}<ChevronRight />

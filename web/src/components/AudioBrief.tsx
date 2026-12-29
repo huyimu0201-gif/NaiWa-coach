@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Download, FileText, Play, RefreshCw } from 'lucide-react';
+import { BookOpen, Download, FileText, Play, RefreshCw, X } from 'lucide-react';
 import { apiPost, triggerBlobDownload } from '@/lib/api';
 import type { Lang } from '@/lib/types';
 import { missingVoice, startBrief, type Brief, type Playback } from '@/lib/briefPlayer';
 import '@/styles/brief.css';
 
-type Source = 'course' | 'today';
+type Source = 'topic' | 'course' | 'today';
 type Props = {
   course: string;
   scope: string;
+  conceptId?: number | null;
+  conceptTitle?: string;
   lang: Lang;
+  onClose?: () => void;
   onOpenPage?: (id: number, cite?: string, quote?: string) => void;
 };
 
@@ -19,6 +22,21 @@ function save(brief: Brief, notes: boolean) {
   triggerBlobDownload(new Blob([body], { type }), notes ? 'audio_brief.md' : 'audio_brief.txt');
 }
 
+function stopLocalSpeech(player: ReturnType<typeof startBrief> | null) {
+  try {
+    player?.stop(true);
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function Player({ brief }: { brief: Brief }) {
   const zh = brief.lang === 'zh';
   const [missing, setMissing] = useState<Lang | undefined>(brief.lang);
@@ -26,17 +44,20 @@ function Player({ brief }: { brief: Brief }) {
   const [status, setStatus] = useState<Playback>({ phase: 'idle', index: -1 });
   const player = useRef<ReturnType<typeof startBrief> | null>(null);
   useEffect(() => {
-    const synth = window.speechSynthesis;
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
     const available = () => {
-      const unavailable = window.SpeechSynthesisUtterance ? missingVoice(synth, brief) : brief.lang;
-      if (unavailable) player.current?.stop(true);
+      const unavailable = typeof window !== 'undefined' && window.SpeechSynthesisUtterance
+        ? missingVoice(synth, brief)
+        : brief.lang;
+      if (unavailable) stopLocalSpeech(player.current);
       setMissing(unavailable);
     };
     available();
     synth?.addEventListener?.('voiceschanged', available);
     return () => {
       synth?.removeEventListener?.('voiceschanged', available);
-      player.current?.stop();
+      stopLocalSpeech(player.current);
+      player.current = null;
     };
   }, [brief]);
   const active = status.phase !== 'idle' && status.phase !== 'failed';
@@ -55,7 +76,10 @@ function Player({ brief }: { brief: Brief }) {
         {(!active || paused) && <Play />}
         {paused ? (zh ? '继续' : 'Resume') : active ? (zh ? '暂停' : 'Pause') : (zh ? '本地朗读' : 'Play locally')}
       </button>
-      {active && <button type="button" className="nw-btn" data-testid="brief-stop" onClick={() => player.current?.stop()}>
+      {active && <button type="button" className="nw-btn" data-testid="brief-stop" onClick={() => {
+        stopLocalSpeech(player.current);
+        setStatus({ phase: 'idle', index: -1 });
+      }}>
         {zh ? '结束' : 'Stop'}
       </button>}
     </div>}
@@ -69,10 +93,10 @@ function Player({ brief }: { brief: Brief }) {
             : 'No local ' + (missing === 'zh' ? 'Chinese' : 'English') + ' voice detected. Save the text for an offline reader.'}
     </p>
     <div className="nw-actions">
-      <button className="nw-btn" data-testid="brief-md" onClick={() => save(brief, true)}>
+      <button type="button" className="nw-btn" data-testid="brief-md" onClick={() => save(brief, true)}>
         <Download />{zh ? '脚本与出处' : 'Script & sources'}
       </button>
-      <button className="nw-btn" data-testid="brief-txt" onClick={() => save(brief, false)}>
+      <button type="button" className="nw-btn" data-testid="brief-txt" onClick={() => save(brief, false)}>
         <FileText />{zh ? '纯文本' : 'Plain text'}
       </button>
     </div>
@@ -90,7 +114,7 @@ function Script({ brief, onOpenPage }: { brief: Brief; onOpenPage: Props['onOpen
             <b>{String(index + 1).padStart(2, '0')}</b>
             {item.repeat && <span className="nw-chip muted">{zh ? '再回想' : 'Recall again'}</span>}
             {item.page_id && onOpenPage ? (
-              <button className="nw-btn quiet" data-testid="brief-source"
+              <button type="button" className="nw-btn quiet" data-testid="brief-source"
                 onClick={() => onOpenPage(item.page_id!, item.source, item.quote)}>
                 <BookOpen />{item.source}
               </button>
@@ -107,20 +131,38 @@ function Script({ brief, onOpenPage }: { brief: Brief; onOpenPage: Props['onOpen
   </div>;
 }
 
-export default function AudioBrief({ course, scope, lang, onOpenPage }: Props) {
+export default function AudioBrief({ course, scope, conceptId, conceptTitle, lang, onClose, onOpenPage }: Props) {
   const zh = lang === 'zh';
-  const [source, setSource] = useState<Source>('course');
+  const [source, setSource] = useState<Source>(conceptId ? 'topic' : 'course');
   const [brief, setBrief] = useState<Brief>();
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState(false);
+  const rootRef = useRef<HTMLElement>(null);
+
   useEffect(() => {
-    let stale = false;
-    apiPost<Brief>('audio_brief', { course, scope_id: scope, lang, source })
-      .then(result => { if (!stale) setBrief(result); })
-      .catch(() => { if (!stale) setError(true); });
-    return () => { stale = true; };
-  }, [course, scope, lang, source, retry]);
+    const controller = new AbortController();
+    setBrief(undefined);
+    setError(false);
+    apiPost<Brief>(
+      'audio_brief',
+      { course, scope_id: scope, lang, ...(source === 'topic' ? { source: 'course', concept_id: conceptId } : { source }) },
+      undefined,
+      controller.signal,
+    )
+      .then(result => { if (!controller.signal.aborted) setBrief(result); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => {
+      controller.abort();
+      stopLocalSpeech(null);
+    };
+  }, [course, scope, conceptId, lang, source, retry]);
+
+  useEffect(() => {
+    rootRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [course, conceptId]);
+
   function request(next: Source) {
+    stopLocalSpeech(null);
     setBrief(undefined);
     setError(false);
     setSource(next);
@@ -129,20 +171,32 @@ export default function AudioBrief({ course, scope, lang, onOpenPage }: Props) {
   const seconds = brief?.estimated_seconds || 0;
   const duration = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 
-  return <section data-keep-desktop className="nw-sheet nw-brief" data-testid="brief-panel" aria-labelledby="brief-title">
+  return <section ref={rootRef} data-keep-desktop className="nw-sheet nw-brief" data-testid="brief-panel" aria-labelledby="brief-title">
     <div className="nw-brief-controls">
       <div className="nw-brief-heading">
         <svg width="40" height="28" viewBox="0 0 40 28" aria-hidden="true">
           <path d="M2 11v6M8 7v14M14 3v22M20 9v10M26 1.5v25M32 7v14M38 11v6" stroke="currentColor" strokeLinecap="round" strokeWidth="2.5" />
         </svg>
         <h2 id="brief-title">{zh ? '通勤速听' : 'Audio brief'}</h2>
-        <button className="nw-icon" aria-label={zh ? '重新生成' : 'Regenerate'} onClick={() => request(source)} disabled={!error && !brief}>
+        <button type="button" className="nw-icon" aria-label={zh ? '重新生成' : 'Regenerate'} onClick={() => request(source)} disabled={!error && !brief}>
           <RefreshCw />
         </button>
+        {onClose && (
+          <button type="button" className="nw-icon" data-testid="brief-close" aria-label={zh ? '关闭速听' : 'Close audio brief'} onClick={() => {
+            stopLocalSpeech(null);
+            onClose();
+          }}>
+            <X />
+          </button>
+        )}
       </div>
-      <p className="nw-brief-course">{course}</p>
+      <p className="nw-brief-course">
+        {course}{source === 'topic' && conceptTitle ? ` · ${conceptTitle}` : ''}
+      </p>
       <div className="nw-segment" role="group" aria-label={zh ? '脚本范围' : 'Script selection'}>
-        {(['course', 'today'] as const).map(id => <button key={id} data-testid={'brief-' + id}
+        {conceptId && <button type="button" data-testid="brief-topic" aria-pressed={source === 'topic'}
+          onClick={() => { if (source !== 'topic') request('topic'); }}>{zh ? '本节' : 'Topic'}</button>}
+        {(['course', 'today'] as const).map(id => <button type="button" key={id} data-testid={'brief-' + id}
           aria-pressed={source === id} onClick={() => { if (source !== id) request(id); }}>
           {id === 'course' ? (zh ? '当前课程' : 'Course') : (zh ? '今日到期' : 'Due now')}
         </button>)}
@@ -153,7 +207,7 @@ export default function AudioBrief({ course, scope, lang, onOpenPage }: Props) {
           {zh ? '预计时长 · ' + brief.count + ' 个要点' : 'Estimated · ' + brief.count + ' topics'}
         </p>
         {seconds < 180 && <p className="nw-help">{zh ? '可朗读素材较少，已生成短版。' : 'Short edition based on the available material.'}</p>}
-        <Player brief={brief} />
+        <Player key={course + ':' + scope + ':' + source + ':' + (conceptId ?? '')} brief={brief} />
       </>}
     </div>
     {error ? <p className="nw-error" role="alert">
@@ -163,7 +217,9 @@ export default function AudioBrief({ course, scope, lang, onOpenPage }: Props) {
         : <p className="nw-help" role="status" data-testid="brief-empty">
           {source === 'today'
             ? (zh ? '暂时没有可朗读的到期卡。试试当前课程。' : 'No due cards with spoken answers. Try the whole course.')
-            : (zh ? '暂无可朗读要点。请先添加有文字答案的卡片或讲义。' : 'Add cards with written answers or import some notes first.')}
+            : source === 'topic'
+              ? (zh ? '本节暂无可朗读要点，可切换到当前课程。' : 'No speakable items in this topic. Try the whole course.')
+              : (zh ? '暂无可朗读要点。请先添加有文字答案的卡片或讲义。' : 'Add cards with written answers or import some notes first.')}
         </p>}
   </section>;
 }

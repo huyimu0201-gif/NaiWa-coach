@@ -142,10 +142,33 @@ def _redactor(data):
     return clean
 
 
-def correct(db, course, args):
-    """Publish a checked key without altering attempts, reviews or exposure."""
+def erratum_candidates(db, course, page_ids, qid=None):
+    """Read and submit use the same exposure rule. Listing never exposes a new exercise."""
     from .verification import fingerprint
 
+    seen = {row[0] for row in db.execute(
+        "SELECT fingerprint FROM question_views WHERE course=?", (course,)
+    )}
+    for row in db.execute(
+        """SELECT q.id, q.page_id, q.stem, q.options, s.page_id IS NOT NULL AS sealed,
+                EXISTS(SELECT 1 FROM attempts WHERE course=q.course AND qid=q.id) OR
+                EXISTS(SELECT 1 FROM paper_reveals WHERE question_id=q.id) AS released
+           FROM active_questions q LEFT JOIN paper_sealed s ON s.page_id=q.page_id
+           WHERE q.course=? AND (? IS NULL OR q.id=?)
+             AND q.page_id IN (SELECT value FROM json_each(?)) AND q.parent IS NULL AND q.label=''
+             AND coalesce(s.hidden,0)=0
+             AND NOT EXISTS(SELECT 1 FROM transcriptions t WHERE t.page_id=q.page_id)
+             AND NOT EXISTS(SELECT 1 FROM verification_trials t WHERE t.course=q.course
+                            AND t.question_id=q.id AND t.outcome IS NULL)
+           ORDER BY q.id""",
+        (course, qid, qid, json.dumps(list(page_ids))),
+    ):
+        if row["released"] or (not row["sealed"] and fingerprint(row["stem"]) in seen):
+            yield row
+
+
+def correct(db, course, args):
+    """Publish a checked key without altering attempts, reviews or exposure."""
     qid = _number(args.get("question_id"), 1)
     pid = _number(args.get("page_id"), 1)
     answer = _text(args.get("answer"), 12_000, empty=False).strip()
@@ -154,28 +177,8 @@ def correct(db, course, args):
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     sprint.guard(db, course, "course_erratum", args)
-    row = db.execute(
-        """SELECT q.stem, q.options, s.page_id IS NOT NULL AS sealed,
-                EXISTS(SELECT 1 FROM attempts WHERE course=q.course AND qid=q.id) OR
-                EXISTS(SELECT 1 FROM paper_reveals WHERE question_id=q.id) AS released
-           FROM active_questions q LEFT JOIN paper_sealed s ON s.page_id=q.page_id
-           WHERE q.course=? AND q.id=? AND q.page_id=? AND q.parent IS NULL AND q.label=''
-             AND coalesce(s.hidden,0)=0
-             AND NOT EXISTS(SELECT 1 FROM transcriptions t WHERE t.page_id=q.page_id)
-             AND NOT EXISTS(SELECT 1 FROM verification_trials t WHERE t.course=q.course
-                            AND t.question_id=q.id AND t.outcome IS NULL)""",
-        (course, qid, pid),
-    ).fetchone()
-    if not row or (
-        not row["released"]
-        and (
-            row["sealed"]
-            or not db.execute(
-                "SELECT 1 FROM question_views WHERE course=? AND fingerprint=?",
-                (course, fingerprint(row["stem"])),
-            ).fetchone()
-        )
-    ):
+    row = next(erratum_candidates(db, course, [pid], qid), None)
+    if row is None:
         raise LookupError("Exercise unavailable")
     arithmetic = None if row["options"] else engine.arithmetic(row["stem"])
     if arithmetic and not engine.matches(answer, arithmetic[1]):
@@ -401,9 +404,17 @@ def _private(db, course, shared, clean):
             reviews.append(item)
     # Restore learner-owned evidence only on a new library. Never export a
     # live trial token or make an already issued question new on another PC.
+    from . import learning_evidence
+
+    current = learning_evidence.states(db, course)
+    trials = {cid: aid for cid, aid in db.execute(
+        """SELECT concept_id,attempt_id FROM verification_trials
+           WHERE course=? AND outcome='passed' AND NOT blind ORDER BY rowid""", (course,)
+    )}
     states = [
         dict(
             concept=concepts[cid],
+            proof=trials.get(cid) if current[cid]["verified_mastery"] and trials.get(cid) in attempt_ids else None,
             verified_at=when,
             verified_via=via,
             reason=reason,
@@ -415,7 +426,7 @@ def _private(db, course, shared, clean):
                FROM learning_state WHERE course=? ORDER BY concept_id""",
             (course,),
         )
-        if cid in concepts
+        if cid in concepts and (when or reason)
     ]
     review_ids = {r["id"] for r in reviews}
     causes = [
@@ -990,6 +1001,7 @@ def _restore_private(db, course, refs, layer):
             "uncertain",
             "skipped",
             "start_unverified",
+            "pending_verification",
             "self_report",
         ):
             when, due, failures = (
@@ -1004,6 +1016,24 @@ def _restore_private(db, course, refs, layer):
                VALUES(?,?,?,?,?,?,?)""",
             (course, concepts[row["concept"]], when, via, reason, due, failures),
         )
+        if when and row.get("proof") in attempts:
+            from . import engine
+            proof = db.execute(
+                """SELECT q.*,p.anchor,p.filename,p.num,a.response FROM attempts a JOIN questions q ON q.id=a.qid
+                   JOIN pages p ON p.id=q.page_id
+                   JOIN concept_pages cp ON cp.page_id=q.page_id
+                   WHERE a.id=? AND a.course=? AND q.course=? AND cp.concept_id=?
+                   AND a.score=100 AND NOT a.assisted AND NOT a.uncertain""",
+                (attempts[row["proof"]], course, course, concepts[row["concept"]]),
+            ).fetchone()
+            if proof:
+                result = engine.mark_lines(dict(proof), proof["response"])
+                if result["passed"] and result["score"] == 100 and not result.get("pending_verification"):
+                    db.execute(
+                        """INSERT INTO learning_events(course,concept_id,occurred_at,kind,via,attempt_id)
+                           VALUES(?,?,?,'import',?,?)""",
+                        (course, concepts[row["concept"]], when, via, attempts[row["proof"]]),
+                    )
     for row in _records(layer.get("causes", [])):
         if row["tag"] not in TAGS or row["origin"] not in ("automatic", "student"):
             raise ValueError("Invalid error cause")

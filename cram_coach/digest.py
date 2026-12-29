@@ -3,7 +3,7 @@
 from contextlib import closing
 import json
 
-from . import cards, content_hygiene as hygiene, mastery, providers, sprint
+from . import cards, content_hygiene as hygiene, conversation, mastery, providers, sprint
 from .db import connect
 
 
@@ -91,16 +91,17 @@ def node_digest(db, course, concept_id, *, compact=False, history=None, protecte
         history = previous_lenses(db, course, concept_id)
     lenses = history.get(concept_id, {}) | json.loads(row["lens_summaries"] or "{}")
     questions = [] if compact else originals(db, course, concept_id)
-    messages = (
-        []
-        if compact
-        else [
-            dict(r)
-            for r in db.execute(
-                "SELECT role,content FROM concept_messages WHERE concept_id=? ORDER BY id",
-                (concept_id,),
-            )
-        ]
+    discussion = conversation.project(db, course, concept_id, compact=compact)
+    cached = json.loads(row["digest"] or "[]")
+    # Old summaries cover only concept_messages. Original turn IDs are
+    # append-only, including replies that add no new student round.
+    if isinstance(cached, dict):
+        summary = cached["points"] if cached.get("revision") == discussion["revision"] else []
+    else:
+        summary = [] if "tutor" in discussion["revision"] else cached
+    reference = next(
+        (evidence["references"][k] for k in ("core", "condition", "formula") if evidence[k]),
+        None,
     )
     return dict(
         course=course,
@@ -108,16 +109,13 @@ def node_digest(db, course, concept_id, *, compact=False, history=None, protecte
         title=row["title"],
         core=core,
         core_source=source,
+        core_reference=reference,
         note=row["note"] or "",
-        summary=json.loads(row["digest"] or "[]"),
+        summary=summary,
         t0_questions=questions,
         red_cards=[q for q in questions if q["red_card"]],
         lenses=[dict(lens_id=k, summary=v) for k, v in lenses.items()],
-        conversation=dict(
-            collapsed=True,
-            rounds=sum(m["role"] == "user" for m in messages),
-            messages=messages,
-        ),
+        conversation=discussion,
     )
 
 
@@ -127,7 +125,7 @@ def summarize(data, course, concept_id):
         node = node_digest(db, course, concept_id)
         if node["summary"]:
             return node
-        messages = node["conversation"]["messages"]
+        messages = conversation.messages(db, course, concept_id, for_model=True)
         if not messages:
             raise ValueError("No conversation")
         material = dict(title=node["title"], messages=messages)
@@ -151,13 +149,14 @@ def summarize(data, course, concept_id):
         with db:
             db.execute("BEGIN IMMEDIATE")
             current = node_digest(db, course, concept_id)
-            if current["conversation"]["messages"] != messages:
+            if current["conversation"]["revision"] != node["conversation"]["revision"]:
                 raise ValueError("Conversation changed")
             if not current["summary"]:
+                cached = dict(points=points, revision=current["conversation"]["revision"])
                 db.execute(
                     """INSERT INTO concept_notes(concept_id,digest) VALUES(?,?)
                     ON CONFLICT(concept_id) DO UPDATE SET digest=excluded.digest""",
-                    (concept_id, json.dumps(points, ensure_ascii=False)),
+                    (concept_id, json.dumps(cached, ensure_ascii=False)),
                 )
                 current["summary"] = points
             return current

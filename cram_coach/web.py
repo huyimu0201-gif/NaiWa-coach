@@ -1,4 +1,6 @@
 import gzip
+import sqlite3
+from . import index_scope, operations
 import hashlib
 import json
 import logging
@@ -8,7 +10,7 @@ import time
 from datetime import date
 import secrets
 import re
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, parse_qs
@@ -21,8 +23,9 @@ from dataclasses import dataclass, field
 from . import exam_kit, exports, media, mock_exam, snapshots, sprint
 from .db import ConnectionPool, connect
 from .search import preview
-from .providers import job_status
+from .providers import RouteChanged, job_status
 from .service import INDEX_TASKS, DraftError, anki_package, handle, model, run_index
+from .verification import ConsumedCheck, StaleCheck
 
 STATIC = Path(__file__).with_name("static")
 READ_ROUTES = {
@@ -67,6 +70,10 @@ TYPES = {
 }
 
 
+class JobsBusy(Exception):
+    pass
+
+
 @dataclass
 class Job:
     course: str = ""
@@ -75,26 +82,60 @@ class Job:
     session_id: int | None = None
     stop: Event = field(default_factory=Event)
     chunks: list = field(default_factory=list)
+    blocks: list = field(default_factory=list)
     result: dict | None = None
     indexing: bool = False
     paused: bool = False
+    pause_requested: bool = False
     progress: dict | None = None
     offset: int = 0
     listeners: int = 0
+    operation_id: str = ""
+    modern: bool = False
+    signature: str = ""
+    phase: str = "accepted"
+    started: float = field(default_factory=time.monotonic)
+    revision: int = 0
+    operation: operations.Operation | None = None
+    after_operation_id: str | None = None
 
-    def snapshot(self):
-        # Bound replay memory while keeping the cursor monotonic for live clients.
-        if len(self.chunks) >= 512:
-            del self.chunks[:128]
-            self.offset += 128
-        self.chunks.append(self.state())
+    @property
+    def cursor(self):
+        return self.offset + len(self.chunks)
+
+    def append(self, chunk):
+        # Keep a short replay tail plus lossless text blocks. Never log prose.
+        if len(self.chunks) >= 128:
+            text = "".join(c for c in self.chunks[:64] if isinstance(c, str))
+            if text:
+                self.blocks.append(text)
+            del self.chunks[:64]
+            self.offset += 64
+        self.chunks.append(chunk)
+
+    def read(self, cursor):
+        reset = cursor < self.offset or cursor > self.cursor
+        return (tuple(self.blocks) if reset else (), self.chunks[0 if reset else cursor-self.offset:], reset)
 
     def state(self):
-        if self.stop.is_set():
-            return dict(state="cancelled")
-        if self.result is not None:
-            return dict(state="done", result=self.result)
-        status = dict(state="paused" if self.paused else "running", result=None)
+        phase = self.phase
+        if not self.modern:
+            if phase == "cancelled":
+                return dict(state="cancelled")
+            if phase in ("completed", "failed"):
+                return dict(state="done", result=self.result)
+            if phase in ("accepted", "committing"):
+                phase = "running"
+            if self.paused:
+                phase = "paused"
+            elif self.pause_requested:
+                phase = "pause_requested"
+        status = dict(state=phase, result=self.result)
+        if self.modern:
+            status.update(operation_id=self.operation_id, cursor=self.cursor,
+                          paused=self.paused, pause_requested=self.pause_requested)
+            if self.after_operation_id and self.phase == "accepted":
+                status["after_operation_id"] = self.after_operation_id
         if self.progress:
             status["progress"] = self.progress
         return status
@@ -102,25 +143,79 @@ class Job:
 
 class Jobs:
     def __init__(self, data, pool=None):
+        from .desktop import _profile
+
         self.data = data
         self.pool = pool
         self.table = {}
         self.lock = Condition()
+        self.ids = {}
+        self.withdrawn = {}
+        self.maintenance = set()
+        self.requests = 0
+        self.log_path = _profile(Path(data)) / "job-events.jsonl"
 
-    def check(self, job):
+    @contextmanager
+    def request(self):
+        """Prevent full restore from interleaving with ordinary service writes."""
+        with self.lock:
+            if None in self.maintenance:
+                raise JobsBusy
+            self.requests += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.requests -= 1
+
+    @contextmanager
+    def exclusive(self, *courses):
+        scope = set(courses) or {None}
+        with self.lock:
+            if None in self.maintenance or self.maintenance & scope or (
+                None in scope and (self.maintenance or self.requests)
+            ):
+                raise JobsBusy
+            related = [k for k, j in self.table.items() if None in scope or j.course in scope]
+            if any(self.table[k].result is None for k in related):
+                raise JobsBusy
+            self.maintenance.update(scope)
+        try:
+            yield
+            with self.lock:
+                for key in related:
+                    self.table.pop(key, None)
+        finally:
+            with self.lock:
+                self.maintenance.difference_update(scope)
+
+    def check(self, job, *, lookup=False):
         if job.course:
-            # Recheck exam permissions for every batch without reopening a
-            # SQLite connection per token or holding one across network waits.
             with self.pool.lease() if self.pool else closing(connect(self.data)) as db:
-                if (
-                    job.task == "mock_create"
-                    and job.result
-                    and job.result.get("locked")
-                ):
+                if job.task == "mock_create" and job.result and job.result.get("locked"):
                     return sprint.guard(db, job.course, "mock_get", job.result)
                 sprint.guard(db, job.course, job.task, dict(exam_id=job.exam_id))
+                if lookup and job.modern and job.indexing:
+                    prior = db.execute(
+                        "SELECT course,signature,result FROM index_receipts WHERE operation_id=?",
+                        (job.operation_id,),
+                    ).fetchone()
+                    if prior:
+                        if prior["course"] != job.course or prior["signature"] != job.signature:
+                            raise ValueError("Operation parameters changed")
+                        return json.loads(prior["result"])
+
+    @staticmethod
+    def _id(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,96}", value):
+            raise ValueError("Invalid operation_id")
+        return value
 
     def start(self, params):
+        params = dict(params)
+        modern = "operation_id" in params
+        operation_id = self._id(params.pop("operation_id", secrets.token_hex(16)))
+        signature = hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()
         key = secrets.token_hex(16)
         job = Job(
             indexing=params.get("task") in INDEX_TASKS,
@@ -128,98 +223,195 @@ class Jobs:
             task=params["task"],
             exam_id=params.get("exam_id"),
             session_id=params.get("session_id"),
+            operation_id=operation_id, signature=signature, modern=modern,
         )
-        self.check(job)
+        persisted = self.check(job, lookup=True)
+        if job.task == "logic_canvas_generate":
+            from . import logic_canvas
+
+            if not modern or not job.course:
+                raise ValueError("Missing canvas course or operation_id")
+            logic_canvas.route(self.data, params)
+        after = params.pop("after_operation_id", None)
+        predecessor = None
+        if after is not None:
+            if (not modern or job.task != "tutor_live" or params.get("intent") != "ask"
+                    or type(job.session_id) is not int or not params.get("scope_id")
+                    or not params.get("check_id") or not (params.get("offline") or params.get("route_token"))):
+                raise ValueError("Only scoped follow-up questions can queue")
+            job.after_operation_id = self._id(after)
+
+        def receipt(k, j):
+            if modern:
+                return dict(job=k, operation_id=j.operation_id, state=j.phase)
+            return dict(job=k)
+
         with self.lock:
-            if job.task == "tutor_live" and any(
-                j.task == job.task
-                and j.course == job.course
-                and j.session_id == job.session_id
-                and j.result is None
-                and not j.stop.is_set()
-                for j in self.table.values()
-            ):
-                raise ValueError("A lesson turn is already running")
+            if None in self.maintenance or job.course in self.maintenance:
+                raise JobsBusy
+            if operation_id in self.ids and (self.ids[operation_id] in self.table or persisted is None):
+                prior = self.ids[operation_id]
+                if prior not in self.table:
+                    raise LookupError("Operation receipt expired")
+                if self.table[prior].signature != signature:
+                    raise ValueError("Operation parameters changed")
+                return receipt(prior, self.table[prior])
+            withdrawn = self.withdrawn.pop(operation_id, 0) > time.monotonic()
+            if after and not withdrawn:
+                predecessor = self.table.get(self.ids.get(after))
+                if (not predecessor or predecessor.operation_id != after or predecessor.task != job.task
+                        or predecessor.course != job.course or predecessor.session_id != job.session_id):
+                    raise ValueError("Unknown preceding question")
+            # Insertion under this lock, not the clock sampled before database
+            # checks, defines the tail. A cancelled or failed send can be retried.
+            tail = None
+            for prior, existing in self.table.items():
+                if withdrawn or persisted is not None:
+                    break
+                if existing.stop.is_set() or existing.course != job.course:
+                    continue
+                # The idempotent receipt was handled above. Two independent
+                # generations could otherwise publish to the same course out of order.
+                if job.task == existing.task == "logic_canvas_generate" and existing.result is None:
+                    raise JobsBusy
+                if job.task == "index" and existing.result is None and signature == existing.signature:
+                    self.ids[operation_id] = prior
+                    return receipt(prior, existing)
+                if job.task == existing.task == "tutor_live" and existing.session_id == job.session_id:
+                    if not predecessor and existing.result is None:
+                        raise ValueError("A lesson turn is already running")
+                    if existing.result is None or existing.phase == "completed":
+                        tail = existing
+            if predecessor and predecessor is not tail:
+                raise ValueError("Refresh stale queued question")
             if len(self.table) >= 64:
-                stale = next(
-                    (k for k, v in self.table.items() if v.result is not None), None
-                )
+                stale = next((k for k, v in self.table.items() if v.result is not None and not v.listeners), None)
                 if stale is None:
-                    raise ValueError("Busy")
+                    raise JobsBusy
                 del self.table[stale]
             self.table[key] = job
+            self.ids[operation_id] = key
+            if persisted is not None:
+                job.phase, job.result = "completed", persisted
+                return receipt(key, job)
+            if withdrawn:
+                job.phase = "cancelled"
+                job.stop.set()
+                job.result = dict(cancelled=True)
+                return receipt(key, job)
+            accepted = receipt(key, job)
 
         def publish(chunk):
             with self.lock:
                 if not job.stop.is_set() and job.result is None:
-                    job.chunks.append(chunk)
+                    if isinstance(chunk, str) and not job.blocks and not any(isinstance(c, str) for c in job.chunks):
+                        operations.trace("first_delta", length=len(chunk))
+                    job.append(chunk)
                     self.lock.notify_all()
 
-        def checkpoint(stage, current, total, file):
+        def checkpoint(stage, current, total, file, **metrics):
             with self.lock:
-                job.progress = dict(
-                    stage=stage, current=current, total=total, file=file
-                )
-                job.snapshot()
+                job.progress = dict(stage=stage, current=current, total=total, file=file, **metrics)
+                if job.pause_requested and job.phase == "running":
+                    job.paused = True
+                job.append(job.state())
                 self.lock.notify_all()
                 self.lock.wait_for(lambda: not job.paused or job.stop.is_set())
                 if job.stop.is_set():
                     raise ValueError("Cancelled")
 
-        def work():
-            token = job_status.set(publish)
-            try:
-                if job.indexing:
-                    result = run_index(
-                        self.data, progress=checkpoint, cancel=job.stop, **params
-                    )
-                else:
-                    result = model(
-                        self.data, cancel=job.stop, on_delta=publish, **params
-                    )
-                    if (
-                        isinstance(result, dict)
-                        and "prompt" in result
-                        and "turns" not in result
-                    ):
-                        prompt = result.pop("prompt")
-                        if result.get("text") == prompt:
-                            result["text"] = ""
-                            result["warning"] = (
-                                result.get("warning") or "离线模式，未调用模型。"
-                            )
-            except sprint.ExamLocked as exc:
-                result = dict(error="exam_locked", locked=True, exam=exc.lock)
-            except Exception:
-                result = {"error": "Task unavailable. Check study step or provider."}
-            finally:
-                job_status.reset(token)
+        def committing():
             with self.lock:
-                # A provider can finish after stop, even after a replacement
-                # turn started. Never retain that payload for poll or replay.
-                job.result = dict(cancelled=True) if job.stop.is_set() else result
+                if job.stop.is_set():
+                    raise ValueError("Cancelled")
+                if job.phase != "running":
+                    raise RuntimeError("Duplicate publication")
+                job.phase = "committing"
+                job.pause_requested = False
+                job.revision += 1
                 self.lock.notify_all()
 
-        Thread(target=work, daemon=True).start()
-        return dict(job=key)
+        def work():
+            operation = operations.Operation(operation_id, self.log_path, job.started, committing, checkpoint, signature=signature)
+            job.operation = operation
+            with operations.running(operation):
+                token = job_status.set(publish)
+                try:
+                    with self.lock:
+                        if predecessor:
+                            self.lock.wait_for(lambda: predecessor.result is not None
+                                               or predecessor.stop.is_set() or job.stop.is_set())
+                        if job.stop.is_set():
+                            raise ValueError("Cancelled")
+                        if predecessor and predecessor.stop.is_set():
+                            raise ValueError("Refresh stale queued question")
+                        job.phase = "running"
+                        if predecessor:
+                            job.revision += 1
+                            self.lock.notify_all()
+                    if predecessor:
+                        prior = predecessor.result
+                        if (predecessor.phase != "completed" or not prior.get("turns")
+                                or prior.get("keep_draft") or prior.get("scope_id") != params["scope_id"]
+                                or prior["live"]["check"]["check_id"] != params["check_id"]):
+                            raise ValueError("Refresh stale queued question")
+                        params["last_turn_id"] = prior["turns"][-1]["id"]
+                    operations.trace("running")
+                    if job.indexing:
+                        result = run_index(self.data, progress=checkpoint, cancel=job.stop, **params)
+                    else:
+                        result = model(self.data, cancel=job.stop, on_delta=publish, **params)
+                        if isinstance(result, dict) and "prompt" in result and "turns" not in result:
+                            prompt = result.pop("prompt")
+                            if result.get("text") == prompt:
+                                result["text"] = ""
+                                result["warning"] = result.get("warning") or "离线模式，未调用模型。"
+                except sprint.ExamLocked as exc:
+                    result = dict(error="exam_locked", locked=True, exam=exc.lock)
+                except Exception as exc:
+                    message = str(exc).lower()
+                    if isinstance(exc, index_scope.Changed):
+                        result = dict(code="index_preview_required", error="分章资料或模型已变化，请重新预览并确认。")
+                    elif job.task == "cheatsheet" and isinstance(exc, RouteChanged):
+                        result = dict(code="cheatsheet_preview_required", error="课程资料或模型已变化，请重新预览。")
+                    elif job.task == "logic_canvas_generate" and isinstance(exc, RouteChanged):
+                        result = dict(code="route_changed", error="老师服务或模型已变化，请重新确认。")
+                    elif isinstance(exc, StaleCheck) or any(k in message for k in ("stale", "refresh", "changed")):
+                        result = dict(code="stale_check", error="题源或学习进度已改变，请刷新后重试。")
+                    elif isinstance(exc, sqlite3.OperationalError) and ("locked" in message or "busy" in message):
+                        result = dict(code="database_busy", error="本地资料库正忙，请稍后重试。")
+                    elif isinstance(exc, TimeoutError) or getattr(exc, "code", "") in ("timeout", "queue_timeout"):
+                        result = dict(code=getattr(exc, "code", "timeout"), error="等待服务超时，请重试。")
+                    else:
+                        result = dict(error="Task unavailable. Check study step or provider.")
+                finally:
+                    job_status.reset(token)
+                with self.lock:
+                    if operation.receipt is not None and isinstance(result, dict) and result.get("error"):
+                        result = operation.receipt
+                    if job.stop.is_set() and job.phase != "committing":
+                        job.phase, job.result = "cancelled", dict(cancelled=True)
+                    else:
+                        job.result = result if result is not None else dict(error="No job result")
+                        job.phase = "failed" if isinstance(job.result, dict) and job.result.get("error") else "completed"
+                    job.paused = job.pause_requested = False
+                    self.lock.notify_all()
+                operations.trace(job.phase)
+
+        Thread(target=work, daemon=True, name=f"job-{operation_id[:12]}").start()
+        return accepted
 
     def active(self, params):
-        """Discover resumable desktop jobs without replaying their input or result."""
         live = params.get("task") == "tutor_live"
+        canvas = params.get("task") == "logic_canvas_generate"
         with self.lock:
             pending = [
-                (key, job)
-                for key, job in self.table.items()
-                if job.result is None
-                and not job.stop.is_set()
-                and (
-                    (not live and job.indexing)
-                    or (
-                        live
-                        and job.task == "tutor_live"
-                        and job.course == params.get("course")
-                        and job.session_id == params.get("session_id")
-                    )
+                (key, job) for key, job in self.table.items()
+                if job.result is None and not job.stop.is_set() and (
+                    (not live and not canvas and job.indexing)
+                    or (canvas and job.task == "logic_canvas_generate" and job.course == params.get("course"))
+                    or (live and job.task == "tutor_live" and job.course == params.get("course")
+                        and job.session_id == params.get("session_id"))
                 )
             ]
         visible = []
@@ -228,97 +420,136 @@ class Jobs:
                 self.check(job)
             except (sprint.ExamLocked, ValueError):
                 continue
-            visible.append(dict(job=key, task=job.task, course=job.course))
+            entry = dict(job=key, task=job.task, course=job.course)
+            if job.modern:
+                entry.update(operation_id=job.operation_id, state=job.phase)
+                if job.after_operation_id and job.phase == "accepted":
+                    entry["after_operation_id"] = job.after_operation_id
+            visible.append(entry)
         return dict(jobs=visible)
 
-    def poll(self, key, cancel, action="poll"):
-        job = self.table[key]
-        if cancel:
-            with self.lock:
-                if job.result is None:
-                    self._stop(job)
-                    return job.state()
-        # No database I/O in the cancellation or publication critical section.
+    def poll(self, key, cancel, action="poll", *, operation_id=None, cursor=None):
+        with self.lock:
+            if operation_id is not None:
+                operation_id = self._id(operation_id)
+                match = self.ids.get(operation_id)
+                if key and key != match:
+                    raise ValueError("Operation mismatch")
+                key = match
+                if cancel and not key:
+                    now = time.monotonic()
+                    self.withdrawn = {k: t for k, t in self.withdrawn.items() if t > now}
+                    self.withdrawn[operation_id] = now + 300
+                    return dict(operation_id=operation_id, state="cancel_requested")
+            job = self.table[key]
+            if cancel and operation_id and operation_id != job.operation_id:
+                # A coalesced start has no independent work to withdraw. Its
+                # pending ticket must never stop the original owner's job.
+                return dict(job=key, operation_id=job.operation_id, state=job.phase, shared=True)
+            if cancel and job.result is None:
+                if job.phase != "committing":
+                    job.phase = "cancel_requested"
+                    job.stop.set()
+                    job.chunks.clear()
+                    job.blocks.clear()
+                    job.pause_requested = job.paused = False
+                    self.lock.notify_all()
+                operations.emit(job.operation, "cancel_receipt", committing=int(job.phase == "committing"))
+                return job.state()
         self.check(job)
         with self.lock:
             if action in ("pause", "resume"):
                 if not job.indexing:
                     raise ValueError("Not an index job")
-                if job.result is None and not job.stop.is_set():
-                    job.paused = action == "pause"
-                    job.snapshot()
+                if job.phase in ("accepted", "running"):
+                    job.pause_requested = action == "pause"
+                    if not job.pause_requested:
+                        job.paused = False
+                    job.append(job.state())
                     self.lock.notify_all()
-            return job.state()
-
-    def _stop(self, job):
-        job.stop.set()
-        job.chunks.clear()
-        self.lock.notify_all()
+            status = job.state()
+            if job.modern:
+                status["job"] = key
+            if cursor is None or not job.modern or job.stop.is_set():
+                return status
+            prefix, tail, reset = job.read(_cursor(cursor))
+        text = "".join(prefix) + "".join(c for c in tail if isinstance(c, str))
+        if text or reset:
+            status.update(delta=text, snapshot=reset)
+        return status
 
     def detach(self, job):
         with self.lock:
-            job.listeners -= 1
-            if job.indexing or job.listeners or job.result is not None or job.stop.is_set():
-                return
-            # Reload may reconnect to the same turn. Only this departing
-            # request thread waits, releasing the condition while it does.
-            if job.task == "tutor_live" and self.lock.wait_for(
-                lambda: job.listeners or job.result is not None or job.stop.is_set(), 0.5
-            ):
-                return
-            self._stop(job)
+            job.listeners = max(0, job.listeners - 1)
 
-    def events(self, job, named=False, disconnected=None):
-        pos = 0
+    def events(self, job, named=False, disconnected=None, cursor=0):
+        pos = _cursor(cursor)
         if named:
-            yield dict(state="running", stage="start")
+            with self.lock:
+                initial = dict(state="running", stage="start")
+                if job.modern:
+                    initial.update(operation_id=job.operation_id, cursor=pos)
+                    if job.after_operation_id and job.phase == "accepted":
+                        initial.update(state="accepted", after_operation_id=job.after_operation_id)
+            yield initial
         heartbeat = time.monotonic() + 10
+        revision = 0
         while True:
             with self.lock:
                 ready = self.lock.wait_for(
-                    lambda pos=pos: job.offset + len(job.chunks) > pos
-                    or job.result is not None
-                    or job.stop.is_set(),
+                    lambda pos=pos, revision=revision: job.cursor != pos or job.result is not None
+                    or (job.modern and job.revision != revision),
                     0.15 if disconnected else 10,
                 )
-                chunks = job.chunks[max(0, pos - job.offset) :]
-                pos = job.offset + len(job.chunks)
+                prefix, chunks, reset = job.read(pos)
+                pos, revision = job.cursor, job.revision
                 state = job.state()
-            if state["state"] == "cancelled":
-                yield state
-                return
+                done = job.result is not None
             if disconnected and disconnected():
                 return
             if not ready and time.monotonic() < heartbeat:
                 continue
             heartbeat = time.monotonic() + 10
+            if job.stop.is_set():
+                if done:
+                    yield state
+                    return
+                continue
             try:
                 self.check(job)
             except sprint.ExamLocked:
-                yield dict(state="cancelled")
+                yield dict(state="failed", result=dict(error="exam_locked"))
                 return
-            if chunks:
-                if job.indexing:
-                    yield from chunks
-                else:
-                    for chunk in chunks:
-                        if isinstance(chunk, dict):
-                            if named:
-                                yield chunk
-                            continue
-                        # Preserve actual tutor deltas. Splitting a long CLI
-                        # snapshot into hundreds of events stalls the renderer.
+            if reset and not job.indexing:
+                text = "".join(prefix) + "".join(c for c in chunks if isinstance(c, str))
+                yield dict(delta=text, snapshot=True, cursor=pos)
+            else:
+                i = 0
+                while i < len(chunks) and not job.stop.is_set():
+                    chunk = chunks[i]
+                    i += 1
+                    if isinstance(chunk, dict):
+                        if named or job.indexing:
+                            yield dict(chunk, cursor=pos-len(chunks)+i) if job.modern else chunk
+                    elif job.modern:
+                        start = i - 1
+                        while i < len(chunks) and isinstance(chunks[i], str):
+                            i += 1
+                        yield dict(delta="".join(chunks[start:i]), cursor=pos-len(chunks)+i)
+                    else:
                         width = 32 if named and job.task != "tutor_live" else max(1, len(chunk))
                         for start in range(0, len(chunk), width):
-                            if job.stop.is_set():
-                                yield dict(state="cancelled")
-                                return
-                            yield dict(delta=chunk[start : start + width])
-            if state["state"] == "done":
+                            yield dict(delta=chunk[start:start + width])
+            if done or not chunks:
                 yield state
+            if done:
                 return
-            if not chunks:
-                yield state
+
+
+def _cursor(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("Invalid cursor")
+    return value
 
 
 def accepts_gzip(value):
@@ -490,7 +721,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({}, 403)
         path = self.path.split("?")[0]
         if path == "/api/manual":
-            return self.send(manual.get(self.server.jobs.data, self.server.mcp_check))
+            language = parse_qs(self.path.partition("?")[2]).get("lang", ["zh"])[0]
+            return self.send(manual.get(self.server.jobs.data, self.server.mcp_check, language))
         if path in READ_ROUTES:
             return self.send(
                 handle(self.server.jobs.data, READ_ROUTES[path], _pool=self.server.pool)
@@ -641,6 +873,11 @@ class Handler(BaseHTTPRequestHandler):
                 jobs.check(job)
             except sprint.ExamLocked as exc:
                 return self.locked(exc)
+            options = parse_qs(self.path.partition("?")[2])
+            try:
+                cursor = _cursor(int(options.get("cursor", [self.headers.get("Last-Event-ID", "0")])[0]))
+            except ValueError:
+                return self.send(dict(error="Invalid cursor"), 400)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("X-Accel-Buffering", "no")
@@ -659,9 +896,9 @@ class Handler(BaseHTTPRequestHandler):
 
             try:
                 self.end_headers()
-                named = self.path.partition("?")[2] == "format=sse"
+                named = options.get("format") == ["sse"]
                 for item in jobs.events(
-                    job, named=named, disconnected=None if job.indexing else disconnected
+                    job, named=named, disconnected=None if job.indexing else disconnected, cursor=cursor
                 ):
                     prefix = ""
                     if named:
@@ -669,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
                         if item.get("state") == "cancelled" or error:
                             kind = "error"
                             item = dict(item, error=error or "Cancelled")
-                        elif item.get("state") == "done":
+                        elif item.get("state") in ("done", "completed"):
                             kind = "done"
                         else:
                             kind = "delta" if "delta" in item else "status"
@@ -763,7 +1000,11 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.restore()
         if self.allowed() and self.path.startswith("/upload/"):
-            return self.upload()
+            try:
+                with self.server.jobs.request():
+                    return self.upload()
+            except JobsBusy:
+                return self.send(dict(error="jobs_active", scope="library"), 409)
         if self.allowed() and self.desktop() and self.path.startswith("/api/materials?"):
             return self.upload_material()
         if (
@@ -794,17 +1035,25 @@ class Handler(BaseHTTPRequestHandler):
                     dict(ok=bool(token)), 200 if token else 403, cookie=token
                 )
             if self.path == "/api/mobile/sync-events":
-                with self.server.pool.lease() as db:
+                with self.server.jobs.request(), self.server.pool.lease() as db:
                     return self.send(mobile.sync_events(db, p["events"]))
             if self.path == "/api/course/node-digest/summarize":
-                return self.send(
-                    digest.summarize(
-                        self.server.jobs.data, p["course"], p["concept_id"]
-                    )
-                )
+                with self.server.jobs.request():
+                    summary = digest.summarize(self.server.jobs.data, p["course"], p["concept_id"])
+                return self.send(summary)
             if self.path != "/api":
                 p["action"] = WRITE_ROUTES[self.path]
             action = p.pop("action")
+            if action in {"lens_restore", "lens_export", "outline_undo", "index_preview", "cheatsheet_preview"} and not self.desktop():
+                return self.reject_post()
+            task = p.get("task") if action == "start" else action
+            if task == "cheatsheet" and (p.get("preview_token") or p.get("regenerate")
+                                        or action == "start" and p.get("offline") is not True):
+                if not self.desktop() or not p.get("preview_token"):
+                    return self.send(dict(error="cheatsheet_preview_required"), 409)
+            if task == "index" and p.get("index_mode") == "ai" and p.get("offline") is not True:
+                if not self.desktop() or not p.get("preview_token"):
+                    return self.send(dict(error="index_preview_required"), 409)
             conditional = False
             jobs = self.server.jobs
             if any(
@@ -817,106 +1066,114 @@ class Handler(BaseHTTPRequestHandler):
                     "data",
                     "_pool",
                     "_tier_batch",
+                    "_incremental",
                     "_scan_import",
                 )
             ):
                 raise ValueError("Reserved parameter")
-            if action == "ingest" or (action == "start" and p.get("task") == "ingest"):
-                self.server.materials.claim(p)
-            if action == "start":
-                out = jobs.start(p)
-            elif action == "mcp_test":
-                if p.keys() - {"course"}:
-                    raise ValueError("This check takes no parameters")
-                out = self.server.mcp_check.run(jobs.data)
-            elif action == "active_jobs":
-                out = jobs.active(p)
-            elif action in ("poll", "cancel", "pause", "resume"):
-                out = jobs.poll(p["job"], action == "cancel", action)
-            elif action in ("ingest", "sync"):
-                out = run_index(jobs.data, task=action, background=jobs.start, **p)
-            elif action == "paper_split" or (
-                action == "index" and p.get("index_mode") == "ai"
-            ):
-                out = jobs.start(dict(p, task=action))
-            elif action in (
-                "demo_clear",
-                "course_status",
-                "course_rename",
-                "course_delete",
-                "course_undo",
-                "snapshot_restore",
-            ):
-                with jobs.lock:
-                    related = [
-                        k
-                        for k, j in jobs.table.items()
-                        if action == "snapshot_restore" or j.course == p["course"]
-                    ]
-                    if any(jobs.table[k].result is None for k in related):
-                        return self.send(dict(error="jobs_active"), 409)
+            control = action in {
+                "cancel", "pause", "resume", "active_jobs", "poll", "course_status",
+                "course_rename", "course_delete", "course_undo", "demo_clear", "snapshot_restore",
+            }
+            with nullcontext() if control else jobs.request():
+                if action == "ingest" or (action == "start" and p.get("task") == "ingest"):
+                    self.server.materials.claim(p)
+                if action == "start":
+                    out = jobs.start(p)
+                elif action == "mcp_test":
+                    if p.keys() - {"course"}:
+                        raise ValueError("This check takes no parameters")
+                    out = self.server.mcp_check.run(jobs.data)
+                elif action == "active_jobs":
+                    out = jobs.active(p)
+                elif action in ("poll", "cancel", "pause", "resume"):
+                    out = jobs.poll(p.get("job"), action == "cancel", action,
+                                    operation_id=p.get("operation_id"), cursor=p.get("cursor"))
+                elif action in ("ingest", "sync"):
+                    out = run_index(jobs.data, task=action, background=jobs.start, **p)
+                elif action == "paper_split" or (
+                    action == "index" and p.get("index_mode") == "ai"
+                ):
+                    out = jobs.start(dict(p, task=action))
+                elif action in (
+                    "demo_clear",
+                    "course_status",
+                    "course_rename",
+                    "course_delete",
+                    "course_undo",
+                    "snapshot_restore",
+                ):
+                    scope = [] if action == "snapshot_restore" else [p["course"]]
+                    if action == "course_rename":
+                        scope.append(p["new_name"])
+                    with jobs.exclusive(*scope):
+                        out = handle(jobs.data, action, **p)
+                elif action == "preview":
+                    with closing(connect(jobs.data)) as db:
+                        db.execute("BEGIN")
+                        sprint.guard(db, p["course"], action, p)
+                        photo = preview(db, jobs.data, p["course"], int(p["id"]))
+                    if photo:
+                        return self.send(photo[1], mime=photo[0])
+                    out = None
+                elif action == "doctor":
+                    out = jobs.start(dict(p, task="doctor"))
+                elif action == "home_summary":
+                    out = self.home_summary(p)
+                    conditional = True
+                elif action in (
+                    "status",
+                    "concept",
+                    "search",
+                    "search_evidence",
+                    "backup_health",
+                    "snapshot_list",
+                    "course_trash",
+                    "panorama",
+                    "mistake_radar",
+                ):
+                    # Share prepared statements and page caches without replaying
+                    # private payloads or stale exam permissions from an HTTP cache.
+                    out = handle(jobs.data, action, _pool=self.server.pool, **p)
+                elif action in {
+                    "file_tiers",
+                    "materials",
+                    "pages",
+                    "questions",
+                    "question_bank",
+                    "t0_mastery",
+                    "courses",
+                    "overview",
+                    "dashboard",
+                    "tree",
+                    "graph",
+                    "logic_canvas",
+                    "outline",
+                    "lesson_start",
+                    "tutor_state",
+                    "exam_lock",
+                    "review_queue",
+                    "exam_readiness",
+                    "priority_queue",
+                    "lens_list",
+                }:
+                    conditional = action not in ("lesson_start",)
+                    out = handle(jobs.data, action, _pool=self.server.pool, **p)
+                else:
                     out = handle(jobs.data, action, **p)
-                    for key in related:
-                        del jobs.table[key]
-            elif action == "preview":
-                with closing(connect(jobs.data)) as db:
-                    db.execute("BEGIN")
-                    sprint.guard(db, p["course"], action, p)
-                    photo = preview(db, jobs.data, p["course"], int(p["id"]))
-                if photo:
-                    return self.send(photo[1], mime=photo[0])
-                out = None
-            elif action == "doctor":
-                out = jobs.start(dict(p, task="doctor"))
-            elif action == "home_summary":
-                out = self.home_summary(p)
-                conditional = True
-            elif action in (
-                "status",
-                "concept",
-                "search",
-                "search_evidence",
-                "backup_health",
-                "snapshot_list",
-                "course_trash",
-                "panorama",
-                "mistake_radar",
-            ):
-                # Share prepared statements and page caches without replaying
-                # private payloads or stale exam permissions from an HTTP cache.
-                out = handle(jobs.data, action, _pool=self.server.pool, **p)
-            elif action in {
-                "file_tiers",
-                "materials",
-                "pages",
-                "questions",
-                "question_bank",
-                "t0_mastery",
-                "courses",
-                "overview",
-                "dashboard",
-                "tree",
-                "graph",
-                "outline",
-                "lesson_start",
-                "tutor_state",
-                "exam_lock",
-                "review_queue",
-                "exam_readiness",
-                "priority_queue",
-                "lens_list",
-            }:
-                conditional = action not in ("lesson_start",)
-                out = handle(jobs.data, action, _pool=self.server.pool, **p)
-            else:
-                out = handle(jobs.data, action, **p)
             self.send(out, conditional=conditional)
         except (ConnectionError, SSLEOFError):
             self.close_connection = True
         except sprint.ExamLocked as exc:
             self.locked(exc)
+        except JobsBusy:
+            self.send(dict(error="jobs_active"), 409)
         except DraftError as exc:
             self.send(exc.payload, 400)
+        except (StaleCheck, ConsumedCheck) as exc:
+            self.send(dict(error="stale_check", reason=str(exc), recoverable=True), 409)
+        except RouteChanged:
+            self.send(dict(error="cheatsheet_preview_required" if action == "cheatsheet" else "route_changed"), 409)
         except KeyError:
             self.send(dict(error="Missing field"), 400)
         except LookupError:
@@ -952,9 +1209,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Incomplete archive")
             course = unquote(route[1], errors="strict") if route[1] else None
             jobs = self.server.jobs
-            with jobs.lock:
-                if any(j.result is None for j in jobs.table.values()):
-                    return self.send(dict(error="jobs_active"), 409)
+            with jobs.exclusive():
                 restore = (
                     snapshots.import_course
                     if self.path.startswith("/restore/course/")
@@ -966,8 +1221,9 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 else:
                     result = restore(jobs.data, payload, course, replace=bool(route[2]))
-                jobs.table.clear()
             self.send(result)
+        except JobsBusy:
+            self.send(dict(error="jobs_active"), 409)
         except sprint.ExamLocked as exc:
             self.locked(exc)
         except (ValueError, TypeError, KeyError, OverflowError):

@@ -123,7 +123,7 @@ def _hint_pending(db, course, qid, at=None, *, grading=False):
     # the hint attached to an in-progress main-line question.
     latest = db.execute(
         """SELECT kind FROM t0_events WHERE qid=? AND course=? AND at<=?
-           AND (NOT ? OR kind IN ('grade','hint')) ORDER BY at DESC,id DESC LIMIT 1""",
+           AND (NOT ? OR kind IN ('grade','hint')) ORDER BY at DESC,event_order DESC,id DESC LIMIT 1""",
         (qid, course, at or datetime.now(UTC).isoformat(), grading),
     ).fetchone()
     return latest is not None and latest[0] == "hint"
@@ -186,6 +186,15 @@ def record(
     # respect the course mode as well as the learner's attempt flags.
     closed = kind == "mock" or source["mode"] == "closed"
     independent = closed and flag(args, "closed_book", True) and not hint
+    if kind == "grade" and source_id is not None:
+        evidence = db.execute(
+            """SELECT assisted,CASE WHEN json_valid(lines_json) THEN
+               json_extract(lines_json,'$.pending_verification') END pending
+               FROM attempts a LEFT JOIN practice_details d ON d.attempt_id=a.id
+               WHERE a.course=? AND a.id=? AND a.qid=?""", (course, source_id, qid)
+        ).fetchone()
+        if evidence and (evidence["assisted"] or evidence["pending"]):
+            independent = False
     if flag(args, "peeked_answer") or correct is False or level <= 1:
         outcome = "red"
     elif not independent or correct is None:
@@ -208,11 +217,13 @@ def record(
         if not changed:
             return
     else:
+        from .learning_evidence import event_order
+
         db.execute(
-            """INSERT INTO t0_events(course,qid,kind,source_id,outcome,at,timezone)
-              VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,source_id) DO UPDATE SET outcome=excluded.outcome
+            """INSERT INTO t0_events(course,qid,kind,source_id,outcome,at,timezone,event_order)
+              VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,source_id) DO UPDATE SET outcome=excluded.outcome
               WHERE qid=excluded.qid AND course=excluded.course""",
-            (course, qid, kind, source_id, outcome, at, zone.key),
+            (course, qid, kind, source_id, outcome, at, zone.key, event_order.get()),
         )
     replay(db, course, qid)
     return outcome
@@ -224,8 +235,10 @@ def replay(db, course, qid):
     last = None
     pending_hint = False
     for result, timestamp, timezone, kind in db.execute(
-        """SELECT outcome,at,timezone,kind FROM t0_events
-           WHERE qid=? AND course=? ORDER BY at,id""",
+        """SELECT CASE WHEN EXISTS(SELECT 1 FROM mastery_holds h
+                  WHERE h.course=t0_events.course AND h.event_id=t0_events.id)
+                  THEN 'assisted' ELSE outcome END,at,timezone,kind FROM t0_events
+           WHERE qid=? AND course=? ORDER BY at,event_order,id""",
         (qid, course),
     ):
         if kind == "hint":

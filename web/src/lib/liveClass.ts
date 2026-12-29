@@ -74,9 +74,9 @@ export function livePacer(paint: (s: string) => void, instant: boolean,
     value = '';
   }
   return {
-    push(chunk: string) {
-      if (!chunk) return;
-      value += chunk;
+    push(chunk: string, replace = false) {
+      if (!chunk && !replace) return;
+      value = replace ? chunk : value + chunk;
       if (instant) flush();
       else if (handle === null) handle = frame(flush);
     },

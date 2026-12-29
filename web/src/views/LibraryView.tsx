@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive, ArchiveRestore, ArrowUpRight, Check, ChevronDown, Clock3, DatabaseBackup, Download,
-  FileArchive, FolderPlus, History, LibraryBig, Loader2, Network, Pencil, Plus, RefreshCw, RotateCcw,
-  Play, ShieldAlert, ShieldCheck, Smartphone, Trash2, Undo2,
+  FileArchive, FileSpreadsheet, FolderPlus, History, LibraryBig, Loader2, Network, Pencil, Plus, RefreshCw, RotateCcw,
+  Play, ShieldAlert, ShieldCheck, Smartphone, Trash2, Undo2, Workflow,
 } from 'lucide-react';
 import { ApiError, downloadCoursePackage, studyApi } from '@/lib/api';
 import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } from '@/lib/types';
@@ -31,7 +31,7 @@ type Props = {
   onRefreshCourses?: () => Promise<void>;
   onChange: (change: LibraryChange) => Promise<void>;
   onStudy: (name: string) => void;
-  onOpenGraph?: (name: string) => void;
+  onOpenGraph?: (name: string, mode?: 'repair' | 'mindmap') => void;
   onOpenLanPairing?: () => void;
   onRunAsyncJob?: <T>(
     task: string,
@@ -152,9 +152,16 @@ export function LibraryView({
       retry ? studyApi.backupHealth(true) : studyApi.listSnapshots(), studyApi.courseTrash(),
     ]);
     if (ticket !== epoch.current) return;
-    if (backup.status === 'fulfilled') onHealth(backup.value);
+    if (backup.status === 'fulfilled') {
+      onHealth(backup.value);
+      if (retry && backup.value.healthy) {
+        setNotice(zh ? '新备份已保存并通过回读校验。' : 'New backup saved and verified by reopening it.');
+      }
+    }
     if (removed.status === 'fulfilled') setTrash(removed.value.courses);
-    if (backup.status === 'rejected' || removed.status === 'rejected') {
+    if (retry && backup.status === 'rejected') {
+      setError(zh ? '未能确认新备份，请先刷新列表核对。' : 'Could not confirm the backup. Refresh the list to check.');
+    } else if (backup.status === 'rejected' || removed.status === 'rejected') {
       setError(zh ? '部分列表未能刷新，请稍后重新读取。' : 'Some lists could not be refreshed. Reload to check.');
     }
     setLoading(false);
@@ -240,6 +247,13 @@ export function LibraryView({
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </button>
           {scope && tab === 'courses' && (
+            <button type="button" className="nw-btn nw-library-utility" data-testid="library-cheatsheet-btn" disabled={busy}
+              title={zh ? '速查表与导出分享' : 'Cheatsheet & export'} aria-label={zh ? '速查表' : 'Cheatsheet'}
+              onClick={() => panel.set({ kind: 'cheatsheet' })}>
+              <FileSpreadsheet /><span>{zh ? '速查表' : 'Cheatsheet'}</span>
+            </button>
+          )}
+          {scope && tab === 'courses' && (
             <button className="nw-btn nw-library-brief" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
               title={zh ? '音频简报' : 'Audio brief'} aria-label={zh ? '音频简报' : 'Audio brief'}
               onClick={() => setBriefScope(briefOpen ? undefined : scope)}>
@@ -316,6 +330,12 @@ export function LibraryView({
                     {archived && <span className="nw-chip muted">{zh ? '已归档' : 'Archived'}</span>}
                     <p>{[c.term, c.mode === 'open' ? (zh ? '开卷' : 'Open book') : (zh ? '闭卷' : 'Closed book'),
                       c.exam || (zh ? '未设考期' : 'No exam date')].filter(Boolean).join(' · ')}</p>
+                    {onOpenGraph && (
+                      <button type="button" className="nw-pill nw-course-logic" disabled={busy}
+                        data-testid={`course-logic-canvas-${c.name}`} onClick={() => onOpenGraph(c.name, 'mindmap')}>
+                        <Workflow aria-hidden />{zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'}
+                      </button>
+                    )}
                   </div>
                   <button className={'nw-btn nw-course-start' + (current && !archived ? ' primary' : '')} onClick={() => onStudy(c.name)}>
                     {archived ? (zh ? '查看' : 'View') : (zh ? '学习' : 'Study')}<ArrowUpRight /></button>
@@ -388,10 +408,12 @@ export function LibraryView({
               <h2>{!health ? (zh ? '备份状态待确认' : 'Backup status unknown') : health.healthy
                 ? (zh ? '每日备份正常' : 'Daily backup healthy') : (zh ? '每日备份异常' : 'Daily backup needs attention')}</h2>
               <p>{zh ? '最近每日备份' : 'Latest daily'} {health?.latest_daily ?? '—'} · {zh ? '最近检查' : 'Last attempt'} {timeLabel(health?.last_attempt_at ?? null, lang)}</p>
-              {health?.error_code && <p className="nw-error">{health.error_code} · {zh ? '约 60 秒后自动重试。建议先保存手动快照。' : 'Retries in about 60 seconds. Save a manual snapshot first.'}</p>}
+              {health?.error_code && <p className="nw-error" role="alert">{health.error_code} · {zh
+                ? '可先创建手动快照。重试备份时，损坏的原件会移至 backups/quarantine，再另存并校验新备份。'
+                : 'You can create a manual snapshot first. Retry moves damaged originals to backups/quarantine, then saves and verifies a new backup.'}</p>}
             </div>
-            <button className="nw-btn" data-testid="backup-retry" disabled={loading} onClick={() => void reload(true)}>
-              <RefreshCw />{zh ? '重新检查' : 'Retry check'}</button>
+            <button className="nw-btn" data-testid="backup-retry" disabled={loading} onClick={() => void perform(() => reload(true))}>
+              <RefreshCw />{health?.healthy ? (zh ? '新建并校验备份' : 'Back up and verify') : (zh ? '重试备份' : 'Retry backup')}</button>
           </section>
           <p className="nw-help">{zh ? '本机保留今天和前 6 个自然日的快照。建议另存一份便携备份到其他磁盘。' : 'Snapshots cover today and the previous six calendar days. Save a ZIP on a separate disk as well.'}</p>
           <div className="nw-sheet">

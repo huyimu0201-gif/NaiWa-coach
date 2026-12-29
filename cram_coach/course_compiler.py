@@ -9,15 +9,17 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import heapq
 import json
+from pathlib import PurePosixPath
 import re
 
-from . import ai_index, indexing, material_tier, outline, providers, structured
+from . import ai_index, indexing, index_scope, material_tier, operations, outline, structured
 
 MAX_TOPICS = 64
 MAX_BATCH = 128
 PLAN = """你是课程主编。通览本课程的全局词频与代表材料，先编出一部教材的统一章节骨架。
 pages 是各知识点和题目的代表性片段。q=1 是真实题干。w 越大表示真题、考试重点或重复出现的证据越多。
-按学科先修关系从原理到应用排序，结合同义概念和跨材料线索，将高频考点及前置知识讲完整。
+按先修关系从基础概念、核心考点到综合应用和案例逐步展开。合并同义概念，相关考点归入同一章。
+章名、考点名简洁，去除重复编号、版本和装饰前缀。真题高频或明确标为重点的主题优先给 3 星。
 章名和考点名都必须是具体的学科内容，严禁按文件、文件夹、课件、PPT、讲义、法规、题库、
 笔记或其他资料类型分章。仅输出一个 JSON 对象
 {"concepts":[{"chapter":"章名","title":"唯一考点名","stars":3,"prereqs":["前面的考点名"]}]}。
@@ -60,6 +62,8 @@ class Unit:
     parents: list[str]
     pages: list[int] = field(default_factory=list)
     questions: list[int] = field(default_factory=list)
+    chapter: str = ""
+    stars: int = 1
 
     def describe(self, number, width=76):
         text = self.cue
@@ -85,13 +89,14 @@ class Sources:
         canonical.pages.append(pid)
         if unit.weight > canonical.weight:
             canonical.weight = unit.weight
+        canonical.stars = max(canonical.stars, unit.stars)
         if unit.role == "lecture":
             canonical.role = unit.role
         if qid is not None:
             canonical.questions.append(qid)
 
 
-def _collect(db, course, cancel):
+def _collect(db, course, cancel, *, local=False):
     """Read active pages only. Never query solutions, analysis or attempted answers."""
     layers = material_tier.source_layers(db, course)
     tiers = dict(
@@ -126,10 +131,18 @@ def _collect(db, course, cancel):
             prefix = re.sub(
                 r"(?:Q(?:uestion)?\s*[:：]|\d+[.、])\s*$", "", prefix, flags=re.I
             )
-            page = dict(row, body=prefix, anchor=row["title"])
+            label = re.search(r"(?im)^\s*(?:Anchor|锚点)\s*[:：]\s*(.+)$", prefix)
+            page = dict(row, body=prefix, anchor=label[1] if label else row["title"])
         item = indexing.map_page(page)
         sources.mapped[pid] = _compact(item)
         title = _clean(item["title"]) if item["named"] else ""
+        # Only the offline planner may use the cleaned subject in a file stem.
+        # Keep these hints out of the preview, outbound requests and AI cache.
+        if local and not title and not questions[pid]:
+            stem = PurePosixPath(row["filename"]).stem
+            subject = indexing.subject_label(stem)
+            if subject != stem and subject == item["title"] and not indexing.generic(subject):
+                title = subject
         if indexing.generic(title):
             title = ""
         final = tiers.get(fid) == "T0"
@@ -143,7 +156,8 @@ def _collect(db, course, cancel):
                 weight = (7 if final else 4) + min(6, max(1, frequency or 1))
                 sources.add(
                     key,
-                    Unit(title[:32], f"{cue} {options}"[:200], "bank", weight, []),
+                    Unit(title[:32], f"{cue} {options}"[:200], "bank", weight, [],
+                         stars=3 if final or (frequency or 1) > 1 else 2),
                     pid,
                     qid,
                 )
@@ -155,9 +169,11 @@ def _collect(db, course, cancel):
             continue
         key = _digest(("p", _clean(page["body"]) or title))
         weight = max(item["stars"], 3 if role == "lecture" else 1, 6 if final else 1)
-        sources.add(
-            key, Unit(title[:56], cue[:240], role, weight, item["prereqs"]), pid
-        )
+        chapter = item["chapter"] if local and item["named"] else ""
+        sources.add(key, Unit(
+            title[:56], cue[:240], role, weight, item["prereqs"],
+            chapter=chapter[:56], stars=3 if final else item["stars"],
+        ), pid)
     return sources
 
 
@@ -235,7 +251,7 @@ def _plan(obj):
             stars = structured.integer(entry.get("stars", 2))
         except ValueError:
             continue
-        chapter, title = _clean(chapter), _clean(title)
+        chapter, title = map(indexing.subject_label, (_clean(chapter), _clean(title)))
         if (
             indexing.generic(chapter)
             or indexing.generic(title)
@@ -246,7 +262,7 @@ def _plan(obj):
         deps = entry.get("prereqs", entry.get("prerequisites", []))
         if not isinstance(deps, list):
             deps = [deps]
-        parents = [indexing._key(v) for v in deps if isinstance(v, str)]
+        parents = [indexing._key(indexing.subject_label(v)) for v in deps if isinstance(v, str)]
         key = indexing._key(title)
         if key in topics:
             topics[key]["stars"] = max(stars, topics[key]["stars"])
@@ -294,6 +310,7 @@ def _local_plan(units):
     """Preserve explicit anchor evidence when there is no usable planner."""
     _, order = _representatives(units)
     candidates, frequencies = {}, Counter()
+    dependencies = defaultdict(list)
     for i in order:
         unit = units[i]
         title = (
@@ -303,10 +320,13 @@ def _local_plan(units):
             title = re.sub(
                 r"的?(?:案例|例题|example)[ _-]*\d+$", "", title, flags=re.I
             ).strip()
+        title = indexing.subject_label(title)
         if indexing.generic(title):
             continue
         key = indexing._key(title)
-        candidates.setdefault(key, (title, unit))
+        if key not in candidates or (candidates[key][1].questions and not unit.questions):
+            candidates[key] = (title, unit)
+        dependencies[key].extend(unit.parents)
         frequencies[key] += (unit.weight + 8 * bool(unit.title)) * len(unit.pages)
     chosen = set(heapq.nlargest(MAX_TOPICS, candidates, key=frequencies.get))
     names = [candidates[k][0] for k in chosen if not candidates[k][1].questions]
@@ -327,20 +347,39 @@ def _local_plan(units):
             return
         emitted.add(key)
         title, unit = candidates[key]
-        for name in unit.parents:
+        parents = list(dict.fromkeys(dependencies[key]))
+        for name in parents:
             emit(indexing._key(name))
         result.append(
             dict(
                 title=title,
-                chapter=title,
-                stars=min(3, unit.weight),
-                prereqs=unit.parents,
+                chapter=unit.chapter or title,
+                stars=unit.stars,
+                prereqs=parents,
             )
         )
 
     for key in candidates:
         emit(key)
-    return _plan(dict(concepts=result))["concepts"] if result else []
+    if not result:
+        return []
+    nodes = _plan(dict(concepts=result))["concepts"]
+    # Keep substantive headings. When only individual anchors are available,
+    # group peers by their role in the lesson instead of one chapter per file.
+    groups = defaultdict(list)
+    parents = {p for n in nodes for p in n["prereqs"]}
+    for node in nodes:
+        if node["chapter"] == node["title"]:
+            stage = outline.study_stage(
+                node["title"], node["chapter"],
+                prerequisite=node["title"] in parents and not node["prereqs"],
+            )
+            groups[stage].append(node)
+    for stage, peers in groups.items():
+        if len(peers) > 1:
+            for node in peers:
+                node["chapter"] = outline.STUDY_STAGES[stage]
+    return nodes
 
 
 def _nearest(unit, catalog):
@@ -386,31 +425,44 @@ def _batches(units, topics, budget, assignments):
 
 
 class Checkpoints:
-    """Commit only validated, route-independent data. No writer spans a call."""
+    """Only unfinished legacy work is portable. Publish route-bound results."""
 
-    def __init__(self, db, data, course, cancel, counts):
+    def __init__(self, db, data, course, cancel, counts, progress=None):
         self.db, self.data, self.course = db, data, course
         self.cancel, self.counts = cancel, counts
+        self.progress = progress
         self.issue = {}
+        self.scope = index_scope.current()
+        self.promotions = {}
 
     def _key(self, instruction, payload):
-        return (
-            self.course,
-            "course-" + payload["stage"],
-            _digest((instruction, payload)),
+        stage = "course-" + payload["stage"]
+        profile = self.scope.cache if self.scope.confirmed else self.scope.parser
+        key = (self.course, "pending-" + stage, _digest((profile, instruction, payload)))
+        self.promotions[key] = (self.course, stage, _digest((self.scope.cache, instruction, payload)))
+        return key
+
+    def promote(self):
+        self.db.executemany(
+            """UPDATE OR REPLACE ai_batches SET stage=?,digest=?
+               WHERE course=? AND stage=? AND digest=?""",
+            ((target[1], target[2], *key) for key, target in self.promotions.items()),
         )
 
     def _read(self, key):
-        row = self.db.execute(
-            "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?", key
-        ).fetchone()
-        if row:
-            try:
-                obj = json.loads(row[0])
-                if isinstance(obj, dict):
-                    return obj
-            except (ValueError, RecursionError):
-                pass
+        if self.scope.force:
+            return {}
+        for candidate in (key, self.promotions[key]):
+            row = self.db.execute(
+                "SELECT nodes FROM ai_batches WHERE course=? AND stage=? AND digest=?", candidate
+            ).fetchone()
+            if row:
+                try:
+                    obj = json.loads(row[0])
+                    if isinstance(obj, dict):
+                        return obj
+                except (ValueError, RecursionError):
+                    pass
         return {}
 
     def _save(self, key, value):
@@ -423,6 +475,7 @@ class Checkpoints:
         self.db.commit()
 
     def _call(self, instruction, payload, validate):
+        budget = ai_index.RetryBudget(self.data, self.progress)
         for attempt in range(len(ai_index.RETRY_DELAYS) + 1):
             if self.cancel.is_set():
                 raise ValueError("Cancelled")
@@ -452,8 +505,7 @@ class Checkpoints:
                     or (exc.split and instruction == ASSIGN)
                 ):
                     raise
-                if self.cancel.wait(exc.delay(attempt)):
-                    raise ValueError("Cancelled") from None
+                budget.wait(exc, attempt, self.cancel)
 
     def plan(self, payload):
         key = self._key(PLAN, payload)
@@ -550,6 +602,8 @@ def _graph(sources, topics, assignments, counts):
             unassigned.update(unit.questions)
             continue
         topic = topics[chosen - 1]
+        if not assignments:
+            topic["stars"] = max(topic["stars"], unit.stars)
         if unit.questions:
             # Genuine repeated exam evidence has more weight than a predicted star.
             topic["stars"] = max(
@@ -589,8 +643,9 @@ def _graph(sources, topics, assignments, counts):
 def compile_course(db, data, course, args, progress, cancel, *, local=False):
     """Build one plan before assigning any source. A rerun can change provider."""
     progress("map", 0, 1, "")
+    scope = None if local else index_scope.current()
     version = db.execute("PRAGMA data_version").fetchone()[0]
-    sources = _collect(db, course, cancel)
+    sources = scope.source if scope else _collect(db, course, cancel, local=local)
     units = list(sources.units.values())
     total = len(units)
     counts = dict(
@@ -615,10 +670,10 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     issue = {}
     ai = not local and not args.get("offline")
     if units and ai:
-        writer = Checkpoints(db, data, course, cancel, counts)
+        writer = Checkpoints(db, data, course, cancel, counts, progress)
         try:
-            budget = providers.context_budget(data, "index")
-            topics = writer.plan(_plan_request(units, budget))
+            budget = scope.budget
+            topics = writer.plan(scope.plan or _plan_request(units, budget))
             progress("map", 1, 1, "")
             # An exact explicit anchor already names its canonical topic.
             # Unlabeled pages and individual questions still need a decision.
@@ -691,21 +746,26 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     progress("publish", 0, 1, "")
     if cancel.is_set():
         raise ValueError("Cancelled")
+    if scope:
+        scope.check()
     db.execute("BEGIN IMMEDIATE")
     try:
-        if db.execute("PRAGMA data_version").fetchone()[0] != version:
-            if _collect(db, course, cancel) != sources:
+        if scope:
+            scope.check(route=False)
+        elif db.execute("PRAGMA data_version").fetchone()[0] != version:
+            if _collect(db, course, cancel, local=local) != sources:
                 raise ValueError("Sources changed while indexing")
         prior = db.execute(
             """SELECT count(*) n, max(origin='model') compiled FROM concepts
             WHERE course=? AND active""",
             (course,),
         ).fetchone()
-        if not nodes or (prior["compiled"] and (paused or not assignments)):
+        if (not nodes or ((paused or not topics) and prior["n"]) or
+                (not local and (prior["compiled"] or (scope and scope.confirmed)) and not assignments)):
             # An interrupted recompile should not erase a good published course.
             result["concepts"] = prior["n"]
             result["published"] = False
-            if prior["compiled"]:
+            if prior["n"]:
                 result["warning"] += " 保留原有课程目录。"
         else:
             all_ids = set(sources.numbers)
@@ -719,17 +779,24 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
                 question_topics=question_topics,
                 origin="model" if assignments else "auto",
             )
-            db.executemany(
-                """INSERT INTO page_maps(page_id,summary,applied) VALUES(?,?,1)
-                ON CONFLICT(page_id) DO UPDATE SET applied=1,summary=excluded.summary
-                WHERE NOT applied OR summary != excluded.summary""",
-                sources.mapped.items(),
-            )
             result["concepts"] = len(final["concepts"])
+            result.update({key: final[key] for key in ("id_map", "pending_ids", "undo_id") if key in final})
             result["published"] = True
+            if units and ai and not paused:
+                writer.promote()
+        if result["published"] or local:
+            # A scan-only library may retain its prior topics. Refresh the
+            # OCR-free summaries without claiming to have assigned new pages.
+            db.executemany(
+                """INSERT INTO page_maps(page_id,summary,applied) VALUES(?,?,?)
+                ON CONFLICT(page_id) DO UPDATE SET
+                    applied=max(applied,excluded.applied),summary=excluded.summary
+                WHERE applied<excluded.applied OR summary != excluded.summary""",
+                ((pid, summary, result["published"]) for pid, summary in sources.mapped.items()),
+            )
         if cancel.is_set():
             raise ValueError("Cancelled")
-        db.commit()
+        operations.publish_index(db, course, result)
     except Exception:
         db.rollback()
         raise

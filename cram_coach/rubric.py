@@ -5,6 +5,8 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from . import grading
+
 WEIGHTS = {"claim": 3, "reasoning": 3, "boundary": 2, "transfer": 2}
 INSTRUCTION = """按 criteria 中的每个 id 核验复述，不可遗漏或合并。
 逐项给出学生本次原话中的连续证据，不能拿参考答案或课堂话术冒充学生证据。
@@ -39,6 +41,19 @@ _DENIAL = re.compile(
     r"(?:再|用|应|该|可|能|必|要|先|去|进行|已|需|允许|须|是|\s)*$",
     re.I,
 )
+_RETRACTION = re.compile(
+    r"^[\s，,。；;、:：”」）)]*(?:(?:但(?:是)?|然而|其实|这(?:个)?|的|说法|观点|结论|命题|表述|判断|"
+    r"显然|并|完全|本身|是|为|属于|应当|应|被|不可能是|\s)*+"
+    r"(?:错(?:误)?|不(?:对|成立|正确|适用|合理|是|可信|可能)|有误|不符合|无效|不守恒|假命题|不一定)"
+    r"|(?:is\s+)?(?:not\b|false\b|wrong\b|incorrect\b|invalid\b))",
+    re.I,
+)
+
+
+def _denied(text, start, end):
+    return _DENIAL.search(text[:start]) or _RETRACTION.match(text[end:end + 80])
+
+
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 _SUBSCRIPT = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 _MATH_CHARS = re.compile(r"^[A-Za-zΑ-ω0-9.+*/^_()=<>!-]+$")
@@ -161,8 +176,18 @@ def allocate(rows, total):
     return earned
 
 
-def _support(reference, clauses):
+def _support(reference, clauses, *, single=True):
     """A token inside another identifier or a negated duty is not evidence."""
+    expected = grading.quantity(reference)
+    if expected is not None:
+        found = ""
+        for _, original in clauses:
+            matched, _, conflict = grading.numeric_result(original, expected)
+            if matched:
+                found = original[:500]
+            elif conflict and single:
+                return False, original[:500]
+        return bool(found), found
     match = _formula_support(reference, clauses)
     if match is not None:
         return match
@@ -186,7 +211,7 @@ def _support(reference, clauses):
         for span in match.finditer(text):
             start = max(0, span.start() - 40)
             excerpt = original[start : start + 500]
-            if _DENIAL.search(text[: span.start()]):
+            if _denied(text, span.start(), span.end()):
                 return False, excerpt
             if not found:
                 found = excerpt
@@ -202,20 +227,31 @@ def checkpoints(items, response, cite, en=False):
         for s in re.split(r"[，,；;。\n]", response)
         if s.strip()
     ]
+    normalized = _CJK_GAP.sub("", unicodedata.normalize("NFKC", response))
     for row in plan:
         ref = row["reference"]
-        if re.search(r"[，,]", ref):
+        # A denial may be in the next clause, e.g. “能量守恒，这个说法不对”.
+        needle = _CJK_GAP.sub("", unicodedata.normalize("NFKC", ref))
+        denied = next(
+            (m for m in re.finditer(re.escape(needle), normalized, re.I)
+             if _denied(normalized, m.start(), m.end())), None
+        ) if needle else None
+        if denied:
+            hit, evidence = False, normalized[max(0, denied.start() - 40):denied.end() + 80][:500]
+        elif re.search(r"[，,]", ref):
             # A single element can itself contain a comma.
             hit, evidence = _support(
                 ref, [(unicodedata.normalize("NFKC", response), response)]
             )
         else:
-            hit, evidence = _support(ref, clauses)
+            hit, evidence = _support(ref, clauses, single=len(plan) == 1)
         correction = "" if hit else "Use " if en else "修正为 "
         mark = "✓" if hit else "✗"
         weight = ""
         if weighted:
             weight = (" · weight " if en else " · 权重 ") + str(row["weight"])
+        if not hit and evidence:
+            row["conflict"] = True
         row.update(
             hit=hit,
             evidence=evidence,
@@ -230,7 +266,8 @@ def checkpoints(items, response, cite, en=False):
         score = min(99.99, cents / 100)
     else:
         score = min(99, round(cents / 100))
-    return dict(score=score, passed=passed, rubric=plan)
+    return dict(score=score, passed=passed, rubric=plan,
+                conflict=any(row.get("conflict") for row in plan))
 
 
 def _clean(text):
@@ -288,8 +325,11 @@ def _claim(ref, clauses):
     candidate = max(clauses, key=lambda s: _coverage(ref, s))
     for s in clauses:
         if rule in _clean(s):
+            source = _clean(s)
+            start = source.index(rule)
+            if _denied(source, start, start + len(rule)):
+                return "contradicted", s, "核对命题的肯定与否定方向「" + ref + "」"
             candidate = s
-            break
     if equation:
         lhs, rhs = equation.groups()
         valid = {rhs}

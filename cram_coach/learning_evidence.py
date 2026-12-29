@@ -1,8 +1,11 @@
 """Learner-owned evidence. No model IDs, prompts, or provider state."""
 
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
 from . import mastery
+
+event_order = ContextVar("event_order", default="")
 
 TAGS = {
     "prerequisite": ("前置缺失", "先用一道简短问题确认必需的前置知识。"),
@@ -30,6 +33,15 @@ CREATE TABLE IF NOT EXISTS learning_state(
     concept_id INTEGER PRIMARY KEY, course TEXT NOT NULL,
     verified_at TEXT, verified_via TEXT, reason TEXT, due_at TEXT, failures INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS remedial_due ON learning_state(course,due_at);
+CREATE TABLE IF NOT EXISTS mastery_holds(
+    course TEXT NOT NULL, event_id INTEGER PRIMARY KEY, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS learning_events(
+    id INTEGER PRIMARY KEY, course TEXT NOT NULL, concept_id INTEGER NOT NULL,
+    occurred_at TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT, via TEXT,
+    review_log_id INTEGER, attempt_id INTEGER, due_at TEXT, failures INTEGER NOT NULL DEFAULT 1,
+    rules INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS events_by_topic ON learning_events(course,concept_id,occurred_at,id);
+CREATE INDEX IF NOT EXISTS events_by_review ON learning_events(review_log_id,id);
 CREATE TABLE IF NOT EXISTS error_causes(
     id INTEGER PRIMARY KEY, course TEXT NOT NULL, concept_id INTEGER NOT NULL,
     attempt_id INTEGER UNIQUE, review_log_id INTEGER UNIQUE, tag TEXT NOT NULL,
@@ -69,6 +81,88 @@ def infer(tag, response="", *, hinted=False):
     return LEGACY.get(tag, "derivation")
 
 
+def _append(db, course, cid, when, kind, *, reason=None, via=None,
+            review_log_id=None, attempt_id=None, due=None, rules=1):
+    # Carry the pre-upgrade projection once. It is not a new certificate.
+    db.execute(
+        """INSERT INTO learning_events(course,concept_id,occurred_at,kind,reason,via,
+           due_at,failures,rules)
+           SELECT course,concept_id,coalesce(verified_at,'0001-01-01'),'legacy',reason,
+                  verified_via,due_at,failures,0 FROM learning_state s
+           WHERE course=? AND concept_id=? AND NOT EXISTS (
+              SELECT 1 FROM learning_events WHERE course=s.course AND concept_id=s.concept_id)""",
+        (course, cid),
+    )
+    db.execute(
+        """INSERT INTO learning_events(course,concept_id,occurred_at,kind,reason,via,
+           review_log_id,attempt_id,due_at,rules) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        (course, cid, when.astimezone(UTC).isoformat(timespec="microseconds"), kind,
+         reason, via, review_log_id, attempt_id, due, rules),
+    )
+
+
+def _replay(db, course, cid):
+    """Fold the latest decision per log at the original event time, not correction time."""
+    verified = via = reason = due = None
+    failures = 0
+    for event in db.execute(
+        """SELECT * FROM learning_events e WHERE course=? AND concept_id=?
+           AND (review_log_id IS NULL OR id=(SELECT max(id) FROM learning_events
+           WHERE review_log_id=e.review_log_id AND course=e.course AND concept_id=e.concept_id))
+           ORDER BY occurred_at,coalesce((SELECT event_order FROM review_logs
+               WHERE id=e.review_log_id),''),coalesce(review_log_id,id),id""", (course, cid)
+    ):
+        if event["via"]:
+            verified, via = event["occurred_at"], event["via"]
+            reason = due = None
+            failures = 0
+        elif event["reason"]:
+            verified = via = None
+            reason = event["reason"]
+            if not due or due <= event["occurred_at"] or event["due_at"] < due:
+                due = event["due_at"]
+            failures += event["failures"]
+    db.execute(
+        """INSERT INTO learning_state(course,concept_id,verified_at,verified_via,reason,due_at,failures)
+           VALUES(?,?,?,?,?,?,?) ON CONFLICT(concept_id) DO UPDATE SET
+           verified_at=excluded.verified_at,verified_via=excluded.verified_via,
+           reason=excluded.reason,due_at=excluded.due_at,failures=excluded.failures""",
+        (course, cid, verified, via, reason, due, failures),
+    )
+
+
+def correct_review(db, course, cid, log_id, when, level, tag):
+    if cid is None:
+        return
+    reason = ("miss" if level < 2 else "uncertain") if level < 3 else None
+    due = when + timedelta(minutes=5 if reason == "miss" else 10)
+    old = db.execute(
+        "SELECT occurred_at FROM error_causes WHERE course=? AND review_log_id=?",
+        (course, log_id),
+    ).fetchone()
+    if old and not db.execute(
+        "SELECT 1 FROM learning_events WHERE course=? AND review_log_id=?", (course, log_id)
+    ).fetchone():
+        # Legacy failures may also contain unrelated open issues.
+        _append(db, course, cid, when, "original", reason="miss", review_log_id=log_id,
+                due=(when + timedelta(minutes=5)).isoformat())
+        db.execute(
+            """UPDATE learning_events SET failures=max(0,failures-1),
+               reason=CASE WHEN failures>1 THEN reason END
+               WHERE course=? AND concept_id=? AND kind='legacy'""", (course, cid)
+        )
+    _append(db, course, cid, when, "correction", reason=reason, review_log_id=log_id,
+            due=due.isoformat() if reason else None)
+    if old or reason:
+        db.execute(
+            """INSERT INTO error_causes(course,concept_id,review_log_id,tag,origin,occurred_at)
+               VALUES(?,?,?,?,'automatic',?) ON CONFLICT(review_log_id) DO UPDATE SET
+               tag=excluded.tag WHERE course=excluded.course AND NOT corrected""",
+            (course, cid, log_id, infer(tag) if reason else "", when.isoformat()),
+        )
+    _replay(db, course, cid)
+
+
 def record(
     db,
     course,
@@ -102,6 +196,11 @@ def record(
         if not changed:
             return
     due = now + timedelta(minutes=5 if reason == "miss" else 10)
+    _append(db, course, cid, now, "failure", reason=reason, review_log_id=review_log_id,
+            attempt_id=attempt_id, due=due.isoformat())
+    if event_order.get():
+        _replay(db, course, cid)
+        return
     db.execute(
         """INSERT INTO learning_state(course,concept_id,reason,due_at,failures)
            VALUES(?,?,?,?,1) ON CONFLICT(concept_id) DO UPDATE SET
@@ -113,12 +212,14 @@ def record(
 
 
 def passed(db, course, cid, via):
+    now = datetime.now(UTC)
+    _append(db, course, cid, now, "verification", via=via)
     db.execute(
         """INSERT INTO learning_state(course,concept_id,verified_at,verified_via)
            VALUES(?,?,?,?) ON CONFLICT(concept_id) DO UPDATE SET
            verified_at=excluded.verified_at,verified_via=excluded.verified_via,
            reason=NULL,due_at=NULL,failures=0 WHERE course=excluded.course""",
-        (course, cid, datetime.now(UTC).isoformat(), via),
+        (course, cid, now.isoformat(timespec="microseconds"), via),
     )
     db.execute(
         "UPDATE concepts SET mastery=3,mastery_level=5 WHERE id=? AND course=?",
@@ -129,17 +230,24 @@ def passed(db, course, cid, via):
 def states(db, course):
     return {
         row["concept_id"]: dict(
-            verified_mastery=bool(row["verified_at"]),
-            verified_via=row["verified_via"],
-            verified_at=row["verified_at"],
+            verified_mastery=bool(row["trusted"]),
+            pending_verification=bool((row["verified_at"] and not row["trusted"])
+                                      or row["reason"] in ("pending_verification", "assisted", "uncertain", "start_unverified")),
+            verified_via=row["verified_via"] if row["trusted"] else None,
+            verified_at=row["verified_at"] if row["trusted"] else None,
             in_remediation=bool(row["reason"]),
         )
-        for row in db.execute("SELECT * FROM learning_state WHERE course=?", (course,))
+        for row in db.execute(
+            """SELECT s.*,EXISTS(SELECT 1 FROM learning_events e
+               WHERE e.course=s.course AND e.concept_id=s.concept_id AND e.occurred_at=s.verified_at
+               AND e.via=s.verified_via AND e.rules=1) trusted
+               FROM learning_state s WHERE course=?""", (course,)
+        )
     }
 
 
 EMPTY_STATE = dict(
-    verified_mastery=False, verified_via=None, verified_at=None, in_remediation=False
+    verified_mastery=False, pending_verification=False, verified_via=None, verified_at=None, in_remediation=False
 )
 
 

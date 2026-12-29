@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils';
 import { createFrameTask, gateCssMotion, observeMotion } from '@/lib/frameClock';
 import { getMotionTransition, usePrismPrefs } from '@/lib/prismMotion';
 import { useOverlayLayer } from '@/lib/overlayStack';
+import { useDialogFocus } from '@/lib/dialogFocus';
 import { LiquidGlassRim } from '@/components/ui/LiquidGlass';
 
 /* Clean, CSP-safe ports from magicui, motion-primitives, cult-ui, and smoothui (all MIT).
@@ -966,6 +967,8 @@ export function FamilyModalShell({
   children: React.ReactNode;
 }) {
   const { zClass } = useOverlayLayer(overlayId, overlayKind, open, onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialog, open);
   const reduced = Boolean(useReducedMotion());
   const [prefs] = usePrismPrefs();
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -991,6 +994,7 @@ export function FamilyModalShell({
             className="fixed inset-0 bg-black/56"
           />
           <motion.div
+            ref={dialog} role="dialog" aria-modal="true"
             initial={
               reduced || prefs.motion === 'off'
                 ? false

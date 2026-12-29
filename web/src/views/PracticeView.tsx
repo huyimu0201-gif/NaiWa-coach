@@ -2,6 +2,7 @@ import { CitationScope } from '@/lib/citationScope';
 import { pocketEvidence } from '@/lib/recallAnswer';
 import { bindShortcuts } from '@/lib/shortcuts';
 import { useOverlayGuard } from '@/lib/overlayStack';
+import { evergreenSummary } from '@/lib/evergreen';
 import { createStore, useStore, useWorkspace } from '@/lib/workspaceStore';
 import { optimisticUpdate } from '@/lib/queryCache';
 import { useAttemptDraft } from '@/lib/useAttemptDraft';
@@ -12,10 +13,10 @@ import { ConfidencePicker, useRecallClock } from '@/components/RecallControls';
 import { ClozeRecall } from '@/components/ClozeRecall';
 import { DraftSlot, useDraft } from '@/components/ui/DraftSlot';
 import { VaulDrawerShell } from '@/components/ui/VaulDrawerShell';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowRight, ArrowRightLeft, BookOpenCheck, Brain, CheckCircle2, ChevronDown, ClipboardCheck,
-  Clock3, Eye, FileText, PenLine, Scan, Layers, Loader2, RefreshCw, ShieldAlert, Shuffle, Sparkles, Star, Tag, Zap,
+  Clock3, Eye, FileText, Network, PenLine, Scan, Layers, Loader2, RefreshCw, ShieldAlert, Shuffle, Sparkles, Star, Tag, Zap,
 } from 'lucide-react';
 import { apiPost, getMediaUrl } from '@/lib/api';
 import { MASTERY_LEVELS, PRACTICE_STEPS } from '@/lib/i18n';
@@ -56,7 +57,7 @@ const tabs = [
   { id: 'drill', zh: '分步刷题', en: 'Practice', tier: 'secondary', Icon: BookOpenCheck },
   { id: 'cloze', zh: '挖空回忆', en: 'Cloze', tier: 'secondary', Icon: Brain },
 ] as const;
-export type PracticeTab = typeof tabs[number]['id'];
+export type PracticeTab = typeof tabs[number]['id'] | 'mock' | 'graph';
 
 const Scratchpad = lazy(() => import('@/components/canvas/Scratchpad'));
 const OcclusionEditor = lazy(() => import('@/components/canvas/OcclusionEditor'));
@@ -87,9 +88,13 @@ export interface PracticeViewProps {
   course: string;
   outline?: OutlineResponse | null;
   initialSubTab?: PracticeTab;
+  onSubTabChange?: (tab: PracticeTab) => void;
   onDueCountChange: (count: number) => void;
   onJumpToConcept: (conceptId: number) => void;
   onOpenMock?: () => void;
+  onOpenGraph?: () => void;
+  embeddedMock?: ReactNode;
+  embeddedGraph?: ReactNode;
   onRunLens?: (lensId: string, opts?: {
     conceptId?: number | null; questionId?: number | null; topic?: string; autoRun?: boolean; onUse?: () => void;
   }) => void;
@@ -113,9 +118,13 @@ export interface PracticeViewProps {
 export function PracticeView({
   course, scopeId, initialCardId, outline,
   initialSubTab = 'fsrs',
+  onSubTabChange,
   onDueCountChange,
   onJumpToConcept,
   onOpenMock,
+  onOpenGraph,
+  embeddedMock,
+  embeddedGraph,
   onRunLens,
   onRunAsyncJob,
   onOpenSettings,
@@ -136,6 +145,10 @@ export function PracticeView({
   ].filter(Boolean).join(' · ');
   const [unfilteredCount, setUnfilteredCount] = useState<number | null>(null);
   const [subTab, setSubTab] = useState<PracticeTab>(initialSubTab);
+  const selectSubTab = useCallback((next: PracticeTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  }, [onSubTabChange]);
   const inputRef = useRef<HTMLInputElement>(null);
   const answerRef = useRef<HTMLTextAreaElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -194,6 +207,14 @@ export function PracticeView({
   const planId = subTab === 'fsrs' ? cardPlan?.id : undefined;
   const [reviewedPlanCard, setReviewedPlanCard] = useState(false);
   const [editing, setEditing] = useState(false);
+  const editorTrigger = useRef<HTMLButtonElement>(null);
+  const returnToEditorTrigger = useRef(false);
+  useEffect(() => {
+    if (!editing && returnToEditorTrigger.current && !editorTrigger.current?.disabled) {
+      editorTrigger.current?.focus();
+      returnToEditorTrigger.current = false;
+    }
+  });
   const [leading, setLeading] = useState<number[]>(initialCardId ? [initialCardId] : []);
   const lead = !planId && subTab === 'fsrs' ? leading[0] : undefined;
   const [imageReady, setImageReady] = useState('');
@@ -580,7 +601,8 @@ export function PracticeView({
     setEvergreenBusy(true);
     try {
       const next = !manualEvergreen;
-      await study.setEvergreen(course, { card_id: card.id }, next);
+      const result = await study.setEvergreen(course, { card_id: card.id }, next);
+      toast.success(evergreenSummary(result, lang));
       cardStore.set(cardStore.get().map(c => c.id === card.id
         ? { ...c, manual_evergreen: next, evergreen: c.post_exam || next } : c));
       playSound('snap');
@@ -658,7 +680,7 @@ export function PracticeView({
             </>
           ) : (
             <div className="study-row">
-              <button type="button" className="study-secondary" onClick={() => setSubTab('fsrs')}>
+              <button type="button" className="study-secondary" onClick={() => selectSubTab('fsrs')}>
                 <Layers size={16} />{zh ? '复习闪卡' : 'Review cards'}
               </button>
             </div>
@@ -925,7 +947,10 @@ export function PracticeView({
   function renderCards() {
     if (editing && subTab === 'fsrs') return (
       <Suspense fallback={<div role="status">{zh ? '正在打开编辑器…' : 'Opening editor…'}</div>}>
-        <OcclusionEditor course={course} scopeId={scopeId} lang={lang} onClose={() => setEditing(false)}
+        <OcclusionEditor course={course} scopeId={scopeId} lang={lang} onClose={() => {
+          returnToEditorTrigger.current = true;
+          setEditing(false);
+        }}
           onSaved={ids => {
             setEditing(false);
             resetReview();
@@ -959,7 +984,7 @@ export function PracticeView({
             {lead && <button type="button" className="study-quiet" disabled={cardBusy} onClick={() => setLeading([])}>
               {zh ? '返回到期队列' : 'Back to due cards'}
             </button>}
-            {subTab === 'fsrs' && scopeId && <button type="button" data-testid="occlusion-create"
+            {subTab === 'fsrs' && scopeId && <button type="button" ref={editorTrigger} data-testid="occlusion-create"
               className="study-secondary" disabled={cardBusy} onClick={() => setEditing(true)}>
               <Scan size={16} />{zh ? '图像遮挡制卡' : 'Image occlusion'}
             </button>}
@@ -1021,7 +1046,7 @@ export function PracticeView({
               {unfilteredCount === null ? (zh ? '清除筛选' : 'Clear filters')
                 : zh ? `清除筛选（查看 ${unfilteredCount} 张）` : `Clear filters (show ${unfilteredCount})`}
             </button>}
-            <button type="button" className="study-secondary" onClick={() => setSubTab('drill')}>
+            <button type="button" className="study-secondary" onClick={() => selectSubTab('drill')}>
               {zh ? '分步刷题' : 'Practice questions'} <ArrowRight size={16} />
             </button>
           </NaiWaReviewEmpty>
@@ -1228,7 +1253,7 @@ export function PracticeView({
                 aria-controls="practice-content"
                 disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
                 tabIndex={subTab === id ? 0 : -1}
-                onClick={() => setSubTab(id)}
+                onClick={() => selectSubTab(id)}
                 onKeyDown={event => {
                   if (event.isDefaultPrevented() || event.altKey || event.ctrlKey || event.metaKey) return;
                   const next = event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
@@ -1237,7 +1262,7 @@ export function PracticeView({
                   if (next < 0) return;
                   event.preventDefault();
                   tabRefs.current[next]?.focus();
-                  setSubTab(tabs[next].id);
+                  selectSubTab(tabs[next].id);
                 }}
               >
                 <Icon size={tier === 'primary' ? 16 : 14} aria-hidden />
@@ -1251,7 +1276,18 @@ export function PracticeView({
             ))}
           </div>
             {onOpenMock && (
-              <button type="button" className="study-review-mock nw-review-primary-tab" data-tier="primary" data-testid="review-open-mock" onClick={onOpenMock}>
+              <button
+                type="button"
+                className="study-review-mock nw-review-primary-tab"
+                data-tier="primary"
+                data-active={subTab === 'mock' ? 'true' : undefined}
+                data-testid="review-open-mock"
+                disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
+                onClick={() => {
+                  if (embeddedMock) selectSubTab('mock');
+                  else onOpenMock();
+                }}
+              >
                 <ClipboardCheck size={16} aria-hidden /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
               </button>
             )}
@@ -1263,6 +1299,23 @@ export function PracticeView({
             </p>
           )}
         </header>
+        {(onOpenGraph || embeddedGraph) && (
+          <div className="nw-subtabs" role="group" aria-label={zh ? '复习扩展视图' : 'Review sub-views'}>
+            <button
+              type="button"
+              data-testid="review-open-graph"
+              aria-pressed={subTab === 'graph'}
+              disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
+              onClick={() => {
+                if (embeddedGraph) selectSubTab('graph');
+                else onOpenGraph?.();
+              }}
+            >
+              <Network size={14} aria-hidden />
+              <span>{zh ? '知识图谱与先修补救' : 'Knowledge map & repair'}</span>
+            </button>
+          </div>
+        )}
         {filters && <aside className="study-plan study-between" data-testid="review-filters">
           <strong>{zh ? '复习筛选 · ' : 'Review filters · '}{filters}</strong>
           {!filteredEmpty && <button type="button" className="study-secondary" disabled={cardBusy} onClick={clearFilters}>
@@ -1296,7 +1349,15 @@ export function PracticeView({
               : zh ? '最后一题' : 'Last question'}
           </aside>
         )}
-        {subTab === 'remediation' ? (
+        {subTab === 'mock' && embeddedMock ? (
+          <div id="practice-content" className="nw-review-embedded" data-testid="practice-embedded-mock">
+            {embeddedMock}
+          </div>
+        ) : subTab === 'graph' && embeddedGraph ? (
+          <div id="practice-content" className="nw-review-embedded" data-testid="practice-embedded-graph">
+            {embeddedGraph}
+          </div>
+        ) : subTab === 'remediation' ? (
           <RemediationPanel key={scopeId} course={course} scopeId={scopeId} lang={lang} onJumpToConcept={onJumpToConcept} onProgress={notifyProgress} />
         ) : subTab === 'blind' ? (
           <BlindTestPanel key={scopeId} course={course} scopeId={scopeId} lang={lang} onProgress={notifyProgress} />

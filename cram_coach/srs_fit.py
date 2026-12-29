@@ -23,7 +23,7 @@ def _history(db, course):
     rows = db.execute(
         """SELECT l.id,l.card_id,l.rating,l.mastery_level,l.review_time_ms
            FROM available_cards c JOIN review_logs l ON c.id=l.card_id
-           WHERE c.course=? ORDER BY l.review_time_ms DESC,l.id DESC LIMIT ?""",
+           WHERE c.course=? ORDER BY l.review_time_ms DESC,l.event_order DESC,l.id DESC LIMIT ?""",
         (course, MAX_LOGS + 1),
     )
     return [tuple(row) for row in rows]

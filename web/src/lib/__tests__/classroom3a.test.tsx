@@ -5,6 +5,7 @@ import { TutorOutline } from '../../components/TutorOutline';
 import SourceReader, { type SourcePage } from '../../components/SourceReader';
 import { WorkspaceFrame } from '../../components/WorkspaceFrame';
 import { TeacherContext } from '../teacher';
+import { saveCourseLocalOnly } from '../coursePrivacy';
 import { WorkspaceProvider, createStore } from '../workspaceStore';
 import { OverlayStackProvider } from '../overlayStack';
 import { backTargetLabel, popViewHistory, pushViewHistory, type ViewHistoryEntry } from '../viewHistory';
@@ -27,6 +28,9 @@ const configuredSettings = {
   core_model: 'gpt-4.1',
   reasoning_provider: 'openai',
   reasoning_model: 'gpt-4.1',
+  reasoning_destination: 'https://reasoning.example',
+  reasoning_effective_model: 'actual-reasoning-model',
+  reasoning_route_token: 'private-route-token',
   has_api_key: true,
 } as SettingsConfig;
 
@@ -110,6 +114,19 @@ function renderClassroom(
 }
 
 describe('Task 3A · LiveClassroom composer, freedom, AI fallback & unified feedback', () => {
+  it('#52 renders the effective reasoning service beside course-local mode after remount', () => {
+    saveCourseLocalOnly('Sec101', true);
+    try {
+      for (const html of [renderClassroom({}, { configured: true }), renderClassroom({}, { configured: true })]) {
+        expect(html).toContain('本课仅查本地讲义');
+        expect(html).toContain('https://reasoning.example');
+        expect(html).toContain('actual-reasoning-model');
+        expect(html).toContain('相关对话、作答和课件片段');
+        expect(html).not.toContain('private-route-token');
+      }
+    } finally { saveCourseLocalOnly('Sec101', false); }
+  });
+
   it('renders the Prism smoked-glass composer always visible with quick chips without toggling ask', () => {
     const html = renderClassroom();
     expect(html).toContain('data-testid="live-prism-composer"');

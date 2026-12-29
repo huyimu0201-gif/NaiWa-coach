@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiPost, studyApi } from '@/lib/api';
+import { trashLens } from '@/lib/lensRemoval';
 import { getLensAsset } from '@/lib/assets';
 import { friendlyError } from '@/lib/friendlyErrors';
 import { LENS_CONTEXT_LABELS } from '@/lib/i18n';
@@ -45,7 +46,7 @@ export interface LensStudioDrawerProps {
 /**
  * Thinking Lenses CRUD Studio.
  * - Built-in 10 lenses are read-only.
- * - Custom lens metadata edits NEVER require re-entering the write-only template.
+ * - Custom lens metadata edits never require fetching a private template.
  */
 export function LensStudioDrawer({
   open,
@@ -65,6 +66,12 @@ export function LensStudioDrawer({
   const [contexts, setContexts] = useState<LensContext[]>(['tutor_followup', 'little_ask']);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<LensMeta | null>(null);
+  const [trash, setTrash] = useState<LensMeta[]>([]);
+  const [trashRevision, setTrashRevision] = useState(0);
+  const [trashError, setTrashError] = useState('');
+  const [original, setOriginal] = useState<{ id: string; text: string }>();
+  const templateRequest = useRef(0);
   const [formOpen, setFormOpen] = useState(false);
   const [transferBusy, setTransferBusy] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -114,10 +121,33 @@ export function LensStudioDrawer({
     if (!open) {
       setFormOpen(false);
       setEditingId(null);
+      setOriginal(undefined);
+      setConfirming(null);
+      setTrash([]);
+      return;
     }
-  }, [open]);
+    const controller = new AbortController();
+    setTrashError('');
+    void apiPost<{ lenses: LensMeta[] }>('lens_list', { trashed: true }, undefined, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setTrash(result.lenses.filter(l => !l.builtin)); })
+      .catch(error => { if (!controller.signal.aborted) setTrashError(friendlyError(error).message); });
+    return () => { controller.abort(); templateRequest.current++; };
+  }, [open, trashRevision]);
+
+  async function showOriginal(id: string) {
+    const version = ++templateRequest.current;
+    setOriginal(undefined);
+    if (original?.id === id) return;
+    setTransferBusy(true);
+    try {
+      const bundle = await studyApi.exportLenses(id);
+      if (templateRequest.current === version) setOriginal({ id, text: bundle.lenses[0].template });
+    } catch (error) { toast.error(friendlyError(error).message); }
+    finally { setTransferBusy(false); }
+  }
 
   const startCreate = () => {
+    setConfirming(null);
     setEditingId(null);
     setTitle('');
     setCategory('自定义');
@@ -129,6 +159,7 @@ export function LensStudioDrawer({
   };
 
   const startEdit = (lens: LensMeta) => {
+    setConfirming(null);
     setEditingId(lens.id);
     setTitle(lens.title);
     setCategory(lens.category || '自定义');
@@ -201,16 +232,22 @@ export function LensStudioDrawer({
     }
   };
 
-  const handleDelete = async (lens: LensMeta) => {
+  const updateTrash = async (lens: LensMeta, restore = false) => {
+    if (deletingId || lens.builtin) return;
     setDeletingId(lens.id);
     try {
-      await apiPost('lens_delete', { id: lens.id });
+      if (restore) await apiPost('lens_restore', { id: lens.id });
+      else if (!await trashLens(lens, confirming, apiPost)) return;
+      setConfirming(null);
+      setOriginal(undefined);
+      setTrashRevision(n => n + 1);
+      if (editingId === lens.id) { setEditingId(null); setFormOpen(false); }
       await onRefreshLenses();
       playSound('pebble');
-      toast.success(
+      toast.success(restore ? (lang === 'zh' ? `已恢复「${lens.title}」` : `Restored “${lens.title}”`) :
         lang === 'zh'
-          ? `已删除透镜「${lens.title}」（历史教学回合已保留）`
-          : `Deleted "${lens.title}" (historical turns kept)`,
+          ? `「${lens.title}」已移入回收站，可随时恢复。`
+          : `Moved “${lens.title}” to trash. You can restore it.`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -240,7 +277,7 @@ export function LensStudioDrawer({
                   <p className="text-[11px] text-[var(--mute)]">
                     {lang === 'zh'
                       ? '用不同方法理解同一考点。例如，要求用类比时，老师会用熟悉的事物解释新概念。'
-                      : '10 read-only built-ins · Write-only custom templates'}
+                      : 'Read-only built-ins · View or export your own templates locally'}
                   </p>
                 </div>
               </div>
@@ -367,7 +404,7 @@ export function LensStudioDrawer({
                           placeholder={
                             lang === 'zh'
                               ? '写下希望老师怎样讲解（5–8000 字）。例如，先用生活中的例子说明，再解释公式。'
-                              : 'Enter write-only instruction template (5–8000 chars)...'
+                              : 'Enter instructions (5–8000 chars)...'
                           }
                           className="w-full rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 font-mono text-xs text-[var(--ink)]"
                         />
@@ -375,8 +412,8 @@ export function LensStudioDrawer({
                           <AlertTriangle className="size-3 shrink-0 mt-0.5" />
                           <span>
                             {lang === 'zh'
-                              ? '保存后不能在这里查看原文，请自行留存副本。请勿填写私人文件路径。'
-                              : 'Templates are write-only and never returned by APIs.'}
+                              ? '保存后可在本机查看或导出原文。请勿填写私人文件路径。'
+                              : 'View or export saved templates on this computer. Do not include private file paths.'}
                           </span>
                         </div>
                       </>
@@ -487,18 +524,27 @@ export function LensStudioDrawer({
                             >
                               <Edit3 className="size-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              disabled={deletingId === lens.id}
-                              onClick={() => handleDelete(lens)}
-                              title={lang === 'zh' ? '删除（保留历史回合）' : 'Delete'}
-                              className="rounded-lg p-1 text-[var(--mute)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)] cursor-pointer"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
                           </div>
                         </div>
                         <p className="text-[11px] text-[var(--mute)]">{lens.summary}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <button type="button" className="study-quiet" disabled={transferBusy}
+                            aria-expanded={original?.id === lens.id} onClick={() => void showOriginal(lens.id)}>
+                            {original?.id === lens.id ? (lang === 'zh' ? '收起原文' : 'Hide template') : (lang === 'zh' ? '查看原文' : 'View template')}
+                          </button>
+                          <button type="button" disabled={!!deletingId || confirming?.id === lens.id}
+                            onClick={() => setConfirming(lens)} className="inline-flex items-center gap-1 rounded-lg p-1 text-[var(--mute)] hover:text-[var(--danger)] cursor-pointer">
+                            <Trash2 className="size-3.5" />{lang === 'zh' ? '移入回收站' : 'Move to trash'}
+                          </button>
+                        </div>
+                        {original?.id === lens.id && <p className="whitespace-pre-wrap select-text text-xs break-words">{original.text}</p>}
+                        {confirming?.id === lens.id && <div className="space-y-2" role="alert">
+                          <p>{lang === 'zh' ? `将「${lens.title}」移入回收站？历史回合会保留。` : `Move “${lens.title}” to trash? Past turns will be kept.`}</p>
+                          <button type="button" className="study-secondary" disabled={!!deletingId}
+                            onClick={() => setConfirming(null)}>{lang === 'zh' ? '取消' : 'Cancel'}</button>
+                          <button type="button" className="study-quiet text-[var(--danger)]" disabled={!!deletingId}
+                            onClick={() => void updateTrash(lens)}>{lang === 'zh' ? '确认移入回收站' : 'Confirm move to trash'}</button>
+                        </div>}
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex flex-wrap gap-1">
                             {lens.recommended_contexts?.map((c) => (
@@ -530,6 +576,16 @@ export function LensStudioDrawer({
                 )}
               </section>
 
+              {(!!trash.length || trashError) && <section className="space-y-2">
+                <h3 className="font-bold text-[var(--ink)]">{lang === 'zh' ? '透镜回收站' : 'Lens trash'}</h3>
+                {trashError && <p role="alert">{trashError}
+                  <button type="button" className="study-quiet" onClick={() => setTrashRevision(n => n + 1)}>{lang === 'zh' ? '重试' : 'Retry'}</button></p>}
+                {trash.map(lens => <div key={lens.id} className="flex items-center justify-between gap-2">
+                  <span>{lens.title}</span>
+                  <button type="button" className="study-secondary" disabled={!!deletingId}
+                    onClick={() => void updateTrash(lens, true)}>{lang === 'zh' ? '恢复' : 'Restore'}</button>
+                </div>)}
+              </section>}
               {/* Built-in Lenses (Read-only) */}
               <section className="space-y-2">
                 <h3 className="flex items-center gap-1.5 font-bold text-[var(--ink)]">

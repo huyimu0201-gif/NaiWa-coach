@@ -34,10 +34,48 @@ def _numbers(text):
 
 def _anchors(lesson):
     q = lesson["question"]
-    values = [lesson["rule"], q["stem"], q["options"]]
+    # Option labels and distractors are visible even to someone guessing.
+    values = [lesson["rule"], q["stem"]]
     if ops := lesson.get("ops"):
         values.extend(ops["chain"])
     return " ".join(values)
+
+
+def verified_start(question, rule, response):
+    """An independent check needs positive evidence, not lexical relevance."""
+    if _STUCK.search(response):
+        return False
+    text = rubric._math_text(response).strip().rstrip("。").strip()
+    if calc := engine.arithmetic(question["stem"]):
+        match, result = calc
+        left, op, right = match[1], rubric._clean(match[2]), match[3]
+        setup = re.fullmatch(
+            r"(\d+)\s*([+*/-])\s*(\d+)(?:\s*=\s*(-?\d+))?", text
+        )
+        if setup:
+            valid = {(left, op, right)}
+            if op in ("+", "*"):
+                valid.add((right, op, left))
+            return setup.group(1, 2, 3) in valid and setup[4] in (None, result)
+        # Only a single unambiguous operation can stand in for a setup.
+        return bool(re.fullmatch(
+            rf"(?:先|首先)?(?:使用|采用|用|做|use\s+)?(?:{_OPS[op]})(?:法)?(?:计算|运算)?",
+            text, re.I,
+        ))
+
+    # Match the *whole* source-backed explanation. A chapter title, an option,
+    # or the overlap of two CJK bigrams cannot validate a claim about a rule.
+    explanation = question.get("analysis") or ""
+    if not explanation and not question["options"] and "=" in rule:
+        explanation = rule
+    key = rubric._clean(explanation).rstrip("。")
+    if not key or len(key) < 4 or key == rubric._clean(question["stem"]).rstrip("。"):
+        return False
+    for option in question["options"].splitlines():
+        value = re.sub(r"^\s*[A-H][.、):：]\s*", "", option)
+        if key == rubric._clean(value).rstrip("。"):
+            return False
+    return rubric._clean(text) == key
 
 
 def _formula(lesson, answer):
@@ -243,6 +281,7 @@ def commit(db, session, lesson, args):
     assisted = lesson.get("assisted", False)
     uncertain = (
         assisted
+        or marked.get("pending_verification", False)
         or mastery.flag(args, "uncertain")
         or args.get("mastery_level") in (2, 3)
     )
@@ -265,7 +304,7 @@ def commit(db, session, lesson, args):
         db,
         q["course"],
         q["id"],
-        marked["passed"] if marked["score"] is not None else None,
+        marked["passed"] if marked["score"] is not None and not marked.get("pending_verification") else None,
         options,
         kind="grade",
         source_id=aid,

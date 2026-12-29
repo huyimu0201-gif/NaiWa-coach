@@ -163,7 +163,7 @@ def index_pending(db, course):
     db.execute("DELETE FROM legal_pending WHERE course=?", (course,))
 
 
-def _refs(db, course, cid, *, offset=None, selection=None):
+def _refs(db, course, cid, *, offset=None, selection=None, grouped=False):
     # Only use the indexed legal hits. Never return answers from a held bank page.
     args = {"course": course, "cid": cid, "offset": offset, "limit": _PAGE_SIZE}
     scope = "legal_refs r"
@@ -173,10 +173,15 @@ def _refs(db, course, cid, *, offset=None, selection=None):
     if selection is not None:
         args["title"], args["article"] = selection
         condition = " AND r.title=:title AND r.article=:article"
-    elif offset is None:
+    elif offset is None and not grouped:
         condition = " AND cache.result IS NOT NULL"
     page = "LIMIT 1" if selection is not None else ""
     fields = "r.page_id,NULL total"
+    if grouped:
+        # Preserve every page until we know which edition carries the warning.
+        # A GROUP BY with an arbitrary representative can hide a wording change.
+        fields = "r.page_id,r.start,r.length"
+        page = "ORDER BY r.title,r.article,r.year DESC,r.page_id"
     if offset is not None:
         fields = "min(r.page_id) page_id,count(*) OVER () total"
         page = """GROUP BY r.title,r.article,r.year
@@ -310,9 +315,16 @@ def teaching_sources(db, course, cid, sources):
                 )
         key = "quote" if "quote" in source else "body"
         amended = dict(source, legal_update=True)
+        if any(field in source for field in ("verified", "span", "source_revision", "references")):
+            # This prose comes from a registry, not a span in the cited handout.
+            # Keep the old page as historical context only.
+            amended.update(verified=False, span=None, source_revision="", match="unverified")
+            amended.pop("references", None)
         if not any(update["latest_text"] for update in updates):
             amended["metadata_only"] = True
         amended[key] = "\n".join(dict.fromkeys(lines))
+        if key == "quote" and "body" in amended:
+            amended["body"] = amended[key]
         if "anchor" in amended:
             amended["anchor"] = ""
         result.append(amended)
@@ -329,6 +341,96 @@ def _status(db, course, cid, offset):
         items=items,
         total=rows[0]["total"] if rows else 0,
         offset=offset,
+        old_syllabus=study_settings.get(db, course)["old_syllabus"],
+        legal_update=update,
+    )
+
+
+def _location(db, course, row, pool):
+    """Resolve the stored offset, never the first occurrence of similar text."""
+    from . import source_refs
+
+    if not row["length"] or row["page_id"] in pool.pages:
+        return None
+    page = db.execute(
+        """SELECT * FROM active_pages p WHERE p.course=? AND p.id=?
+           AND NOT EXISTS (SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
+           AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.page_id=p.id
+               AND q.course=p.course AND q.label='' AND q.parent IS NULL)""",
+        (course, row["page_id"]),
+    ).fetchone()
+    if not page:
+        return None
+    start = row["start"] - 1
+    ref = dict(
+        page_id=page["id"], file_id=page["file_id"],
+        source_revision=source_refs.revision(page),
+        span=dict(start=start, end=start + row["length"]),
+    )
+    try:
+        return source_refs.resolve(db, course, ref, pool=pool)
+    except ValueError:
+        # Header-only, OCR and restricted references have no verified body span.
+        return None
+
+
+def _grouped_status(db, course, cid, offset, limit, anomalies_only):
+    """Local metadata projection. Comparing editions never triggers a lookup."""
+    from . import verification
+
+    priority = {"repealed": 0, "edition": 1, "wording": 2}
+
+    def rank(entry):
+        record = entry["record"]
+        return (
+            priority.get(record.get("reason"), 3),
+            -(record.get("checked_at") or 0),
+            record["title"], record["article"], -int(record["year"] or 0), record["page_id"],
+        )
+
+    groups = {}
+    for row in _refs(db, course, cid, grouped=True):
+        entry = dict(record=_record(row), row=row)
+        key = row["title"], row["article"]
+        editions, pages = groups.setdefault(key, ({}, set()))
+        pages.add(row["page_id"])
+        year = row["year"]
+        candidate = editions.get(year)
+        entry["count"] = candidate["count"] + 1 if candidate else 1
+        if not candidate or rank(entry) < rank(candidate):
+            editions[year] = entry
+        else:
+            candidate["count"] += 1
+    ordered = []
+    for editions, pages in groups.values():
+        entries = sorted(editions.values(), key=rank)
+        ordered.append(dict(lead=entries[0], entries=entries, page_count=len(pages)))
+    ordered.sort(key=lambda group: rank(group["lead"]))
+    anomaly_count = sum(bool(group["lead"]["record"].get("reason")) for group in ordered)
+    if anomalies_only:
+        ordered = ordered[:anomaly_count]
+    pool = verification.teaching_pool(db, course) if ordered else None
+
+    def project(group):
+        editions = []
+        for entry in group["entries"]:
+            rec = entry["record"]
+            editions.append(dict(
+                year=rec["year"], status=rec["status"], reason=rec.get("reason", ""),
+                page_count=entry["count"], source=_location(db, course, entry["row"], pool),
+            ))
+        return dict(
+            group["lead"]["record"], editions=editions, page_count=group["page_count"],
+            source=editions[0]["source"],
+        )
+
+    items = [project(group) for group in ordered[offset : offset + limit]]
+    update = None
+    if anomaly_count:
+        update = project(ordered[0]) if offset else items[0]
+    return dict(
+        grouped=True, items=items, anomaly_count=anomaly_count, offset=offset, total=len(ordered),
+        has_more=offset + len(items) < len(ordered),
         old_syllabus=study_settings.get(db, course)["old_syllabus"],
         legal_update=update,
     )
@@ -352,13 +454,25 @@ def dispatch(db, course, action, args):
     offset = args.get("offset", 0)
     if type(offset) is not int or not 0 <= offset < 2**63:
         raise ValueError("Expected a non-negative offset")
+    grouped, anomalies = args.get("grouped", False), args.get("anomalies_only", False)
+    limit = args.get("limit", _PAGE_SIZE)
+    if type(grouped) is not bool or type(anomalies) is not bool:
+        raise ValueError("Expected boolean citation filters")
+    if (grouped or anomalies) and (type(limit) is not int or not 1 <= limit <= 50):
+        raise ValueError("Invalid citation limit")
+
+    def status(start=offset):
+        if grouped or anomalies:
+            return _grouped_status(db, course, cid, start, limit, anomalies)
+        return _status(db, course, cid, start)
+
     _guard(db, course, cid, action, args)
     index_pending(db, course)
     if not db.in_transaction:
         db.execute("BEGIN")
     _guard(db, course, cid, action, args)
     if action == "legal_status":
-        return _status(db, course, cid, offset)
+        return status()
     if action != "legal_verify" or args.get("consent") is not True:
         raise ValueError("Review the citation and approve the online check")
     selection = args.get("title"), args.get("article", "")
@@ -372,7 +486,7 @@ def dispatch(db, course, action, args):
         and row["checked_at"] > time() - _DAY
         and args.get("refresh") is not True
     ):
-        return _status(db, course, cid, offset)
+        return status()
     # Release both writer locks and read snapshots while waiting on the network.
     db.commit()
     result = legal_registry.verify(row["title"], row["article"])
@@ -381,11 +495,11 @@ def dispatch(db, course, action, args):
     if not next(_refs(db, course, cid, selection=selection), None):
         raise LookupError("Citation changed during verification")
     if not result:
-        return dict(_status(db, course, cid, offset), unavailable=True)
+        return dict(status(), unavailable=True)
     db.execute(
         """INSERT INTO legal_cache(course,title,article,checked_at,result) VALUES(?,?,?,?,?)
            ON CONFLICT(course,title,article) DO UPDATE SET
            checked_at=excluded.checked_at,result=excluded.result""",
         (course, *selection, int(time()), json.dumps(result, ensure_ascii=False)),
     )
-    return _status(db, course, cid, 0)
+    return status(0)

@@ -23,6 +23,10 @@ class AlreadyRunning(RuntimeError):
     """Another desktop process owns this library's native browser profile."""
 
 
+class PumpStalled(RuntimeError):
+    """The service is still reachable independently of WinForms."""
+
+
 class _DesktopServer(StudyServer):
     # Windows' SO_REUSEADDR can bind a port already in use by another app.
     allow_reuse_address = os.name != "nt"
@@ -82,18 +86,24 @@ def _restore_window(profile):
             and member.value
         ):
             return None
-        user.AllowSetForegroundWindow(pid)
-        reply = ctypes.c_size_t()
-        # WM_APP + 1, block without pumping messages, abort on hang or exit.
-        if not user.SendMessageTimeoutW(
-            hwnd, 0x8001, 0, 0, 0x23, 2000, ctypes.byref(reply)
-        ):
+        # Read HWND properties without entering the other thread's message
+        # loop. In particular, activation never waits behind a WebView callback.
+        user.GetPropW.restype = wt.HANDLE
+        user.GetPropW.argtypes = [wt.HWND, wt.LPCWSTR]
+        reply = user.GetPropW(hwnd, "NaiWa.Origin") or 0
+        pulse = user.GetPropW(hwnd, "NaiWa.Pump") or 0
+        port = reply & 0xFFFF
+        if not port or reply >= 0x20000:
             return None
-        port = reply.value & 0xFFFF
-        if port and reply.value < 0x20000:
-            scheme = "https" if reply.value & 0x10000 else "http"
-            return f"{scheme}://127.0.0.1:{port}"
-        return None
+        scheme = "https" if reply & 0x10000 else "http"
+        origin = f"{scheme}://127.0.0.1:{port}"
+        elapsed = ((kernel.GetTickCount() | 1) - pulse) & 0xFFFFFFFF
+        if not pulse or elapsed >= 1500:
+            raise PumpStalled(origin)
+        user.AllowSetForegroundWindow(pid)
+        if not user.PostMessageW(hwnd, 0x8001, 0, 0):
+            raise PumpStalled(origin)
+        return origin
     finally:
         if proc:
             kernel.CloseHandle(proc)
@@ -150,11 +160,13 @@ def _window_job(profile):
 
 
 def _show(host, url, profile, supervise):
+    from .host_watchdog import monitor
+
     with subprocess.Popen(
         [str(host), url, str(profile), "--wait-for-owner"],
         cwd=host.parent,
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
     ) as proc:
@@ -165,7 +177,8 @@ def _show(host, url, profile, supervise):
             with proc.stdin as gate:
                 gate.write(b"start\n")
                 gate.flush()
-            return proc.wait()
+            with monitor(proc, profile):
+                return proc.wait()
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -207,7 +220,7 @@ def _serving(data, *, port, lan, tls, demo):
             jobs = srv.jobs
             with jobs.lock:
                 for job in jobs.table.values():
-                    if job.result is None:
+                    if job.result is None and job.phase != "committing":
                         job.stop.set()
                 jobs.lock.notify_all()
                 jobs.lock.wait_for(
@@ -233,7 +246,17 @@ def run(data, *, port=None, demo=False, lan=False, tls=None, machine=False):
         try:
             supervise = owner.enter_context(_window_job(profile))
         except AlreadyRunning:
-            url = _restore_window(profile)
+            try:
+                url = _restore_window(profile)
+            except PumpStalled as exc:
+                url = str(exc)
+                if machine:
+                    print(json.dumps(dict(url=url, desktop=True, restored=False, recovery=True)), flush=True)
+                else:
+                    import webbrowser
+
+                    webbrowser.open(url)
+                return 0
             if url:
                 if machine:
                     print(

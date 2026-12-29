@@ -98,8 +98,9 @@ def migrate(db):
             "pending_hint INTEGER NOT NULL DEFAULT 0 CHECK(pending_hint IN (0,1))",
         ),
         "attempts": ("assisted INTEGER NOT NULL DEFAULT 0 CHECK(assisted IN (0,1))",),
-        "t0_events": ("timezone TEXT",),
+        "t0_events": ("timezone TEXT", "event_order TEXT NOT NULL DEFAULT ''"),
         "review_logs": (
+            "event_order TEXT NOT NULL DEFAULT ''",
             "confidence REAL CHECK(confidence BETWEEN 0 AND 1)",
             "calibration_gap REAL CHECK(calibration_gap BETWEEN -1 AND 1)",
         ),
@@ -113,6 +114,8 @@ def migrate(db):
         course TEXT PRIMARY KEY, parameters_json TEXT NOT NULL,
         sample_count INTEGER NOT NULL, trained_time_ms INTEGER NOT NULL,
         baseline_loss REAL NOT NULL, optimized_loss REAL NOT NULL)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS review_event_order
+                  ON review_logs(card_id,review_time_ms DESC,event_order DESC,id DESC)""")
     db.execute("""CREATE INDEX IF NOT EXISTS review_chronology
                   ON review_logs(card_id,review_time_ms DESC,id DESC)""")
     # The expression index on ifnull(concept_id,0) does not cover this
@@ -186,7 +189,10 @@ def set_evergreen(db, course, args):
         (flag, course, target),
     ).rowcount:
         raise LookupError("Unknown target")
-    return {"ok": True, key: target, "evergreen": flag}
+    # The service owns an IMMEDIATE transaction. Keep the flag, queue and
+    # before/after summary in that same transaction, even for a whole concept.
+    schedule = reschedule(db, course, **{key: target})
+    return {"ok": True, key: target, "evergreen": flag, **schedule}
 
 
 def _scheduler(row, weights=None):
@@ -433,7 +439,7 @@ def _deep_due(db, cid, card, level, flagged, fallback):
         return fallback
     history = db.execute(
         """SELECT mastery_level, flagged FROM review_logs WHERE card_id=?
-           ORDER BY review_time_ms DESC,id DESC LIMIT 5""", (cid,)
+           ORDER BY review_time_ms DESC,event_order DESC,id DESC LIMIT 5""", (cid,)
     )
     streak = 0
     for rating, assisted in history:
@@ -450,18 +456,23 @@ def _deep(db, course):
     ).fetchone()[0] == "deep"
 
 
-def reschedule(db, course, *, now=None):
+def reschedule(db, course, *, now=None, card_id=None, concept_id=None):
     exam = _exam(db, course)
     deep = _deep(db, course)
+    where, params = "c.course=?", (course,)
+    if card_id is not None:
+        where, params = "c.course=? AND c.id=?", (course, card_id)
+    elif concept_id is not None:
+        where, params = "c.course=? AND c.concept_id=?", (course, concept_id)
     cards = db.execute(
         f"""
         SELECT c.id,c.fsrs_state_json,l.timezone,l.flagged OR {drill_filters.DISPUTED}, {_TIER},
-        l.mastery_level,{_EVERGREEN} FROM srs_cards c
+        l.mastery_level,{_EVERGREEN},c.due_at FROM srs_cards c
         LEFT JOIN review_logs l ON l.id={drill_filters.latest_review("c")}
-        WHERE c.course=?""",
-        (course,),
+        WHERE {where}""",
+        params,
     ).fetchall()
-    for cid, raw, timezone, flagged, tier, level, evergreen in cards:
+    for cid, raw, timezone, flagged, tier, level, evergreen, _old_due in cards:
         card = _stored_card(raw, cid)
         if card is None:
             _rescore(db, course, _get(db, course, cid), None, True, now=now)
@@ -479,6 +490,17 @@ def reschedule(db, course, *, now=None):
             due = _deep_due(db, cid, card, level, flagged, due)
         db.execute(
             "UPDATE srs_cards SET due_at=? WHERE id=? AND due_at<>?", (due, cid, due)
+        )
+    if card_id is not None or concept_id is not None:
+        next_due = db.execute(
+            f"SELECT min(c.due_at) FROM srs_cards c WHERE {where}", params
+        ).fetchone()[0]
+        return dict(
+            scheduled=len(cards),
+            previous_due_at=min((row[-1] for row in cards), default=None),
+            due_at=next_due,
+            exam_date=exam.isoformat() if exam else None,
+            post_exam=_post_exam(exam, mastery.user_zone(), now),
         )
 
 
@@ -592,10 +614,13 @@ def _answer(
         if attempt_id is not None
         else None
     )
+    from .learning_evidence import event_order
+
+    order = event_order.get()
     entry = db.execute(
         """INSERT INTO review_logs(card_id,rating,state,review_time_ms,duration_ms,timezone,
-        day_start,mastery_level,mistake_tag,note,flagged,attempt_id,confidence,calibration_gap)
-        VALUES(?,?,0,?,?,?,?,?,?,?,?,?,?,?)
+        day_start,mastery_level,mistake_tag,note,flagged,attempt_id,confidence,calibration_gap,event_order)
+        VALUES(?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(attempt_id) DO UPDATE SET rating=excluded.rating,
           mastery_level=excluded.mastery_level,mistake_tag=excluded.mistake_tag,note=excluded.note,
           confidence=coalesce(excluded.confidence,confidence),
@@ -615,6 +640,7 @@ def _answer(
             attempt_id,
             confidence,
             gap,
+            order,
         ),
     ).fetchone()
     if not entry:
@@ -625,6 +651,7 @@ def _answer(
         learning_evidence.record(
             db, course, row["concept_id"], "miss" if mastery_level < 2 else "uncertain",
             tag=learning_evidence.infer(mistake_tag), review_log_id=entry["id"],
+            now=review_instant(now_ms),
         )
     if (
         previous
@@ -644,8 +671,9 @@ def _answer(
     if (
         reviewed_at
         and db.execute(
-            "SELECT 1 FROM review_logs WHERE card_id=? AND review_time_ms>? AND review_time_ms<? LIMIT 1",
-            (cid, now_ms, _MAX_REVIEW_MS),
+            """SELECT 1 FROM review_logs WHERE card_id=?
+               AND (review_time_ms,event_order)>(?,?) AND review_time_ms<? LIMIT 1""",
+            (cid, now_ms, order, _MAX_REVIEW_MS),
         ).fetchone()
     ):
         correcting = True
@@ -664,7 +692,13 @@ def correct_mock_review(db, course, log_id, level, tag, flagged):
     ).fetchone()
     if not entry:
         raise LookupError("Unknown exam review")
-    return _rescore(db, course, _get(db, course, entry["card_id"]), entry, True)
+    from . import learning_evidence
+
+    row = _get(db, course, entry["card_id"])
+    learning_evidence.correct_review(
+        db, course, row["concept_id"], log_id, review_instant(entry["review_time_ms"]), level, tag
+    )
+    return _rescore(db, course, row, entry, True)
 
 
 def _rescore(db, course, row, entry, correcting, *, now=None):
@@ -690,7 +724,7 @@ def _rescore(db, course, row, entry, correcting, *, now=None):
         reps = lapses = 0
         history = []
         for log in db.execute(
-            "SELECT * FROM review_logs WHERE card_id=? ORDER BY review_time_ms,id",
+            "SELECT * FROM review_logs WHERE card_id=? ORDER BY review_time_ms,event_order,id",
             (cid,),
         ):
             when = review_instant(log["review_time_ms"])
@@ -753,20 +787,29 @@ def _rescore(db, course, row, entry, correcting, *, now=None):
         row["concept_id"] is not None
         and not db.execute(
             """SELECT 1 FROM review_logs l JOIN srs_cards c ON c.id=l.card_id
-           WHERE c.course=? AND c.concept_id=? AND (l.review_time_ms,l.id)>(?,?)
+           WHERE c.course=? AND c.concept_id=? AND (l.review_time_ms,l.event_order,l.id)>(?,?,?)
            AND l.review_time_ms<? LIMIT 1""",
             (
                 course,
                 row["concept_id"],
                 latest["review_time_ms"],
+                latest["event_order"],
                 latest["id"],
                 _MAX_REVIEW_MS,
             ),
         ).fetchone()
     ):
+        # A delayed rating must never overwrite a newer independently verified trial.
+        verified = db.execute(
+            "SELECT verified_at FROM learning_state WHERE course=? AND concept_id=?",
+            (course, row["concept_id"]),
+        ).fetchone()
+        level = latest["mastery_level"]
+        if verified and verified[0] and datetime.fromisoformat(verified[0]) >= review_instant(latest["review_time_ms"]):
+            level = 5
         db.execute(
             "UPDATE concepts SET mastery_level=? WHERE id=? AND course=? AND active",
-            (latest["mastery_level"], row["concept_id"], course),
+            (level, row["concept_id"], course),
         )
     memory.review(db, course, entry["id"])
     return _get(db, course, cid, post_exam=post_exam)
@@ -1105,8 +1148,13 @@ def review(db, course, data, *, when=None):
     """Apply the same self-rating and assistance rules online and offline."""
     row = _get(db, course, data.get("card_id"), visible=True)
     level = data.get("mastery_level")
-    if row["card_type"] in study_cards.KINDS:
+    versioned = row["card_type"] in study_cards.KINDS
+    if versioned or "scope_id" in data:
         study_cards.check_scope(db, course, data)
+    if not versioned and data.get("card_version") is not None:
+        # After a restore the same numeric id may designate an ordinary card.
+        raise LookupError("Study card changed")
+    if versioned:
         if not row.get("anchor") or data.get("card_version") != row["anchor"]["version"]:
             raise LookupError("Study card changed")
         closed = db.execute("SELECT mode='closed' FROM courses WHERE name=?", (course,)).fetchone()[0]
@@ -1136,8 +1184,10 @@ def review(db, course, data, *, when=None):
             kind="review",
             now=when,
         )
-        if outcome in ("assisted", "red") and level > 2 and "closed_book" in data:
-            effective = 1
+        if outcome in ("assisted", "red"):
+            effective = min(effective, 1)
+            if data.get("recall_score") is None:
+                accuracy = 0.0
     options = {
         key: data[key] for key in ("mistake_tag", "note", *MEASURES) if key in data
     }
@@ -1150,7 +1200,8 @@ def review(db, course, data, *, when=None):
            FROM review_logs WHERE card_id=? ORDER BY id DESC LIMIT 1""",
         (row["id"],),
     ).fetchone()
-    result = {"card": card, "metrics": dict(measures)}
+    result = {"card": card, "metrics": dict(measures), "effective_level": effective,
+              "closed_book": data.get("closed_book"), "evidence": outcome if row["question_id"] else None}
     if row["card_type"] in study_cards.KINDS:
         result["independent"] = effective >= 4 and accuracy == 1
     return result

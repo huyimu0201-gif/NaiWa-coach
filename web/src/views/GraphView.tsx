@@ -2,11 +2,13 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { GraphTrace } from '@/components/GraphTrace';
 import { GraphIndex } from '@/components/GraphIndex';
 import { labels, type StudyGraph, type TracePlan } from '@/lib/graphTrace';
-import { ArrowRight, ChevronDown, ChevronRight, Copy, Download, HelpCircle } from 'lucide-react';
-import { apiPost } from '@/lib/api';
+import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Copy, Download, HelpCircle, Layers, Play, Sparkles, Workflow } from 'lucide-react';
+import { apiPost, studyApi, type RepairPath, type TeacherTrace } from '@/lib/api';
 import { warmOverlay } from '@/lib/overlayModules';
 import { useWorkspace } from '@/lib/workspaceStore';
 import type { GraphNodeData, Lang, WeakChain } from '@/lib/types';
+import type { HistoryGraphMode } from '@/lib/viewHistory';
+import type { CanvasControls } from '@/components/LogicCanvas';
 import { StrictMermaidDiagram } from '@/components/ui/StrictMermaidDiagram';
 import { toast } from '@/components/ui/sonner';
 import '@/styles/graph.css';
@@ -16,18 +18,22 @@ const ChapterMindMap = lazy(() =>
   import('@/components/PrerequisiteMap').then((m) => ({ default: m.ChapterMindMap })),
 );
 
-const modes = [
+export type GraphMode = HistoryGraphMode;
+
+const FULL_MODES = [
   ['trace', '错题溯源', 'Trace mistakes'],
   ['dag', '先修关系', 'Prerequisites'],
   ['paths', '薄弱路径', 'Weak links'],
-  ['mindmap', '章节思维导图', 'Chapter map'],
   ['mermaid', '流程图源码', 'Mermaid'],
 ] as const;
+
 type Open = (id: number) => void;
 
-function pickInitialDagFocus(graph: StudyGraph, preferredId?: number): number | null {
+function pickInitialDagFocus(graph: StudyGraph, preferredId?: number | null): number | null {
   if (!graph.nodes.length) return null;
   if (preferredId != null && graph.nodes.some((n) => n.id === preferredId)) return preferredId;
+  const weakChainTarget = graph.weak_chains?.[0]?.path.at(-1) ?? graph.weak_chains?.[0]?.concept_id;
+  if (weakChainTarget != null && graph.nodes.some((n) => n.id === weakChainTarget)) return weakChainTarget;
   const deg = new Map<number, number>();
   for (const e of graph.edges) {
     deg.set(e.source, (deg.get(e.source) ?? 0) + 1);
@@ -36,20 +42,30 @@ function pickInitialDagFocus(graph: StudyGraph, preferredId?: number): number | 
   const hasEdge = (n: GraphNodeData) => (deg.get(n.id) ?? 0) > 0;
   return (
     graph.nodes.find((n) => n.status === 'weak' && hasEdge(n))?.id ??
+    graph.nodes.find((n) => n.status === 'weak')?.id ??
     graph.nodes.find((n) => n.status === 'learning' && hasEdge(n))?.id ??
     graph.nodes.find(hasEdge)?.id ??
-    graph.nodes.find((n) => n.status === 'weak')?.id ??
     graph.nodes[0].id
   );
 }
 
-/** CSP-safe PNG export for the rendered StrictMermaidDiagram SVG (Blob URL only, zero data: URLs). */
-async function exportRenderedSvgAsPng(container: HTMLElement | null, filename: string): Promise<boolean> {
-  const svg = container?.querySelector('svg');
-  if (!svg) return false;
-  const vb = svg.viewBox.baseVal;
-  const width = Math.max(320, Math.round(vb?.width || svg.getBoundingClientRect().width || 800));
-  const height = Math.max(200, Math.round(vb?.height || svg.getBoundingClientRect().height || 480));
+/**
+ * Find the actual rendered Mermaid diagram SVG — never an icon SVG inside a button (#39).
+ */
+export function findMermaidDiagramSvg(container: HTMLElement | null): SVGSVGElement | null {
+  if (!container) return null;
+  return Array.from(container.querySelectorAll<SVGSVGElement>('svg[data-mermaid-diagram]'))
+    .find(svg => !svg.closest('button') && svg.querySelector('rect.cc-mermaid-node')) ?? null;
+}
+
+/** Serialize the renderer-owned SVG with standalone colors and intrinsic dimensions. */
+async function exportRenderedSvgAsPng(svg: SVGSVGElement, filename: string): Promise<boolean> {
+  if (!svg.isConnected || !svg.querySelector('text.cc-mermaid-label')?.textContent?.trim()) return false;
+  const { width, height } = svg.viewBox.baseVal;
+  if (!(width >= 168 && height >= 52)) return false;
+  const scale = Math.min(3, 16384 / Math.max(width, height), Math.sqrt(32_000_000 / (width * height)));
+  const pixelsX = Math.ceil(width * scale);
+  const pixelsY = Math.ceil(height * scale);
   const rootStyle = getComputedStyle(document.documentElement);
   const col = (name: string, fallback: string) => rootStyle.getPropertyValue(name).trim() || fallback;
   const bg = col('--paper', '#0c1114');
@@ -59,9 +75,9 @@ async function exportRenderedSvgAsPng(container: HTMLElement | null, filename: s
   const accent = col('--accent', '#7ed4c0');
 
   const clone = svg.cloneNode(true) as SVGSVGElement;
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  clone.setAttribute('width', String(width));
-  clone.setAttribute('height', String(height));
+  // XMLSerializer supplies the namespace. A second xmlns breaks decoding in Chromium.
+  clone.setAttribute('width', String(pixelsX));
+  clone.setAttribute('height', String(pixelsY));
   clone.querySelectorAll('.cc-mermaid-node').forEach((el) => {
     el.setAttribute('fill', card);
     el.setAttribute('stroke', accent);
@@ -98,16 +114,14 @@ async function exportRenderedSvgAsPng(container: HTMLElement | null, filename: s
       image.onerror = () => reject(new Error('svg image decode failed'));
       image.src = svgUrl;
     });
-    const scale = Math.min(2, 4096 / Math.max(width, height));
     const cv = document.createElement('canvas');
-    cv.width = Math.round(width * scale);
-    cv.height = Math.round(height * scale);
+    cv.width = pixelsX;
+    cv.height = pixelsY;
     const ctx = cv.getContext('2d');
     if (!ctx) return false;
-    ctx.scale(scale, scale);
     ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    ctx.fillRect(0, 0, pixelsX, pixelsY);
+    ctx.drawImage(img, 0, 0, pixelsX, pixelsY);
 
     const pngBlob = await new Promise<Blob | null>((resolve) => {
       cv.toBlob((b) => {
@@ -116,7 +130,7 @@ async function exportRenderedSvgAsPng(container: HTMLElement | null, filename: s
         resolve(b);
       }, 'image/png');
     });
-    if (!pngBlob) return false;
+    if (!pngBlob?.size || pngBlob.type !== 'image/png') return false;
     const pngUrl = URL.createObjectURL(pngBlob);
     const a = document.createElement('a');
     a.href = pngUrl;
@@ -131,6 +145,215 @@ async function exportRenderedSvgAsPng(container: HTMLElement | null, filename: s
   } finally {
     URL.revokeObjectURL(svgUrl);
   }
+}
+
+function signalSummary(signals: Record<string, Record<string, number>> | undefined, zh: boolean): string[] {
+  if (!signals) return [];
+  const totals: Record<string, number> = {};
+  for (const bucket of Object.values(signals)) {
+    for (const [key, count] of Object.entries(bucket ?? {})) {
+      if (count > 0) totals[key] = (totals[key] ?? 0) + count;
+    }
+  }
+  const names: Record<string, [string, string]> = {
+    remediation: ['待补救', 'Remediation'],
+    t0_red: ['T0 红牌', 'T0 red'],
+    review_red: ['复习红牌', 'Review red'],
+    fsrs_lapses: ['遗忘记录', 'Lapses'],
+    memory: ['错因线索', 'Memory clues'],
+    missed: ['错题', 'Missed'],
+  };
+  return Object.entries(totals).map(([k, n]) => `${names[k]?.[zh ? 0 : 1] ?? k} ${n}`);
+}
+
+function ActionableRepairView({
+  course,
+  graph,
+  targetId,
+  onSelectTarget,
+  openDigest,
+  onLearn,
+  onPlan,
+  openingPlan,
+  archived,
+  onExpandFull,
+  zh,
+}: {
+  course: string;
+  graph: StudyGraph;
+  targetId: number | null;
+  onSelectTarget: (id: number) => void;
+  openDigest: Open;
+  onLearn: Open;
+  onPlan: TracePlan['onPlan'];
+  openingPlan: boolean;
+  archived: boolean;
+  onExpandFull: () => void;
+  zh: boolean;
+}) {
+  const byId = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  const [trace, setTrace] = useState<TeacherTrace | null>(null);
+  const [repair, setRepair] = useState<RepairPath | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const reqRef = useRef(0);
+
+  useEffect(() => {
+    if (targetId == null) {
+      setTrace(null);
+      setRepair(null);
+      return;
+    }
+    const req = ++reqRef.current;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(false);
+    Promise.all([
+      studyApi.teacherTrace(course, targetId, graph.scope_id, controller.signal),
+      studyApi.repairPath(course, targetId, graph.scope_id),
+    ])
+      .then(([traceRes, repairRes]) => {
+        if (req !== reqRef.current || controller.signal.aborted) return;
+        setTrace(traceRes);
+        setRepair(repairRes);
+      })
+      .catch(() => {
+        if (req === reqRef.current && !controller.signal.aborted) setError(true);
+      })
+      .finally(() => {
+        if (req === reqRef.current && !controller.signal.aborted) setLoading(false);
+      });
+    return () => {
+      controller.abort();
+      reqRef.current++;
+    };
+  }, [course, targetId, graph.scope_id]);
+
+  const orderedPath = useMemo(() => {
+    const raw = repair?.path?.length ? repair.path : trace?.path?.length ? trace.path : targetId != null ? [targetId] : [];
+    return raw.filter((id) => byId.has(id));
+  }, [repair, trace, targetId, byId]);
+
+  const weakSet = useMemo(() => new Set([...(repair?.weak_ids ?? []), ...(trace?.weak_ids ?? [])]), [repair, trace]);
+  const earliestWeakId = orderedPath.find((id) => weakSet.has(id)) ?? orderedPath[0] ?? targetId;
+  const reasons = useMemo(() => signalSummary(repair?.signals ?? trace?.signals, zh), [repair, trace, zh]);
+  const omitted = trace?.omitted ?? 0;
+
+  return (
+    <section className="nw-sheet nw-repair-card" data-testid="graph-repair-card">
+      <div className="nw-batch-header">
+        <div>
+          <p className="nw-eyebrow">
+            <Sparkles size={14} aria-hidden />
+            {zh ? '先修补救路径（推荐下一步）' : 'Recommended prerequisite repair path'}
+          </p>
+          <h2>
+            {targetId != null && byId.get(targetId)
+              ? byId.get(targetId)!.title
+              : zh ? '选择一个考点查看前置链' : 'Select a concept'}
+          </h2>
+        </div>
+        <label className="text-xs flex items-center gap-1.5 text-[var(--mute)]">
+          <span>{zh ? '排查考点' : 'Target'}</span>
+          <select
+            className="nw-input"
+            data-testid="repair-target-select"
+            value={targetId ?? ''}
+            onChange={(e) => onSelectTarget(Number(e.target.value))}
+          >
+            {graph.nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.status === 'weak' ? '⚠ ' : ''}{n.title}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {loading ? (
+        <p className="nw-loading" role="status">{zh ? '正在沿完整先修链定位薄弱前置…' : 'Tracing full prerequisite chain…'}</p>
+      ) : error ? (
+        <div className="nw-notice danger" role="alert">
+          <AlertTriangle size={15} />
+          <span>{zh ? '暂时无法计算先修补救路径。' : 'Could not compute prerequisite repair path.'}</span>
+        </div>
+      ) : (
+        <>
+          <p className="nw-caption" data-testid="repair-why">
+            {reasons.length > 0
+              ? (zh ? `推荐原因：沿完整先修链检测到 ${reasons.join(' · ')}，建议先补最上游薄弱前置再回攻目标考点。`
+                : `Why recommended: detected ${reasons.join(' · ')} along this prerequisite chain.`)
+              : (zh ? '按先修依赖从基础到目标顺序排列；点击任一节点可查看考点精华与多轮讨论记录。'
+                : 'Ordered from foundational prerequisites to target. Click any step for its digest and rounds.')}
+          </p>
+
+          {omitted > 0 && (
+            <div className="nw-repair-omitted" data-testid="repair-omitted-banner">
+              <Layers size={14} aria-hidden />
+              <span>
+                {zh
+                  ? `精简图谱中折叠了 ${omitted} 个中间节点，但下方先修补救顺序与练习队列已完整保留所有 ${orderedPath.length} 个节点（含全部薄弱前置）。`
+                  : `${omitted} intermediate step(s) are folded in compact views, but this repair path and practice queue keep all ${orderedPath.length} steps intact.`}
+              </span>
+            </div>
+          )}
+
+          <ol className="nw-repair-chain" aria-label={zh ? '完整先修补救顺序' : 'Ordered prerequisite repair chain'}>
+            {orderedPath.map((id, idx) => {
+              const node = byId.get(id)!;
+              const isWeak = weakSet.has(id) || node.status === 'weak';
+              const isStart = id === earliestWeakId;
+              const isTarget = id === targetId;
+              return (
+                <li key={id} className="nw-repair-step" data-weak={isWeak ? 'true' : undefined} data-testid={`repair-step-${id}`}>
+                  {idx > 0 && <ChevronRight size={14} className="shrink-0 opacity-60" aria-hidden />}
+                  <button type="button" className="nw-btn quiet" onClick={() => openDigest(id)}>
+                    <span className="nw-state" data-state={node.status}>
+                      {isStart && isWeak ? (zh ? '先补这里' : 'Fix first')
+                        : isTarget ? (zh ? '目标' : 'Target')
+                          : labels[node.status][zh ? 0 : 1]}
+                    </span>
+                    <strong>{node.title}</strong>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+
+          <div className="nw-actions flex-wrap">
+            {!archived && repair && repair.queue.length > 0 && (
+              <button
+                type="button"
+                className="nw-btn primary"
+                data-testid="repair-start-practice"
+                disabled={openingPlan}
+                onClick={() => void onPlan(repair.queue)}
+              >
+                <Play fill="currentColor" size={14} />
+                {zh
+                  ? `按先修顺序补链练习（${repair.queue.length} 项 · 约 ${repair.planned_minutes} 分钟）`
+                  : `Practice repair queue (${repair.queue.length} · ~${repair.planned_minutes} min)`}
+              </button>
+            )}
+            {!archived && earliestWeakId != null && (
+              <button
+                type="button"
+                className="nw-btn"
+                data-testid="repair-ask-teacher"
+                onClick={() => onLearn(earliestWeakId)}
+              >
+                {zh ? `去问老师：${byId.get(earliestWeakId)?.title ?? ''}` : `Ask teacher: ${byId.get(earliestWeakId)?.title ?? ''}`}
+                <ArrowRight size={14} />
+              </button>
+            )}
+            <button type="button" className="nw-btn quiet" data-testid="repair-expand-full-graph" onClick={onExpandFull}>
+              {zh ? '按需展开完整图谱视图' : 'Explore full graph views'}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 function WeakPaths({
@@ -340,26 +563,61 @@ export function GraphView({
   openingPlan,
   initialTraceId,
   initialTraceQuestionId,
-}: TracePlan & {
+  initialMode,
+  initialFocusId,
+  onStateChange,
+  jobs,
+  settings,
+}: TracePlan & CanvasControls & {
   course: string;
   dataVersion?: number;
   onSelectConceptForTutor: Open;
   lang: Lang;
   initialTraceId?: number;
   initialTraceQuestionId?: number;
+  initialMode?: GraphMode;
+  initialFocusId?: number | null;
+  onStateChange?: (state: { mode: GraphMode; nodeId: number | null }) => void;
 }) {
   const ui = useWorkspace();
   const zh = lang === 'zh';
   const [graph, setGraph] = useState<StudyGraph>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [tab, setTab] = useState<(typeof modes)[number][0]>('trace');
+  // Default to ONE actionable prerequisite repair path (#37, #38, #99);
+  // jump to 'trace' only if explicitly launched from a question trace or restored from history (#57).
+  const [tab, setTab] = useState<GraphMode>(() => initialMode ?? (initialTraceQuestionId ? 'trace' : 'repair'));
+  const [showFullModes, setShowFullModes] = useState(() => Boolean(initialMode && initialMode !== 'repair' && initialMode !== 'mindmap') || Boolean(initialTraceQuestionId));
+  const [canvasFocus, setCanvasFocus] = useState<number | null>(initialMode === 'mindmap' ? initialFocusId ?? null : null);
   const [chain, setChain] = useState<WeakChain>();
-  const [dagFocusedId, setDagFocusedId] = useState<number | null>(null);
+  const [dagFocusedId, setDagFocusedId] = useState<number | null>(initialFocusId ?? initialTraceId ?? null);
   const [dagMode, setDagMode] = useState<'focus' | 'all'>('focus');
   const [dagFocusTrigger, setDagFocusTrigger] = useState(0);
   const [exportingMermaid, setExportingMermaid] = useState(false);
-  const mermaidBoxRef = useRef<HTMLDivElement>(null);
+  const [diagram, setDiagram] = useState<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (initialMode && initialMode !== tab) {
+      setTab(initialMode);
+      if (initialMode !== 'repair' && initialMode !== 'mindmap') setShowFullModes(true);
+    }
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialMode === 'mindmap') {
+      setCanvasFocus(initialFocusId ?? null);
+      return;
+    }
+    if (initialFocusId != null && initialFocusId !== dagFocusedId) {
+      setDagFocusedId(initialFocusId);
+    }
+  }, [initialFocusId, initialMode]);
+
+  const selectMode = (next: GraphMode) => {
+    setTab(next);
+    if (next !== 'repair' && next !== 'mindmap') setShowFullModes(true);
+    onStateChange?.({ mode: next, nodeId: next === 'mindmap' ? canvasFocus : effectiveDagFocus });
+  };
 
   const open = (conceptId: number) => {
     warmOverlay('nodeDigest');
@@ -376,7 +634,7 @@ export function GraphView({
       setDagFocusedId((prev) =>
         prev != null && result.nodes.some((n) => n.id === prev)
           ? prev
-          : pickInitialDagFocus(result, initialTraceId),
+          : pickInitialDagFocus(result, initialFocusId ?? initialTraceId),
       );
     };
     setFailed(false);
@@ -394,8 +652,12 @@ export function GraphView({
   const effectiveDagFocus = useMemo(() => {
     if (!graph) return null;
     if (dagFocusedId != null && graph.nodes.some((n) => n.id === dagFocusedId)) return dagFocusedId;
-    return pickInitialDagFocus(graph, chain?.concept_id ?? initialTraceId);
-  }, [graph, dagFocusedId, chain?.concept_id, initialTraceId]);
+    return pickInitialDagFocus(graph, chain?.concept_id ?? initialFocusId ?? initialTraceId);
+  }, [graph, dagFocusedId, chain?.concept_id, initialFocusId, initialTraceId]);
+
+  useEffect(() => {
+    if (graph) onStateChange?.({ mode: tab, nodeId: tab === 'mindmap' ? canvasFocus : effectiveDagFocus });
+  }, [tab, effectiveDagFocus, canvasFocus, graph, onStateChange]);
 
   const total = graph?.nodes.length ?? 0;
 
@@ -411,10 +673,14 @@ export function GraphView({
 
   const handleExportMermaidPng = async () => {
     if (exportingMermaid) return;
+    if (!diagram || findMermaidDiagramSvg(diagram.parentElement) !== diagram) {
+      toast.error(zh ? '请切换到流程图图形视图后再导出图片' : 'Switch to the rendered diagram view to export PNG');
+      return;
+    }
     setExportingMermaid(true);
     try {
       const ok = await exportRenderedSvgAsPng(
-        mermaidBoxRef.current,
+        diagram,
         `${course.replace(/[\\/:*?"<>|]/g, '_')}-先修关系图`,
       );
       if (ok) toast.success(zh ? '已导出关系图图片 (PNG)' : 'Diagram PNG exported');
@@ -427,20 +693,43 @@ export function GraphView({
   return (
     <div className="nw-page nw-graph" data-testid="graph-view">
       <header className="nw-heading">
-        <h1>{zh ? '知识图谱' : 'Knowledge graph'}</h1>
-        <div className="nw-segment" role="group" aria-label={zh ? '图谱视图' : 'Graph view'}>
-          {modes.map(([id, cn, en]) => (
+        <h1>{zh ? '知识图谱与先修补救' : 'Knowledge graph & repair'}</h1>
+        <div className="nw-subtabs" role="group" aria-label={zh ? '图谱视图' : 'Graph view'}>
+          <button
+            type="button"
+            aria-pressed={tab === 'repair'}
+            data-testid="graph-tab-repair"
+            onClick={() => selectMode('repair')}
+          >
+            {zh ? '先修补救' : 'Repair path'}
+          </button>
+          <button type="button" aria-pressed={tab === 'mindmap'}
+            className="nw-logic-entry" data-testid="graph-tab-mindmap" onClick={() => selectMode('mindmap')}>
+            <Workflow aria-hidden />{zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'}
+          </button>
+          {!showFullModes ? (
             <button
-              key={id}
               type="button"
-              aria-pressed={tab === id}
-              data-testid={'graph-tab-' + id}
-              onClick={() => setTab(id)}
+              data-testid="graph-show-full-views"
+              onClick={() => setShowFullModes(true)}
             >
-              {zh ? cn : en}
-              {id === 'paths' && !!graph?.weak_chains?.length && ' · ' + graph.weak_chains.length}
+              {zh ? '更多图谱视图' : 'More views'}
+              <ChevronDown size={14} />
             </button>
-          ))}
+          ) : (
+            FULL_MODES.map(([id, cn, en]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={tab === id}
+                data-testid={'graph-tab-' + id}
+                onClick={() => selectMode(id)}
+              >
+                {zh ? cn : en}
+                {id === 'paths' && !!graph?.weak_chains?.length && ' · ' + graph.weak_chains.length}
+              </button>
+            ))
+          )}
         </div>
       </header>
       {failed ? (
@@ -456,11 +745,11 @@ export function GraphView({
         </p>
       ) : !total ? (
         <p className="nw-sheet nw-blank">
-          {zh ? '还没有考点。在分步课堂中完成本地分章后再打开图谱。' : 'No topics. Build an outline in Tutor first.'}
+          {zh ? '还没有考点。在「问老师」或「课程」完成分章后再打开图谱。' : 'No topics yet. Organize chapters first.'}
         </p>
       ) : (
         <>
-          <div className="nw-graph-stats">
+          {tab !== 'mindmap' && <div className="nw-graph-stats">
             {(Object.keys(labels) as GraphNodeData['status'][]).map((k) => (
               <span key={k} className="nw-state" data-state={k}>
                 {labels[k][zh ? 0 : 1]} {graph.nodes.filter((n) => n.status === k).length}
@@ -470,7 +759,29 @@ export function GraphView({
               {zh ? '到期 ' : 'Due '}
               {graph.nodes.reduce((sum, node) => sum + node.fsrs_due_count, 0)}
             </span>
-          </div>
+          </div>}
+
+          {tab === 'repair' && (
+            <ActionableRepairView
+              course={course}
+              graph={graph}
+              targetId={effectiveDagFocus}
+              onSelectTarget={(id) => {
+                setDagFocusedId(id);
+                onStateChange?.({ mode: 'repair', nodeId: id });
+              }}
+              openDigest={open}
+              onLearn={onSelectConceptForTutor}
+              onPlan={onPlan}
+              openingPlan={openingPlan}
+              archived={archived}
+              onExpandFull={() => {
+                setShowFullModes(true);
+                selectMode('dag');
+              }}
+              zh={zh}
+            />
+          )}
 
           {tab === 'trace' && (
             <GraphTrace
@@ -480,7 +791,7 @@ export function GraphView({
               open={open}
               lang={lang}
               archived={archived}
-              initialTraceId={chain?.path.at(-1) ?? initialTraceId}
+              initialTraceId={chain?.path.at(-1) ?? effectiveDagFocus ?? initialTraceId}
               initialTraceQuestionId={chain ? undefined : initialTraceQuestionId}
               initialVia={chain?.path.at(-2)}
               initialStartId={chain?.concept_id}
@@ -535,7 +846,7 @@ export function GraphView({
               archived={archived}
               onTrace={(item) => {
                 setChain(item);
-                setTab('trace');
+                selectMode('trace');
                 window.scrollTo({ top: 0, behavior: 'instant' });
               }}
               onLearn={onSelectConceptForTutor}
@@ -546,14 +857,21 @@ export function GraphView({
             <Suspense
               fallback={
                 <p role="status" className="nw-loading">
-                  {zh ? '正在准备交互式思维导图…' : 'Loading interactive mind map…'}
+                  {zh ? '正在准备逻辑画布…' : 'Loading logic canvas…'}
                 </p>
               }
             >
               <ChapterMindMap
+                key={graph.scope_id}
                 graph={graph}
+                scopeId={graph.scope_id}
                 course={course}
                 zh={zh}
+                dataVersion={dataVersion}
+                jobs={jobs}
+                settings={settings}
+                focusedId={canvasFocus}
+                onFocus={setCanvasFocus}
                 archived={archived}
                 onOpenLesson={archived ? open : onSelectConceptForTutor}
               />
@@ -561,7 +879,7 @@ export function GraphView({
           )}
 
           {tab === 'mermaid' && (
-            <section className="nw-sheet nw-mermaid" ref={mermaidBoxRef}>
+            <section className="nw-sheet nw-mermaid">
               <header className="nw-mermaid-header">
                 <div>
                   <h2>{zh ? '先修关系流程图' : 'Prerequisite flowchart'}</h2>
@@ -585,7 +903,7 @@ export function GraphView({
                     type="button"
                     className="nw-btn primary"
                     data-testid="mermaid-export-png"
-                    disabled={exportingMermaid}
+                    disabled={exportingMermaid || !diagram}
                     onClick={() => void handleExportMermaidPng()}
                   >
                     <Download />
@@ -593,7 +911,7 @@ export function GraphView({
                   </button>
                 </div>
               </header>
-              <StrictMermaidDiagram source={graph.mermaid} onNodeClick={open} lang={lang} />
+              <StrictMermaidDiagram diagramRef={setDiagram} source={graph.mermaid} onNodeClick={open} lang={lang} />
             </section>
           )}
         </>

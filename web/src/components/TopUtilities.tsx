@@ -76,7 +76,9 @@ export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded }: U
 
 /** Only this component observes the timer. Collapsing the controls keeps an
  * explicitly started soundscape playing until the user stops it. */
-export function FocusControl({ lang, open, toggle }: { lang: Lang; open: boolean; toggle: () => void }) {
+export function FocusControl({ lang, open, more, enabled, toggle, children }: {
+  lang: Lang; open: boolean; more: boolean; enabled: boolean; toggle: () => void; children: React.ReactNode;
+}) {
   const zh = lang === 'zh';
   const { zenMode } = useWorkspace();
   const zen = useStore(zenMode);
@@ -92,40 +94,50 @@ export function FocusControl({ lang, open, toggle }: { lang: Lang; open: boolean
     audio.current ??= createFocusAudio();
     if (!await audio.current.play(mode, volume)) setNoise('off');
   };
-  return <div className="nw-pop-anchor" data-menu="focus">
-    <button type="button" data-testid="island-focus-toggle" className="nw-btn quiet nw-focus-trigger"
-      aria-expanded={open} onClick={toggle} title={zh ? '专注计时与环境声' : 'Focus timer and sounds'}
-      aria-label={zh ? '专注计时与环境声' : 'Focus timer'}>
-      <Timer />
-      <span className="nw-focus-label">{zh ? '专注计时与环境声' : 'Focus timer and sounds'}</span>
-      {timer.status !== 'idle' && <span>{formatClock(timer.remaining)}</span>}
-      {noise !== 'off' && <Volume2 />}
-    </button>
-    {open && <section className="nw-popover nw-focus" data-testid="island-focus-panel">
-      <h2>{zh ? '专注计时' : 'Focus timer'}</h2>
-      <div className="nw-pref-line">
-        <strong>{formatClock(timer.remaining)}</strong>
-        <div className="nw-segment">
-          {([25, 50] as const).map(m => <button key={m} aria-pressed={timer.minutes === m} onClick={() => focusTimer.start(m)}>{m} {zh ? '分钟' : 'min'}</button>)}
-        </div>
-      </div>
-      <div className="nw-actions">
-        <button className="nw-btn primary" data-testid={running ? 'focus-pause-btn' : 'focus-start-btn'}
-          onClick={() => running ? focusTimer.pause() : timer.status === 'paused' ? focusTimer.resume() : focusTimer.start(timer.minutes)}>
-          {running ? <Pause /> : <Play />}{running ? (zh ? '暂停' : 'Pause') : timer.status === 'paused' ? (zh ? '继续' : 'Resume') : (zh ? '开始' : 'Start')}
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (open) panel.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [open]);
+  if (more) return <section className="nw-popover nw-more-pop">
+    <div className="nw-more-actions">
+      {children}
+      {enabled && <div className="nw-more-focus">
+        <button type="button" data-testid="island-focus-toggle" className="nw-btn quiet nw-focus-trigger"
+          aria-expanded={open} onClick={toggle} title={zh ? '专注计时与环境声' : 'Focus timer and sounds'}
+          aria-label={zh ? '专注计时与环境声' : 'Focus timer'}>
+          <Timer />
+          <span className="nw-focus-label">{zh ? '专注计时与环境声' : 'Focus timer and sounds'}</span>
+          {timer.status !== 'idle' && <span>{formatClock(timer.remaining)}</span>}
+          {noise !== 'off' && <Volume2 />}
         </button>
-        <button className="nw-icon" onClick={() => focusTimer.stop()} aria-label={zh ? '重置' : 'Reset'}><RotateCcw /></button>
-        <button className="nw-btn" data-testid="focus-zen-toggle" aria-pressed={zen} onClick={() => { zenMode.set(!zen); toggle(); }}>
-          {zen ? <Minimize2 /> : <Maximize2 />}{zen ? (zh ? '退出专注' : 'Show rail') : (zh ? '隐藏侧栏' : 'Hide rail')}
-        </button>
-      </div>
-      <h3>{zh ? '环境音' : 'Ambience'}</h3>
+      </div>}
+    </div>
+  </section>;
+  if (!open || !enabled) return null;
+  return <section ref={panel} className="nw-popover nw-focus" data-testid="island-focus-panel">
+    <h2>{zh ? '专注计时' : 'Focus timer'}</h2>
+    <div className="nw-pref-line">
+      <strong>{formatClock(timer.remaining)}</strong>
       <div className="nw-segment">
-        {([['rain','雨声','Rain'],['brown','棕噪','Brown'],['soft','柔白','Soft'],['off','关闭','Off']] as const).map(([v, cn, en]) =>
-          <button key={v} data-testid={'focus-sound-' + v} aria-pressed={v === noise} onClick={() => void play(v)}>{zh ? cn : en}</button>)}
+        {([25, 50] as const).map(m => <button key={m} aria-pressed={timer.minutes === m} onClick={() => focusTimer.start(m)}>{m} {zh ? '分钟' : 'min'}</button>)}
       </div>
-      <input type="range" aria-label={zh ? '环境音音量' : 'Ambient volume'} min={0} max={1} step={0.05} value={volume}
-        onChange={e => { setVolume(+e.target.value); audio.current?.setVolume(+e.target.value); }} />
-    </section>}
-  </div>;
+    </div>
+    <div className="nw-actions">
+      <button className="nw-btn primary" data-testid={running ? 'focus-pause-btn' : 'focus-start-btn'}
+        onClick={() => running ? focusTimer.pause() : timer.status === 'paused' ? focusTimer.resume() : focusTimer.start(timer.minutes)}>
+        {running ? <Pause /> : <Play />}{running ? (zh ? '暂停' : 'Pause') : timer.status === 'paused' ? (zh ? '继续' : 'Resume') : (zh ? '开始' : 'Start')}
+      </button>
+      <button className="nw-icon" onClick={() => focusTimer.stop()} aria-label={zh ? '重置' : 'Reset'}><RotateCcw /></button>
+      <button className="nw-btn" data-testid="focus-zen-toggle" aria-pressed={zen} onClick={() => { zenMode.set(!zen); toggle(); }}>
+        {zen ? <Minimize2 /> : <Maximize2 />}{zen ? (zh ? '退出专注' : 'Show rail') : (zh ? '隐藏侧栏' : 'Hide rail')}
+      </button>
+    </div>
+    <h3>{zh ? '环境音' : 'Ambience'}</h3>
+    <div className="nw-segment">
+      {([['rain','雨声','Rain'],['brown','棕噪','Brown'],['soft','柔白','Soft'],['off','关闭','Off']] as const).map(([v, cn, en]) =>
+        <button key={v} data-testid={'focus-sound-' + v} aria-pressed={v === noise} onClick={() => void play(v)}>{zh ? cn : en}</button>)}
+    </div>
+    <input type="range" aria-label={zh ? '环境音音量' : 'Ambient volume'} min={0} max={1} step={0.05} value={volume}
+      onChange={e => { setVolume(+e.target.value); audio.current?.setVolume(+e.target.value); }} />
+  </section>;
 }

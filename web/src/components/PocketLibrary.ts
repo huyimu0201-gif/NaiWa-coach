@@ -7,10 +7,11 @@ import {
 } from '@/lib/offlinePwa';
 import type { MobileSnapshot } from '@/lib/types';
 import { getLocalTimezone } from '@/lib/utils';
+import { monitorPocketLease, POCKET_LEASE_MS, validPocketLease } from '@/lib/pocketLease';
 
 export const isLan = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 type Status = 'loading' | 'pair' | 'locked' | 'offline' | 'empty' | 'ready' | 'error';
-type Pack = { status: Status; course: string; directory: PocketCourse[]; snapshot?: MobileSnapshot; online: boolean };
+type Pack = { status: Status; course: string; directory: PocketCourse[]; snapshot?: MobileSnapshot; online: boolean; checkedAt?: number };
 
 // Local loopback and paired LAN devices share this narrow read path. No desktop
 // bootstrap, providers, upload permissions or exam content is needed here.
@@ -33,7 +34,8 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
     function commit(next: Omit<Pack, 'course'>) {
       if (cancelled) return;
       if (next.online) reconnecting.current = false;
-      setPack({ course, ...next });
+      setPack(previous => ({ course, ...next,
+        checkedAt: next.online ? next.checkedAt : previous.course === course ? previous.checkedAt : undefined }));
     }
     async function load() {
       const local = await listOfflineCourses();
@@ -44,6 +46,7 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
       }
       let directory: PocketCourse[] = [];
       try {
+        const checkedAt = Date.now();
         directory = await pocketCourses(controller.signal);
         if (cancelled) return;
         paired.current = true;
@@ -63,11 +66,15 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
           return;
         }
         if (selected.locked) {
-          commit({ status: 'locked', directory, online: true });
+          commit({ status: 'locked', directory, online: true, checkedAt });
           return;
         }
         const snapshot = await pullSnapshot(course, getLocalTimezone(), false, controller.signal);
-        commit({ status: 'ready', directory, snapshot, online: true });
+        if (!validPocketLease(checkedAt, navigator.onLine)) {
+          if (!cancelled) refresh();
+          return;
+        }
+        commit({ status: 'ready', directory, snapshot, online: true, checkedAt });
         void requestPersistence();
       } catch (error) {
         if (cancelled) return;
@@ -106,23 +113,59 @@ export function usePocketLibrary(course: string, onSelect: (name: string) => voi
     return () => { cancelled = true; controller.abort(); window.clearTimeout(retry); };
   }, [course, version, refresh]);
 
+  const revalidate = useCallback(() => {
+    setPack(current => ({ ...current, status: 'loading', snapshot: undefined }));
+    refresh();
+  }, [refresh]);
+
+  // Foreground reads need their own exam lock checks, including when no
+  // ratings are queued. A renewal alone never replaces a live answer draft.
   useEffect(() => {
-    const visible = () => { if (!document.hidden) refresh(); };
-    const reconnect = () => { reconnecting.current = true; refresh(); };
+    if (pack.course !== course || !['ready', 'locked', 'offline'].includes(pack.status)) return;
+    return monitorPocketLease(pocketCourses, (directory, checkedAt) => {
+      const selected = directory.find(row => row.name === course);
+      if (selected?.locked) {
+        setPack({ course, status: 'locked', online: true, checkedAt, directory });
+      } else if (!selected || !pack.snapshot || selected.scope_id !== pack.snapshot.scope_id ||
+          !validPocketLease(checkedAt, true)) {
+        revalidate();
+      } else {
+        setPack(current => current.snapshot === pack.snapshot
+          ? { ...current, checkedAt, online: true, directory } : current);
+      }
+    }, error => {
+      if (networkFailure(error)) setPack(current => ({ ...current, online: false }));
+      else revalidate();
+    });
+  }, [course, pack.course, pack.status, pack.snapshot, revalidate, version]);
+
+  useEffect(() => {
+    if (!pack.online || pack.status !== 'ready' || pack.checkedAt == null) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) revalidate();
+    }, Math.max(0, pack.checkedAt + POCKET_LEASE_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [pack.online, pack.status, pack.checkedAt, revalidate]);
+
+  useEffect(() => {
+    const visible = () => { if (!document.hidden) { if (navigator.onLine) revalidate(); else refresh(); } };
+    const reconnect = () => { reconnecting.current = true; revalidate(); };
+    const offline = () => { setPack(current => ({ ...current, online: false })); refresh(); };
     const stop = watchPocket(change => {
-      if (change === 'permission' || change === 'sync' || change === 'library') refresh();
+      if (change === 'permission' || change === 'library') revalidate();
+      if (change === 'sync') refresh();
       if (change === 'unreachable') setPack(current => ({ ...current, online: false }));
     });
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('online', reconnect);
-    window.addEventListener('offline', refresh);
+    window.addEventListener('offline', offline);
     return () => {
       stop();
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('online', reconnect);
-      window.removeEventListener('offline', refresh);
+      window.removeEventListener('offline', offline);
     };
-  }, [refresh]);
+  }, [refresh, revalidate]);
 
   useEffect(() => {
     const midnight = new Date();

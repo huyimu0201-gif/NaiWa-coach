@@ -1,36 +1,39 @@
-import { memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { apiPost, studyApi, clearStudyCache, setExamLockedHandler } from '@/lib/api';
 import { CitationScope } from '@/lib/citationScope';
-import { MotionConfig } from 'motion/react';
+import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import { usePrismPrefs } from '@/lib/prismMotion';
 import { initPrismPointerEngine } from '@/lib/prismPointer';
 import { playSound } from '@/lib/prismSound';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import type { useJobController } from '@/lib/useJobController';
-import { useOverlayGuard } from '@/lib/overlayStack';
+import { useOverlayGuard, useOverlayLayer } from '@/lib/overlayStack';
+import { useDialogFocus } from '@/lib/dialogFocus';
 import { markOnboardingDone } from '@/lib/v5Helpers';
 import { toast } from '@/components/ui/sonner';
+import { publishedTopic, type OutlineMap } from '@/lib/outlinePublication';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { StudentStart } from '@/components/StudentStart';
 import { TeacherContext, useTeacherAccess } from '@/lib/teacher';
+import type { TeacherSettingsLike } from '@/lib/teacherSetup';
 import LegalFreshness from '@/components/LegalFreshness';
 import { WorkspacePanels } from '@/components/WorkspacePanels';
 import { WorkspaceFrame } from '@/components/WorkspaceFrame';
 import { DashboardView as DashboardViewComponent } from '@/views/DashboardView';
 import { TutorView, PracticeView, VisionSolverView, GraphView, MockExamView, LibraryView, warmView } from '@/lib/viewModules';
-import { warmOverlay } from '@/lib/overlayModules';
 import { friendlyError } from '@/lib/friendlyErrors';
 import { bindShortcuts } from '@/lib/shortcuts';
 import { sourceTextRegistry } from '@/lib/littleSource';
-import { backTargetLabel, popViewHistory, pushViewHistory, type ViewHistoryEntry } from '@/lib/viewHistory';
+import { backTargetLabel, popViewHistory, pushViewHistory, type HistoryGraphMode, type ViewHistoryEntry } from '@/lib/viewHistory';
 import { affectedCourse, clearTutorSessions, onLibraryChange, reconcileLibrary, UNDO_SNAPSHOT_KEY, type LibraryChange } from '@/lib/libraryState';
 import type {
   BackupHealth, CoachMode, CourseInfo, DashboardResponse, ExamLockInfo, Lang, LensMeta, MainView, MediaItem,
-  MockExam, OutlineResponse, OverviewResponse, PriorityItem, SettingsConfig, ThemeName,
+  MockExam, OutlineResponse, OverviewResponse, PriorityItem, ThemeName,
 } from '@/lib/types';
 import '@/styles/workspace.css';
 import type { PracticeTab } from '@/views/PracticeView';
 
+const AudioBriefModalContent = lazy(() => import('@/components/AudioBrief'));
 const DashboardView = memo(DashboardViewComponent);
 type WorkspaceProps = { jobs: ReturnType<typeof useJobController>; lang: Lang; theme: ThemeName; onTheme: (theme: ThemeName) => void; onToggleLang: () => void };
 
@@ -45,6 +48,9 @@ export default function DesktopWorkspace(props: WorkspaceProps) {
 
 function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceProps) {
   const ui = useWorkspace();
+  const [prismPrefs] = usePrismPrefs();
+  const osReduced = Boolean(useReducedMotion());
+  const instantPaneMotion = osReduced || prismPrefs.motion === 'off';
   const hasOverlay = useOverlayGuard();
   const { resetJobs } = jobs;
   const [health, setHealth] = useState<BackupHealth | null>(null);
@@ -55,6 +61,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [trace, setTrace] = useState<{ id: number; questionId: number }>();
   const [openingPlan, setOpeningPlan] = useState(false);
   const [initialMedia, setInitialMedia] = useState<MediaItem | null>(null);
+  const [initialImagePrompt, setInitialImagePrompt] = useState(false);
+  const [briefModal, setBriefModal] = useState<{
+    course: string; scope: string; conceptId?: number | null; conceptTitle?: string;
+  } | null>(null);
   const [bootError, setBootError] = useState(false);
   const [libraryEpoch, setLibraryEpoch] = useState(0);
   const bootstrapEpoch = useRef(0);
@@ -70,7 +80,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [booting, setBooting] = useState(true);
   const [loadingDemo, setLoadingDemo] = useState(false);
 
-  const [settings, setSettings] = useState<SettingsConfig | null>(null);
+  const [settings, setSettings] = useState<TeacherSettingsLike | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [overviewMinutes, setOverviewMinutes] = useState<number | undefined>(undefined);
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
@@ -80,10 +90,17 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const [view, setView] = useState<MainView>('dashboard');
   const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
   const [selectedConceptId, setSelectedConceptId] = useState<number | null>(null);
+  const currentTopic = useRef(selectedConceptId);
+  currentTopic.current = selectedConceptId;
+  const outlineRequest = useRef(0);
   const restoredTab = useRef(false);
   const [pendingSessionId, setPendingSessionId] = useState<number | null>(null);
   const [pendingExamId, setPendingExamId] = useState<number | null>(null);
   const [practiceSubTab, setPracticeSubTab] = useState<PracticeTab>('fsrs');
+  const [graphState, setGraphState] = useState<{ mode: HistoryGraphMode; nodeId: number | null }>({ mode: 'repair', nodeId: null });
+  const graphStateRef = useRef(graphState);
+  graphStateRef.current = graphState;
+  const pendingScrollY = useRef<number | null>(null);
   const routeToastIdsRef = useRef<Set<string | number>>(new Set());
   const prevRouteRef = useRef<string>('');
 
@@ -105,15 +122,19 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     prevRouteRef.current = key;
   }, [course, view, dismissRouteToasts]);
 
-  const recordHistory = useCallback((nextView: MainView) => {
+  const recordHistory = useCallback((nextTarget: MainView | Partial<ViewHistoryEntry>) => {
     if (showWelcome) return;
     setViewHistory(stack => pushViewHistory(stack, {
       view,
+      course,
       conceptId: selectedConceptId,
       practiceTab: practiceSubTab,
       libraryTab,
-    }, nextView));
-  }, [showWelcome, view, selectedConceptId, practiceSubTab, libraryTab]);
+      graphMode: graphStateRef.current.mode,
+      graphNodeId: graphStateRef.current.nodeId,
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+    }, nextTarget));
+  }, [showWelcome, view, course, selectedConceptId, practiceSubTab, libraryTab]);
 
   // Monotonic data version triggers open GraphView / Tree auto-refresh (P1-04)
   const [dataVersion, setDataVersion] = useState(0);
@@ -124,7 +145,6 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   // Live hub counters & closed-exam locks
   const [dueCount, setDueCount] = useState(0);
   const [remediationCount, setRemediationCount] = useState(0);
-  const [liveActivity, setLiveActivity] = useState(false);
   const [lockedExamMap, setLockedExamMap] = useState<Record<string, ExamLockInfo>>({});
 
 
@@ -133,6 +153,9 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
 
   const activeLockedExam = lockedExamMap[course] ?? null;
   const courseLocked = Boolean(activeLockedExam) || Boolean(dashboard?.locked);
+  const briefRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(briefRef, Boolean(briefModal) && !courseLocked);
+  const { zClass: briefZClass } = useOverlayLayer('audio-brief-modal', 'modal', Boolean(briefModal) && !courseLocked, () => setBriefModal(null));
 
   const selected = courses.find(c => c.name === course);
   const archived = selected?.status === 'archived';
@@ -188,6 +211,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setPlan([]);
     setTrace(undefined);
     setInitialMedia(null);
+    setInitialImagePrompt(false);
+    setBriefModal(null);
     setDueCount(0);
     try {
       clearTutorSessions(targetCourse, sessionStorage);
@@ -270,7 +295,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
       const receive = (outline: OutlineResponse) => {
         if (ticket !== courseReqRef.current || target !== activeCourse.current) return;
         setOutline(outline);
-        setSelectedConceptId(prev => prev && outline.concepts.some(c => c.id === prev) ? prev : outline.concepts[0]?.id ?? null);
+        setSelectedConceptId(prev => publishedTopic(prev, outline.concepts));
       };
       receive(await apiPost<OutlineResponse>('outline', { course: target }, receive, signal));
       void studyApi.remediationQueue(target, true)
@@ -293,7 +318,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     try {
       const syncModes = ui.coachModes.snapshot();
       const [settingsRes, courseRes, overviewRes, lensRes] = await Promise.all([
-        apiPost<SettingsConfig>('settings'),
+        studyApi.teacherSettings(),
         apiPost<{ courses: CourseInfo[] }>('courses'),
         ui.study.refreshHome(overviewMinutes).catch(() => null),
         apiPost<{ lenses: LensMeta[] }>('lens_list').catch(() => ({ lenses: [] })),
@@ -361,7 +386,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setPlan([]);
     setTrace(undefined);
     setInitialMedia(null);
+    setInitialImagePrompt(false);
+    setBriefModal(null);
     setPracticeSubTab('fsrs');
+    setGraphState({ mode: 'repair', nodeId: null });
     if (!keepImporter || ui.panel.get()?.kind !== 'importer') ui.panel.set(null);
     ui.source.set(null);
     setOutline(null);
@@ -387,28 +415,105 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const navigate = useCallback((next: MainView, tab: 'courses' | 'backups' | 'trash' = 'courses') => {
     if (courseLocked && next !== 'mock' && next !== 'dashboard') return;
     if (!course && next !== 'library') return;
-    if (archived && !['dashboard', 'library', 'graph'].includes(next)) return;
-    recordHistory(next);
+
+    // Transitional legacy route redirects into the 4 canonical lanes (#99):
+    // - mock -> Review sub-tab ('mock') unless closed-exam locked
+    // - graph -> Review sub-tab ('graph')
+    // - vision -> Ask Teacher ('tutor') with image-attach prompt
+    if (next === 'mock' && !courseLocked) {
+      if (archived) return;
+      recordHistory({ view: 'practice', practiceTab: 'mock' });
+      setTrace(undefined);
+      setInitialMedia(null);
+      setInitialImagePrompt(false);
+      setPlan([]);
+      setPracticeSubTab('mock');
+      setShowWelcome(false);
+      setView('practice');
+      return;
+    }
+    if (next === 'graph') {
+      recordHistory({ view: 'practice', practiceTab: 'graph' });
+      setInitialMedia(null);
+      setInitialImagePrompt(false);
+      setPlan([]);
+      setPracticeSubTab('graph');
+      setShowWelcome(false);
+      setView('practice');
+      return;
+    }
+    if (next === 'vision') {
+      if (archived) return;
+      recordHistory('tutor');
+      setTrace(undefined);
+      setInitialImagePrompt(true);
+      setShowWelcome(false);
+      setView('tutor');
+      return;
+    }
+    if (archived && !['dashboard', 'library'].includes(next)) {
+      if (next === 'practice') {
+        recordHistory({ view: 'practice', practiceTab: 'graph' });
+        setPracticeSubTab('graph');
+        setShowWelcome(false);
+        setView('practice');
+      }
+      return;
+    }
+
+    const nextPracticeTab = next === 'practice' ? (archived ? 'graph' : (view === 'practice' ? practiceSubTab : 'fsrs')) : undefined;
+    recordHistory(nextPracticeTab ? { view: next, practiceTab: nextPracticeTab } : next);
     setTrace(undefined);
     if (next === 'library') setLibraryTab(tab);
-    if (next !== 'vision') setInitialMedia(null);
-    if (next !== 'practice') { setSourceCard(null); setPlan([]); setPracticeSubTab('fsrs'); }
-    else if (view !== 'practice') setPlan([]);
+    if (next !== 'tutor') { setInitialMedia(null); setInitialImagePrompt(false); }
+    if (next !== 'practice') { setSourceCard(null); setPlan([]); }
+    else {
+      if (view !== 'practice') setPlan([]);
+      if (archived) setPracticeSubTab('graph');
+      else if (practiceSubTab === 'mock' || practiceSubTab === 'graph') setPracticeSubTab('fsrs');
+    }
     if (next === 'dashboard' && course) void loadCourseContext(course);
     setShowWelcome(false);
     setView(next);
-  }, [course, courseLocked, archived, loadCourseContext, view, recordHistory]);
+  }, [course, courseLocked, archived, loadCourseContext, view, practiceSubTab, recordHistory]);
+
+  const handlePracticeSubTabChange = useCallback((nextTab: PracticeTab) => {
+    if (nextTab === practiceSubTab) return;
+    recordHistory({ view: 'practice', practiceTab: nextTab });
+    setPracticeSubTab(nextTab);
+    if (nextTab !== 'graph') setTrace(undefined);
+  }, [practiceSubTab, recordHistory]);
 
   const handleBack = useCallback(() => {
     if (courseLocked) return;
-    const { target, rest } = popViewHistory(viewHistory, view, { archived, courseLocked });
+    const { target, rest } = popViewHistory(viewHistory, view, {
+      archived,
+      courseLocked,
+      currentEntry: {
+        view,
+        practiceTab: practiceSubTab,
+        libraryTab,
+        graphMode: graphStateRef.current.mode,
+        graphNodeId: graphStateRef.current.nodeId,
+        conceptId: selectedConceptId,
+      },
+    });
     setViewHistory(rest);
     setTrace(undefined);
-    if (target.view !== 'vision') setInitialMedia(null);
+    setInitialMedia(null);
+    setInitialImagePrompt(false);
     if (target.view === 'library' && target.libraryTab) setLibraryTab(target.libraryTab);
     if (target.view === 'practice') {
       setPlan([]);
-      setPracticeSubTab(target.practiceTab ?? 'fsrs');
+      setPracticeSubTab(target.practiceTab ?? (archived ? 'graph' : 'fsrs'));
+      if (target.graphMode) {
+        setGraphState({ mode: target.graphMode, nodeId: target.graphNodeId ?? null });
+      }
+    } else if (target.view === 'graph') {
+      setPracticeSubTab('graph');
+      if (target.graphMode) {
+        setGraphState({ mode: target.graphMode, nodeId: target.graphNodeId ?? null });
+      }
     } else {
       setSourceCard(null);
       setPlan([]);
@@ -417,9 +522,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
       setSelectedConceptId(target.conceptId);
     }
     if (target.view === 'dashboard' && course) void loadCourseContext(course);
+    if (typeof target.scrollY === 'number') {
+      pendingScrollY.current = target.scrollY;
+    }
     setShowWelcome(false);
-    setView(target.view);
-  }, [viewHistory, view, archived, courseLocked, course, loadCourseContext]);
+    setView(target.view === 'graph' ? 'practice' : target.view === 'mock' && !courseLocked ? 'practice' : target.view);
+  }, [viewHistory, view, archived, courseLocked, course, practiceSubTab, libraryTab, selectedConceptId, loadCourseContext]);
 
   useEffect(() => {
     const go = (next: MainView) => hasOverlay() ? false : navigate(next);
@@ -434,13 +542,23 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         if (hasOverlay() || !ui.zenMode.get()) return false;
         ui.zenMode.set(false);
       },
-      'Alt+1': () => go('dashboard'), 'Alt+2': () => go('library'), 'Alt+3': () => go('practice'),
+      // Sequential 4-lane shortcuts (#84, #99): Alt+1 Today, Alt+2 Ask Teacher, Alt+3 Review, Alt+4 Courses
+      'Alt+1': () => go('dashboard'),
+      'Alt+2': () => go('tutor'),
+      'Alt+3': () => go('practice'),
+      'Alt+4': () => go('library'),
     });
   }, [course, inWorkspace, courseLocked, ui, hasOverlay, navigate]);
 
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [course, view, showWelcome]);
+    const targetY = pendingScrollY.current;
+    pendingScrollY.current = null;
+    if (targetY != null) {
+      window.requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
+    } else {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }, [course, view, practiceSubTab, showWelcome]);
 
   const handleGoHome = () => {
     if (courseLocked) return;
@@ -458,6 +576,22 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     warmView('tutor');
     setLoadingDemo(true);
     try {
+      if (name === 'Atlas') {
+        // Zero-account instant local trial (<60s) via studyApi.sampleTrial() (#62)
+        const trial = await studyApi.sampleTrial();
+        resetCourseScopedState();
+        ui.panel.set(null);
+        markOnboardingDone();
+        setShowWelcome(false);
+        await bootstrap('Atlas');
+        if (activeCourse.current !== 'Atlas') return;
+        if (trial?.session?.concept_id) setSelectedConceptId(trial.session.concept_id);
+        if (trial?.session?.id) setPendingSessionId(trial.session.id);
+        setView('tutor');
+        playSound('crystal');
+        toast.success(lang === 'zh' ? '数学示例课（Atlas）已在本机打开，可直接点开原文出处并追问' : 'Atlas offline trial ready — click any source or ask a question');
+        return;
+      }
       const result = await apiPost<Record<string, {
         existing?: boolean;
         sample?: { concept_id: number; page_id: number; question_id: number };
@@ -476,7 +610,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         ? lang === 'zh' ? `${name} 已存在，保留原课程` : `Opened existing course ${name}`
         : lang === 'zh' ? `${name} 示例课已就绪` : `${name} demo ready`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(
+        /personal course|already uses/i.test(msg)
+          ? (lang === 'zh' ? '你已有同名个人课「Atlas」，为避免覆盖未替换。' : 'A personal course named Atlas already exists and was kept untouched.')
+          : msg,
+      );
     } finally {
       setLoadingDemo(false);
     }
@@ -666,10 +805,16 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     await loadCourseContext(course, minutes);
   }, [course, loadCourseContext]);
   const resumeExam = useCallback((id: number) => {
-    recordHistory('mock');
+    if (courseLocked) {
+      setPendingExamId(id);
+      setView('mock');
+      return;
+    }
+    recordHistory({ view: 'practice', practiceTab: 'mock' });
     setPendingExamId(id);
-    setView('mock');
-  }, [recordHistory]);
+    setPracticeSubTab('mock');
+    setView('practice');
+  }, [courseLocked, recordHistory]);
   const openLens = useCallback((lensId: string, opts?: {
     conceptId?: number | null; questionId?: number | null; topic?: string;
     autoRun?: boolean; onUse?: () => void;
@@ -702,26 +847,52 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     setView('tutor');
   }, [recordHistory]);
   const openMock = useCallback(() => {
-    recordHistory('mock');
-    setView('mock');
-  }, [recordHistory]);
+    if (courseLocked) {
+      setView('mock');
+      return;
+    }
+    recordHistory({ view: 'practice', practiceTab: 'mock' });
+    setPracticeSubTab('mock');
+    setView('practice');
+  }, [courseLocked, recordHistory]);
+  const handleOpenAudioBrief = useCallback((opts?: { conceptId?: number | null }) => {
+    if (!course || courseLocked) return;
+    const scope = courses.find(c => c.name === course)?.scope_id ?? '';
+    if (!scope) {
+      toast.info(zh ? '当前课程尚未生成速听索引。' : 'Audio brief is not ready for this course yet.');
+      return;
+    }
+    const cid = opts?.conceptId ?? null;
+    const title = cid != null ? outline?.concepts.find(c => c.id === cid)?.title : undefined;
+    setBriefModal({ course, scope, conceptId: cid, conceptTitle: title });
+  }, [course, courseLocked, courses, outline, zh]);
   const consumeSession = useCallback(() => setPendingSessionId(null), []);
   // Lightweight outline & badge refresh that never disrupts active classroom view or resets to Today.
-  const refreshOutline = useCallback(async () => {
-    if (!course) return;
+  const refreshOutline = useCallback(async (idMap?: OutlineMap) => {
+    if (!course || activeCourse.current !== course) return;
     const target = course;
+    const request = ++outlineRequest.current;
+    const context = courseReqRef.current;
     try {
-      const nextOutline = await apiPost<OutlineResponse>('outline', { course: target });
-      if (activeCourse.current !== target) return;
+      const nextOutline = await apiPost<OutlineResponse>('outline', { course: target }, undefined, new AbortController().signal);
+      if (activeCourse.current !== target || context !== courseReqRef.current || request !== outlineRequest.current) return;
+      const previous = currentTopic.current;
+      const next = publishedTopic(previous, nextOutline.concepts, idMap);
       setOutline(nextOutline);
-      setSelectedConceptId(prev => prev && nextOutline.concepts.some(c => c.id === prev) ? prev : prev ?? nextOutline.concepts[0]?.id ?? null);
+      setSelectedConceptId(prev => publishedTopic(prev, nextOutline.concepts, idMap));
+      if (idMap && previous != null && (next !== previous || idMap[previous]?.length > 1)) {
+        const title = nextOutline.concepts.find(c => c.id === next)?.title;
+        toast.info(title ? (zh ? `原考点已调整，请核对当前考点「${title}」` : `Topic changed. Review “${title}”.`)
+          : (zh ? '新目录暂无考点。' : 'No topics in the new outline.'));
+      }
       void studyApi.remediationQueue(target, true)
         .then(r => { if (activeCourse.current === target) setRemediationCount(r.due_count ?? 0); })
         .catch(() => {});
-    } catch {
+    } catch (error) {
+      if (idMap) throw error;
       // Keep the current classroom view intact on background refresh errors.
     }
-  }, [course]);
+  }, [course, zh]);
   const dataChanged = useCallback(() => setDataVersion(v => v + 1), []);
   const openMemory = useCallback(() => ui.panel.set({ kind: 'memory' }), [ui]);
   const openBridge = useCallback((prompt: string, title: string) => ui.panel.set({ kind: 'bridge', prompt, title }), [ui]);
@@ -784,10 +955,20 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   }, [archived, courseLocked, course, lang, zh, ui, navigate, handleJumpToConcept, showPage, completeSet]);
 
   const openLanPairing = useCallback(() => ui.panel.set({ kind: 'lanPairing' }), [ui]);
-  const openGraphForCourse = useCallback(async (targetCourse?: string) => {
-    if (targetCourse && targetCourse !== course) await handleSelectCourse(targetCourse);
-    else recordHistory('graph');
-    setView('graph');
+  const openGraphForCourse = useCallback(async (targetCourse?: string, mode: 'repair' | 'mindmap' = 'repair') => {
+    if (targetCourse && targetCourse !== course) {
+      const switching = handleSelectCourse(targetCourse);
+      const ticket = courseReqRef.current;
+      await switching;
+      // Guard against rapid course switch while awaiting (#56)
+      if (ticket !== courseReqRef.current || activeCourse.current !== targetCourse) return;
+    } else {
+      recordHistory({ view: 'practice', practiceTab: 'graph', graphMode: mode });
+    }
+    setTrace(undefined);
+    setGraphState({ mode, nodeId: null });
+    setPracticeSubTab('graph');
+    setView('practice');
     setShowWelcome(false);
   }, [course, handleSelectCourse, recordHistory]);
   const currentConceptTitle = view === 'tutor'
@@ -802,7 +983,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     <CitationScope course={courseLocked ? '' : course} onOpenPage={showPage}>
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
-      onBack={handleBack} backLabel={backTargetLabel(viewHistory, view, lang, { archived, courseLocked })}
+      onBack={handleBack} canBack={viewHistory.length > 0}
+      backLabel={backTargetLabel(viewHistory, view, lang, {
+        archived,
+        courseLocked,
+        currentEntry: { view, practiceTab: practiceSubTab, libraryTab, graphMode: graphState.mode, graphNodeId: graphState.nodeId, conceptId: selectedConceptId },
+      })}
       onHome={handleGoHome} view={view} onChangeCoachMode={handleChangeCoachMode}
       onChangeStudyMode={async study_mode => {
         await apiPost('study_settings', { course, study_mode });
@@ -813,23 +999,28 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         await loadCourseContext(course);
       }}
       dueCount={dueCount} remediationCount={remediationCount} sectionTitle={currentConceptTitle}
-      liveActivity={view === 'tutor' && liveActivity} onOpenReview={openReview}
+      onOpenReview={openReview}
       modelStatus={teacher.ready ? teacher.destination : teacher.status}
       modelReady={teacher.ready}
+      connection={teacher.connection}
       courseLocked={courseLocked} archived={archived}
       onPocket={isDesktopOnPhone ? () => ui.mobileDesktopOverride.set(false) : undefined}
       inWorkspace={visible} jobs={jobs}>
       <div data-drawer-canvas>
-        <main id="study-content" tabIndex={-1} onMouseOver={event => {
-          if ((event.target as Element).closest('[data-little-source]')) warmOverlay('little');
-        }}>
+        <main id="study-content" tabIndex={-1}>
           <ErrorBoundary fallbackTitle={zh ? '页面加载失败' : 'This view could not load'} onReset={() => {
             resetCourseScopedState();
             setView('dashboard');
             void bootstrap();
           }}>
-            <div key={booting ? 'boot' : !visible ? 'welcome' : view === 'library' ? 'library' : course + ':' + view + ':' + libraryEpoch}
-              className="nw-view" data-view={visible ? view : 'welcome'}>
+            <motion.div
+              key={booting ? 'boot' : !visible ? 'welcome' : view === 'library' ? 'library' : course + ':' + view + ':' + libraryEpoch}
+              initial={instantPaneMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={instantPaneMotion ? { duration: 0 } : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="nw-view"
+              data-view={visible ? view : 'welcome'}
+            >
               <Suspense fallback={<div className="nw-loading" role="status">{zh ? '正在加载…' : 'Loading…'}</div>}>
                 {booting || dashboardLocked ? <div className="nw-loading" role="status">NaiWa Coach</div>
                 : bootError ? <div className="nw-loading" role="alert">
@@ -865,7 +1056,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   <TutorView
                     onIntakeSaved={intake => setCourses(list => list.map(c => c.name === course ? { ...c, exam: intake.exam, intake } : c))}
                     key={selected?.study_mode ?? 'cram'}
-                    onLiveActivityChange={setLiveActivity}
+                    onLiveActivityChange={ui.liveActivity.set}
                     course={course}
                     scopeId={selected?.scope_id ?? ''}
                     outline={outline}
@@ -885,7 +1076,10 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onJumpToFsrs={() => openReview('fsrs')}
                     onOpenGraph={() => void openGraphForCourse()}
                     onOpenLanPairing={openLanPairing}
-                    onOpenAudioBrief={() => navigate('library', 'courses')}
+                    onOpenAudioBrief={handleOpenAudioBrief}
+                    initialMedia={initialMedia}
+                    onInitialMediaConsumed={() => setInitialMedia(null)}
+                    initialImagePrompt={initialImagePrompt}
                     onOpenMemory={openMemory}
                     onRunLens={openLens}
                     onDueCountChange={setDueCount}
@@ -903,11 +1097,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     outline={outline}
                     initialCardId={sourceCard?.id}
                     onTrace={(id, questionId) => {
-                      recordHistory('graph');
+                      recordHistory({ view: 'practice', practiceTab: 'graph' });
                       setTrace({ id, questionId });
+                      setGraphState({ mode: 'trace', nodeId: id });
                       setSourceCard(null);
                       setPlan([]);
-                      setView('graph');
+                      setPracticeSubTab('graph');
                       window.scrollTo({ top: 0, behavior: 'instant' });
                     }}
                     cardPlan={focus && !focus.question_id && focus.card_id ? {
@@ -920,9 +1115,44 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     onPlanNext={() => void openPlan(plan.slice(1))}
                     course={course}
                     initialSubTab={practiceSubTab}
+                    onSubTabChange={handlePracticeSubTabChange}
                     onDueCountChange={setDueCount}
                     onJumpToConcept={handleJumpToConcept}
-                    onOpenMock={openMock}
+                    onOpenMock={archived ? undefined : () => handlePracticeSubTabChange('mock')}
+                    onOpenGraph={() => handlePracticeSubTabChange('graph')}
+                    embeddedMock={archived ? undefined : (
+                      <MockExamView
+                        course={course}
+                        pendingExamId={pendingExamId}
+                        onPendingExamConsumed={() => setPendingExamId(null)}
+                        settings={settings}
+                        onRunAsyncJob={runAsyncJob}
+                        onExamStateChanged={handleExamStateChanged}
+                        onOpenPage={showPage}
+                        onJumpToConcept={handleJumpToConcept}
+                        onJumpToFsrs={openReview}
+                        onRunLens={openLens}
+                        lang={lang}
+                      />
+                    )}
+                    embeddedGraph={(
+                      <GraphView
+                        initialTraceId={trace?.id}
+                        initialTraceQuestionId={trace?.questionId}
+                        initialMode={graphState.mode}
+                        initialFocusId={graphState.nodeId}
+                        onStateChange={setGraphState}
+                        settings={settings}
+                        jobs={jobs}
+                        archived={archived}
+                        onPlan={openPlan}
+                        openingPlan={openingPlan}
+                        course={course}
+                        dataVersion={dataVersion}
+                        onSelectConceptForTutor={handleJumpToConcept}
+                        lang={lang}
+                      />
+                    )}
                     onRunLens={openLens}
                     onRunAsyncJob={runAsyncJob}
                     onOpenSettings={openSettings}
@@ -942,6 +1172,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   />
                 ) : view === 'graph' ? (
                   <GraphView initialTraceId={trace?.id} initialTraceQuestionId={trace?.questionId}
+                    initialMode={graphState.mode} initialFocusId={graphState.nodeId} onStateChange={setGraphState}
+                    settings={settings} jobs={jobs}
                     archived={archived} onPlan={openPlan} openingPlan={openingPlan}
                     course={course}
                     dataVersion={dataVersion}
@@ -964,10 +1196,32 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                   />
                 )}
               </Suspense>
-            </div>
+            </motion.div>
           </ErrorBoundary>
         </main>
       </div>
+      {briefModal && !courseLocked && (
+        <div className={'fixed inset-0 flex items-center justify-center p-4 ' + briefZClass} data-testid="audio-brief-modal">
+          <div className="fixed inset-0 bg-black/52" data-modal-scrim="1" onClick={() => setBriefModal(null)} />
+          <div ref={briefRef} role="dialog" aria-modal="true" aria-label={zh ? '通勤速听音频简报' : 'Audio brief'} className="relative z-10 w-full max-w-3xl max-h-[86vh] overflow-y-auto">
+            <Suspense fallback={<div className="nw-sheet nw-loading" role="status">{zh ? '正在打开音频简报…' : 'Opening audio brief…'}</div>}>
+              <AudioBriefModalContent
+                key={briefModal.course + ':' + briefModal.scope + ':' + (briefModal.conceptId ?? '') + ':' + lang}
+                course={briefModal.course}
+                scope={briefModal.scope}
+                conceptId={briefModal.conceptId}
+                conceptTitle={briefModal.conceptTitle}
+                lang={lang}
+                onClose={() => setBriefModal(null)}
+                onOpenPage={(pageId, cite, quote) => {
+                  setBriefModal(null);
+                  showPage(pageId, cite, quote);
+                }}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
       <WorkspacePanels key={libraryEpoch} appearance={{ theme, onTheme, onToggleLang }} course={course} courses={courses} archived={archived}
         studyVisible={visible} courseLocked={courseLocked} lang={lang}
         settings={settings} outline={outline} lenses={lenses} jobs={jobs} loadingDemo={loadingDemo}
@@ -975,20 +1229,68 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         onSettingsUpdated={s => { setSettings(s); if (course) void refreshOutline(); }}
         onSelectCourse={handleSelectCourse} onView={navigate} onConcept={handleJumpToConcept}
         onLibraryChanged={changeLibrary}
+        onOpenAudioBrief={() => handleOpenAudioBrief()}
         onStartStudy={(name, goal) => {
           if (activeCourse.current !== name) return;
           ui.panel.set(null);
-          if (goal === 'practice') {
-            setPracticeSubTab('drill');
-            setView('practice');
+          // Let persisted StudyGoals actually drive the recommended first step (#61)
+          const ticket = courseReqRef.current;
+          void studyApi.studyBatch(name, 30)
+            .then(batch => {
+              if (ticket !== courseReqRef.current || activeCourse.current !== name) return;
+              if (goal === 'practice') {
+                if (batch.practice_available) {
+                  setPracticeSubTab('drill');
+                  setView('practice');
+                } else {
+                  toast.info(zh ? '本课暂无可用本地题库，先进入「问老师」阅读讲义并随时追问。' : 'No local practice questions yet. Starting in Ask Teacher.');
+                  const first = outline?.concepts[0];
+                  if (first) handleJumpToConcept(first.id);
+                  else setView('tutor');
+                }
+                return;
+              }
+              if (batch.queue.length > 0 && (goal === 'pass' || goal === 'master')) {
+                void openPlan(batch.queue.slice(0, batch.stop_after || batch.queue.length));
+                return;
+              }
+              const concepts = outline?.concepts ?? [];
+              const first = goal === 'pass' ? [...concepts].sort((a, b) => b.stars - a.stars)[0] : concepts[0];
+              if (first) handleJumpToConcept(first.id);
+              else setView('dashboard');
+            })
+            .catch(() => {
+              if (ticket !== courseReqRef.current || activeCourse.current !== name) return;
+              const concepts = outline?.concepts ?? [];
+              const first = goal === 'pass' ? [...concepts].sort((a, b) => b.stars - a.stars)[0] : concepts[0];
+              if (first) handleJumpToConcept(first.id);
+              else setView('dashboard');
+            });
+        }}
+        onImported={async (name, stats, restored) => {
+          const map = restored ?? stats?.index?.id_map;
+          if (name === activeCourse.current && map) {
+            await refreshOutline(map);
+            dataChanged();
+            await loadCoursesOnly();
             return;
           }
-          const concepts = outline?.concepts ?? [];
-          const first = goal === 'pass' ? [...concepts].sort((a, b) => b.stars - a.stars)[0] : concepts[0];
-          if (first) handleJumpToConcept(first.id);
-          else setView('dashboard');
-        }}
-        onImported={async name => {
+          // Late background import completion MUST NOT hijack active navigation (#56)
+          const drawerStillOpen = ui.panel.get()?.kind === 'importer';
+          if (!drawerStillOpen && activeCourse.current && activeCourse.current !== name) {
+            dataChanged();
+            await loadCoursesOnly();
+            toast.success(
+              zh ? `「${name}」已导入完成` : `“${name}” finished importing`,
+              {
+                action: {
+                  label: zh ? '前往' : 'Open',
+                  onClick: () => { void handleSelectCourse(name); },
+                },
+              },
+            );
+            return;
+          }
           resetCourseScopedState(true);
           dataChanged();
           setView('dashboard');
@@ -996,7 +1298,11 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
           await bootstrap(name);
         }}
         onRefresh={() => { void refreshDashboard(); void loadCoursesOnly(); }}
-        onVision={media => { setInitialMedia(media); navigate('vision'); }} />
+        onVision={media => {
+          setInitialMedia(media);
+          setInitialImagePrompt(true);
+          navigate('tutor');
+        }} />
     </WorkspaceFrame>
     </CitationScope>
     </TeacherContext.Provider>
