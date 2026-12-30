@@ -178,8 +178,8 @@ def test_generation_cache_and_durable_index_agree_on_model_and_validity(
 
     monkeypatch.setattr(providers.LocalProvider, "complete", complete)
 
-    def build():
-        return service.handle(data, "index", course, index_mode="ai")["index"]
+    def build(force=False):
+        return service.handle(data, "index", course, index_mode="ai", force_recompute=force)["index"]
 
     # An invalid first reply must not poison the automatic retry or the cache.
     recovered = build()
@@ -187,11 +187,13 @@ def test_generation_cache_and_durable_index_agree_on_model_and_validity(
     assert build()["reused_batches"] == 2
     assert len(completions) == 3
     monkeypatch.setenv("NAIWA_COACH_INDEX_MODEL", "second-model")
-    assert build()["new_batches"] == 2
+    assert build()["model_calls"] == 0
+    assert build(force=True)["new_batches"] == 2
     assert len(completions) == 5
     # A changed prompt is a separate checkpoint even for identical sources.
     monkeypatch.setattr(ai_index, "MAP", ai_index.MAP + "\nUpdate.")
-    assert build()["mode"] == "auto"
+    assert build()["model_calls"] == 0
+    assert build(force=True)["mode"] == "auto"
     assert len(completions) == 6
 
 

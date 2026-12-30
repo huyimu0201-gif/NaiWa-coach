@@ -122,10 +122,10 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                             """SELECT count(*) FROM sqlite_master
                                WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes',
                                    'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes','outline_positions','tutor_drafts',
-                                   'study_feedback','legal_cache','course_revisions','learning_events','mastery_holds','lens_trash','concept_lineage','outline_undo','index_receipts','private_page_text','logic_canvas_cache'))
+                                   'study_feedback','legal_cache','course_revisions','learning_events','mastery_holds','lens_trash','concept_lineage','outline_undo','index_receipts','private_page_text','logic_canvas_cache','outline_sources'))
                                   OR (type='view' AND name='visible_card_anchors')
                                   OR (type='index' AND name IN ('t0_events_by_question','placement_by_course','questions_by_source'))"""
-                        ).fetchone()[0] != 30
+                        ).fetchone()[0] != 31
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")

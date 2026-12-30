@@ -409,7 +409,7 @@ def _recognize(db, data, course, args, cancel, enabled, stats=None):
     return dict(result, id=pid, ocr=0)
 
 
-def recognize_pending(db, data, course, args, progress=None, cancel=None):
+def recognize_pending(db, data, course, args, progress=None, cancel=None, *, appended_files=None):
     """Recognize scan pages only on a permitted import, outside writer locks.
 
     Successful pages commit independently. A retry can continue after a model
@@ -425,7 +425,7 @@ def recognize_pending(db, data, course, args, progress=None, cancel=None):
     if not requested or args.get("offline"):
         return None
     rows = db.execute(
-        """SELECT p.id,p.filename FROM active_pages p WHERE p.course=? AND p.ocr
+        """SELECT p.id,p.filename,p.file_id FROM active_pages p WHERE p.course=? AND p.ocr
         AND NOT EXISTS(SELECT 1 FROM scan_drafts d WHERE d.page_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM text_only x WHERE x.file_id=p.file_id)
@@ -434,13 +434,25 @@ def recognize_pending(db, data, course, args, progress=None, cancel=None):
         ORDER BY p.file_id,p.num,p.id""",
         (course,),
     ).fetchall()
+    if rows and appended_files is not None:
+        selected = set(appended_files)
+        rows = [row for row in rows if row["file_id"] in selected]
+    elif rows and args.get("index_mode") == "ai" and not args.get("force_recompute"):
+        # CLI indexing can implicitly request OCR before the AI scope binds.
+        # It must obey the same source boundary as the text-only compiler.
+        from . import index_scope
+
+        _, pending = index_scope.select_pages(db, course, False)
+        if pending is not None:
+            selected = set(pending)
+            rows = [row for row in rows if row["id"] in selected]
     if not rows:
         return None
     stats = dict(pending=len(rows), recognized=0, cached=0, failed=0, questions=0)
     if not scan_enabled(data, args):
         return dict(stats, code="vision_unavailable")
     cancel = cancel or threading.Event()
-    for i, (pid, filename) in enumerate(rows):
+    for i, (pid, filename, _) in enumerate(rows):
         if progress:
             progress("recognize", i, len(rows), filename)
         if cancel.is_set():

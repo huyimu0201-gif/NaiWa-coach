@@ -755,8 +755,9 @@ def ingest(
     tier_batch=None,
     include_meta=None,
     check_publish=None,
+    appended_files=None,
 ):
-    from . import papers
+    from . import index_scope, papers
 
     root = source_dir(db, root)
     if (
@@ -988,6 +989,10 @@ def ingest(
                     issue("duplicate_cross")
                 db.execute("SAVEPOINT imported_file")
                 before_file = stats.copy()
+                if appended_files == [] and (role or prepared[0]):
+                    # Capture the pre-append outline atomically with the first
+                    # new source, never on an unchanged sync or duplicate upload.
+                    index_scope.mark_existing(db, course)
                 fid = db.execute(
                     "INSERT INTO files(course,root,path,hash) VALUES(?,?,?,?)",
                     (course, str(root), rel, digest),
@@ -1017,6 +1022,8 @@ def ingest(
                     db.execute("DELETE FROM text_only WHERE file_id=?", (fid,))
                     continue
                 stats["files"] += 1
+                if appended_files is not None:
+                    appended_files.append(fid)
             if paper_source and ext == ".pdf" and not papers.is_answer(db, fid):
                 papers.seal_source(db, fid, "paper")
                 role = "paper"
@@ -1031,6 +1038,12 @@ def ingest(
                 (rid, rel, fid, stamp),
             )
             if db.execute("DELETE FROM retired_files WHERE id=?", (fid,)).rowcount:
+                if appended_files == []:
+                    # A previously indexed hash can be the first item of a
+                    # mixed upload. Include its surviving links in the baseline.
+                    index_scope.mark_existing(db, course)
+                if appended_files is not None:
+                    appended_files.append(fid)
                 db.execute(
                     """UPDATE page_maps SET applied=0
                     WHERE page_id IN (SELECT id FROM pages WHERE file_id=?)""",

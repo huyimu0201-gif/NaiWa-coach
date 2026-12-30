@@ -28,6 +28,11 @@ pages 是各知识点和题目的代表性片段。q=1 是真实题干。w 越�
 ASSIGN = """把 pages 的材料片段和题干按学科含义归到既有考点。catalog 每行是[编号,章名,考点名]。
 忽略资料形式和顺序。每项选一个最直接的考点，不得创建新章、解题或改写题干。
 仅返回 JSON 对象 {"assign":[[片段id,考点编号],...]}，每个输入 id 恰好出现一次，两个编号都用整数。"""
+MERGE = """将 pages 中的新增片段并入现有课程。skeleton 每行是[章名,考点名]。
+遇到已有考点请原样使用其章名和考点名。仅在没有合适考点时新增，尽量沿用原章名。
+每个片段 id 恰好分配一次，不要输出没有新增片段的考点，不要改写旧目录。
+只返回 JSON 对象 {"concepts":[{"chapter":"章名","title":"考点名","stars":2,
+"prereqs":["先修考点名"],"pages":[1,2]}]}。stars 为 1–3。禁止使用文件名或路径。"""
 
 
 def needed(db, course):
@@ -96,21 +101,22 @@ class Sources:
             canonical.questions.append(qid)
 
 
-def _collect(db, course, cancel, *, local=False):
+def _collect(db, course, cancel, *, local=False, page_ids=None):
     """Read active pages only. Never query solutions, analysis or attempted answers."""
     layers = material_tier.source_layers(db, course)
     tiers = dict(
         db.execute("SELECT file_id,tier FROM file_tiers WHERE course=?", (course,))
     )
     questions = defaultdict(list)
+    selected = "" if page_ids is None else " AND page_id IN (SELECT value FROM json_each(?))"
     for row in db.execute(
-        """SELECT id,page_id,stem,options,frequency FROM active_questions
-        WHERE course=? AND label='' AND parent IS NULL ORDER BY id""",
-        (course,),
+        f"""SELECT id,page_id,stem,options,frequency FROM active_questions
+        WHERE course=? AND label='' AND parent IS NULL {selected} ORDER BY id""",
+        (course,) if page_ids is None else (course, json.dumps(list(page_ids))),
     ):
         questions[row["page_id"]].append(row)
     sources = Sources()
-    for row in indexing._rows(db, course):
+    for row in indexing._rows(db, course, page_ids=page_ids):
         if cancel.is_set():
             raise ValueError("Cancelled")
         pid, fid = row["id"], row["file_id"]
@@ -424,6 +430,29 @@ def _batches(units, topics, budget, assignments):
         yield dict(payload, pages=rows)
 
 
+def merge_requests(sources, skeleton, budget):
+    """A single, deterministic pass. The preview binds each complete request."""
+    if not sources.units:
+        return
+    payload = dict(protocol="merge-v1", stage="map", skeleton=skeleton, pages=[])
+    available = budget - len(_compact(payload))
+    rows, room = [], available
+    for i, unit in enumerate(sources.units.values(), 1):
+        row = unit.describe(i, 240)
+        if unit.questions:
+            row["q"] = 1
+        cost = len(_compact(row)) + 1
+        if cost > available:
+            raise ValueError("模型上下文不足以容纳目录和新增片段，请提高上下文上限。")
+        if cost > room or len(rows) >= MAX_BATCH:
+            yield dict(payload, pages=rows)
+            rows, room = [], available
+        rows.append(row)
+        room -= cost
+    if rows:
+        yield dict(payload, pages=rows)
+
+
 class Checkpoints:
     """Only unfinished legacy work is portable. Publish route-bound results."""
 
@@ -436,7 +465,7 @@ class Checkpoints:
         self.promotions = {}
 
     def _key(self, instruction, payload):
-        stage = "course-" + payload["stage"]
+        stage = "course-merge" if instruction == MERGE else "course-" + payload["stage"]
         profile = self.scope.cache if self.scope.confirmed else self.scope.parser
         key = (self.course, "pending-" + stage, _digest((profile, instruction, payload)))
         self.promotions[key] = (self.course, stage, _digest((self.scope.cache, instruction, payload)))
@@ -518,6 +547,39 @@ class Checkpoints:
             self.counts["new_batches"] += 1
         return result["concepts"]
 
+    def merge(self, payload):
+        key = self._key(MERGE, payload)
+        allowed = {p["id"] for p in payload["pages"]}
+
+        def validate(reply):
+            entries = reply.get("concepts")
+            if not isinstance(entries, list) or not 0 < len(entries) <= len(allowed):
+                raise ValueError("Invalid merge")
+            # Different chapters can have identically named topics. The
+            # regular full-course reducer deliberately unifies those names.
+            nodes = [n for item in entries for n in ai_index._nodes([item], allowed)]
+            ids = [p for node in nodes for p in node["pages"]]
+            if set(ids) != allowed or len(ids) != len(allowed):
+                raise ValueError("Expected one assignment per excerpt")
+            return nodes
+
+        try:
+            saved = self._read(key).get("assignments", [])
+            nodes = validate(dict(concepts=[dict(n, pages=n["units"]) for n in saved]))
+            self.counts["reused_batches"] += 1
+        except (KeyError, TypeError, ValueError):
+            nodes = self._call(MERGE, payload, validate)
+            # These are request-local indices. Snapshot restore translates
+            # database page IDs in "pages", which would corrupt the aliases.
+            saved = []
+            for node in nodes:
+                item = node.copy()
+                item["units"] = item.pop("pages")
+                saved.append(item)
+            self._save(key, {"assignments": saved})
+            self.counts["new_batches"] += 1
+        return nodes
+
     def assign(self, payload, assignments):
         key = self._key(ASSIGN, payload)
         pending = {p["id"]: p for p in payload["pages"]}
@@ -582,7 +644,7 @@ class Checkpoints:
         return len(resolved)
 
 
-def _graph(sources, topics, assignments, counts):
+def _graph(sources, topics, assignments, counts, existing=None):
     """Expand aliases and partition mixed banks while retaining page citations."""
     pages = defaultdict(dict)
     question_topics, isolated, local = {}, set(sources.blocked), set()
@@ -609,10 +671,11 @@ def _graph(sources, topics, assignments, counts):
             topic["stars"] = max(
                 topic["stars"], 3 if unit.weight >= 7 or len(unit.questions) > 1 else 2
             )
-            question_topics.update(dict.fromkeys(unit.questions, topic["title"]))
+            owner = topic["title"] if existing is None else (topic["chapter"], topic["title"])
+            question_topics.update(dict.fromkeys(unit.questions, owner))
         for pid in unit.pages:
             pages[chosen][pid] = min(pages[chosen].get(pid, 3), rank[unit.role])
-    used = {topics[i - 1]["title"] for i in pages}
+    used = {topics[i - 1]["title"] for i in pages} | set(existing or ())
     nodes = []
     for i, topic in enumerate(topics, 1):
         if i not in pages:
@@ -625,7 +688,7 @@ def _graph(sources, topics, assignments, counts):
         title = "待核对的原页"
         while title in used:
             title += " ·"
-        question_topics.update(dict.fromkeys(unassigned, title))
+        question_topics.update(dict.fromkeys(unassigned, title if existing is None else ("待核对", title)))
         nodes.append(
             dict(
                 title=title,
@@ -669,7 +732,25 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     warning, paused = "", False
     issue = {}
     ai = not local and not args.get("offline")
-    if units and ai:
+    incremental = scope and scope.kind == "incremental"
+    if incremental and ai:
+        writer = Checkpoints(db, data, course, cancel, counts, progress)
+        merged = defaultdict(dict)
+        try:
+            for batch in scope.requests:
+                allowed = {p["id"] for p in batch["pages"]}
+                for item in writer.merge(batch):
+                    indexing._combine(merged[item["chapter"]], [item], allowed)
+                progress("map", batch["pages"][-1]["id"], total, "")
+            for chapter in merged.values():
+                topics.extend(chapter.values())
+            for i, node in enumerate(topics, 1):
+                for source in node.pop("pages"):
+                    assignments[source] = i
+            progress("reduce", total, total, "")
+        except ai_index.Unavailable as exc:
+            paused, warning, issue = True, str(exc), exc.details
+    elif units and ai:
         writer = Checkpoints(db, data, course, cancel, counts, progress)
         try:
             budget = scope.budget
@@ -721,9 +802,13 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
         progress("reduce", 0, total, "")
     if cancel.is_set():
         raise ValueError("Cancelled")
-    if not topics:
+    if not topics and not incremental:
         topics = _local_plan(units)
-    nodes, question_topics = _graph(sources, topics, assignments, counts)
+    if incremental and not assignments:
+        nodes, question_topics = [], {}
+    else:
+        existing = [name for _, name in scope.skeleton] if incremental else None
+        nodes, question_topics = _graph(sources, topics, assignments, counts, existing)
     if local:
         progress("reduce", total, total, "")
     mode = "ai" if assignments else "auto"
@@ -743,6 +828,7 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     )
     if not local:
         result["requested_mode"] = "ai"
+        result["scope"] = scope.kind
     progress("publish", 0, 1, "")
     if cancel.is_set():
         raise ValueError("Cancelled")
@@ -771,15 +857,20 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
             all_ids = set(sources.numbers)
             if {pid for node in nodes for pid in node["pages"]} != all_ids:
                 raise ValueError("Incomplete course coverage")
-            final = outline.replace(
-                db,
-                course,
-                nodes,
-                all_ids,
-                question_topics=question_topics,
-                origin="model" if assignments else "auto",
-            )
-            result["concepts"] = len(final["concepts"])
+            if incremental:
+                index_scope.mark_existing(db, course)
+                final = outline.merge_additions(
+                    db, course, nodes, all_ids, question_topics, scope.targets
+                )
+                result["concepts"] = final["concepts"]
+            else:
+                final = outline.replace(
+                    db, course, nodes, all_ids, question_topics=question_topics,
+                    origin="model" if assignments else "auto", summary_only=True,
+                    unresolved={pid for i, unit in enumerate(units, 1)
+                                if i not in assignments for pid in unit.pages},
+                )
+                result["concepts"] = len(final["concepts"])
             result.update({key: final[key] for key in ("id_map", "pending_ids", "undo_id") if key in final})
             result["published"] = True
             if units and ai and not paused:

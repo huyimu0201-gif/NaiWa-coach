@@ -79,16 +79,16 @@
   content: "";
   position: absolute;
   inset: 0 auto auto 0;
-  width: 118px;
+  /* Keep the original ~59px falloff. A radial gradient on this moving layer
+     delayed the first WebView2 frames. The mask and lap stay unchanged. */
+  width: 6px;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(
-    closest-side,
-    rgba(255, 255, 255, 0.96) 2%,
-    var(--aperture-c, var(--accent)) 28%,
-    var(--aperture-a, var(--accent)) 62%,
-    transparent
-  );
+  background: #fff;
+  box-shadow:
+    0 0 9px 7px rgba(255, 255, 255, 0.96),
+    0 0 12px 24px var(--aperture-c, var(--accent)),
+    0 0 14px 45px var(--aperture-a, var(--accent));
   offset-path: inset(0 round var(--beam-radius, 34px));
   animation: prism-beam-lap var(--beam-period, 4.4s) linear infinite;
 }
@@ -1360,6 +1360,21 @@
   }
   :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-iris {
     animation: nw-aperture-spark 1.8s ease-in-out infinite;
+  }
+}
+
+/* The two scaling jewel layers have the same cold first-frame cost as the
+   beam. Keep the static aperture, other surfaces and contrast modes intact. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-prism-motion="off"]) .nw-activity .nw-aperture[data-state="active"] .nw-aperture-halo {
+    inset: 8%;
+    background: var(--ap-halo);
+    box-shadow: 0 0 5px 5px color-mix(in srgb, var(--ap-b) 28%, transparent);
+  }
+  :root:not([data-prism-motion="off"]) .nw-activity .nw-aperture[data-state="active"] .nw-aperture-iris {
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: inset 0 0 4px 1px var(--ap-c);
   }
 }
 

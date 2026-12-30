@@ -160,7 +160,6 @@ export function TutorView({
   const [outlineInCheck, setOutlineInCheck] = useState(false);
   const [reoutlineConfirm, setReoutlineConfirm] = useState<'local' | 'ai' | null>(null);
   const [localForceRecompute, setLocalForceRecompute] = useState(false);
-  const scope = useIndexPreview(course, reoutlineConfirm === 'ai');
   const [publication, setPublication] = useState<{ course: string; undo?: number | null; retry?: OutlineMap }>();
   const [restoring, setRestoring] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -230,6 +229,9 @@ export function TutorView({
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteStore, setNoteDraft] = useDraft('');
   const [savingNote, setSavingNote] = useState(false);
+  const lessonBusy = useStore(ui.liveActivity);
+  const scope = useIndexPreview(course, reoutlineConfirm === 'ai', dataVersion,
+    loadingTutor || submitting || lessonBusy || restoring || savingNote || evergreenBusy);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archivedConcepts, setArchivedConcepts] = useState<ConceptSummary[]>([]);
 
@@ -706,15 +708,15 @@ export function TutorView({
     finally { setRestoring(false); }
   };
 
-  // #25: AI merge respects incremental ("补齐新页") vs full recompute (`force_recompute: true`) with bound preview_token
+  // Use the same receipt for the displayed scope and the submitted job.
   const handleMergeOutline = async () => {
     if (!scope.params || !teacher.request('indexing')) return;
     await onRunIndexJob(
       'index',
       scope.params,
-      scope.force
-        ? (zh ? '正在按先修关系完整重算全课章节…' : 'Recomputing entire outline with AI…')
-        : (zh ? '正在增量补齐新页章节…' : 'Indexing new pages with AI…'),
+      scope.preview?.scope === 'incremental'
+        ? (zh ? '正在将新增资料合并到已有目录…' : 'Merging new materials into the outline…')
+        : (zh ? '正在整理全课章节…' : 'Organizing the entire course…'),
       async (res) => {
         if (res.error) {
           toast.error(res.error);
@@ -1682,9 +1684,7 @@ export function TutorView({
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-[var(--ink)]">
                 {reoutlineConfirm === 'ai'
-                  ? (scope.force
-                      ? (zh ? '完整重算全课章节（AI）' : 'Full AI outline recompute')
-                      : (zh ? '补齐新页章节（AI 增量）' : 'Index new pages with AI'))
+                  ? (zh ? 'AI 整理课程目录' : 'Organize outline with AI')
                   : (localForceRecompute
                       ? (zh ? '完整重算全课章节（本机）' : 'Full local outline recompute')
                       : (zh ? '补齐新页章节（本机增量）' : 'Index new pages locally'))}
@@ -1701,29 +1701,7 @@ export function TutorView({
 
             <div className="study-stack study-reoutline-body">
               {reoutlineConfirm === 'ai' ? (
-                <>
-                  <div className="nw-subtabs" role="tablist" aria-label={zh ? '分章范围模式' : 'Re-index scope'}>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={!scope.force}
-                      data-testid="reindex-mode-incremental"
-                      onClick={() => scope.setForce(false)}
-                    >
-                      {zh ? '补齐新页（复用已有批次）' : 'Index new pages'}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={scope.force}
-                      data-testid="reindex-mode-recompute"
-                      onClick={() => scope.setForce(true)}
-                    >
-                      {zh ? '完整重算（force_recompute）' : 'Full recompute'}
-                    </button>
-                  </div>
-                  <IndexScope scope={scope} zh={zh} />
-                </>
+                <IndexScope scope={scope} zh={zh} />
               ) : (
                 <>
                   <div className="nw-subtabs" role="tablist" aria-label={zh ? '本机分章模式' : 'Local re-index scope'}>
@@ -1802,7 +1780,7 @@ export function TutorView({
                   }}
                 >
                   {reoutlineConfirm === 'ai'
-                    ? (scope.force ? (zh ? '确认完整重算（AI）' : 'Confirm AI recompute') : (zh ? '确认补齐新页（AI）' : 'Confirm AI update'))
+                    ? (scope.preview?.scope === 'full' ? (zh ? '确认整理全课' : 'Confirm entire course') : (zh ? '确认增量合并' : 'Confirm merge'))
                     : (localForceRecompute ? (zh ? '确认本机完整重算' : 'Confirm full local recompute') : (zh ? '确认补齐新页' : 'Confirm local update'))}
                 </button>
               </div>

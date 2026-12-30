@@ -10,7 +10,7 @@ import { STAGE_LABELS } from '@/lib/i18n';
 import { toast } from '@/components/ui/sonner';
 import { SectionTitle } from './Panel';
 import {
-  canReadScans, type ImportTask, type IndexMode,
+  canReadScans, offersAIIndex, type ImportTask, type IndexMode,
 } from './modelPrivacy';
 
 export interface MaterialProps {
@@ -73,7 +73,7 @@ export function ScanConsent({ task, permitted, onChange, lang, settings, marked 
   );
 }
 
-export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lang, settings, marked, safe }: {
+export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lang, settings, marked, safe, newCourse }: {
   mode: IndexMode;
   setMode: (next: IndexMode) => void;
   task: Exclude<ImportTask, 'paper_split'>;
@@ -83,13 +83,18 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
   settings?: SettingsConfig | null;
   marked?: boolean;
   safe?: boolean;
+  newCourse?: boolean;
 }) {
   const zh = lang === 'zh';
   const teacher = useTeacher();
+  const localOnly = !offersAIIndex(task, newCourse);
   const index = teacherStatus(settings ?? null, null, lang, 'index');
   return (
     <section className="nw-form-card">
       <SectionTitle icon={ListTree}>{zh ? '整理方式' : 'Organize materials'}</SectionTitle>
+      {localOnly ? <p className="nw-form-help">{zh
+        ? '仅在本机整理新增资料。导入后可在「来源与分级 → 重新分章」预览并确认 AI 增量合并。'
+        : 'New files are organized locally. Go to Sources → Re-index to preview and confirm an AI merge.'}</p> : <>
       <div className="nw-form-radio-row" role="group" aria-label={zh ? '整理方式' : 'Organize materials'}>
         {([
           ['auto', '在本机整理', 'On this computer'],
@@ -121,6 +126,7 @@ export function IndexOptions({ mode, setMode, task, recognize, setRecognize, lan
           : (zh ? '用文件夹结构快速建立目录。' : 'Create a quick outline from folders.')}
         {!recognize && (zh ? '无需连接 AI。' : ' No AI needed.')}
       </p>}
+      </>}
       {!safe && !(task === 'index' && mode === 'ai') && (task !== 'ingest' || canReadScans(settings)) && <ScanConsent task={task} lang={lang} settings={settings} permitted={recognize}
         onChange={setRecognize} marked={marked} />}
     </section>

@@ -465,7 +465,24 @@ def build(db, data, course, args, progress=None, cancel=None):
     cancel = cancel or Event()
     from . import course_compiler
 
+    operations.trace("index_scope")
     with index_scope.bind(db, data, course, args, cancel) as scope:
+        operations.trace("index_" + scope.kind, files=scope.file_count, pages=scope.page_count)
+        if scope.kind == "empty":
+            # Existing clients display how many published batches/pages were
+            # retained. A no-op never rebuilds the graph or invalidates undo.
+            scope.check()
+            reused = db.execute(
+                "SELECT count(*) FROM ai_batches WHERE course=? AND stage NOT LIKE 'pending-%'",
+                (course,),
+            ).fetchone()[0]
+            concepts = db.execute(
+                "SELECT count(*) FROM concepts WHERE course=? AND active", (course,)
+            ).fetchone()[0]
+            return dict(mode="ai", scope="empty", published=False, paused=False,
+                        concepts=concepts, pages=scope.covered_count, sent_pages=0,
+                        new_batches=0, reused_batches=reused, batches=reused, model_calls=0,
+                        trace=[dict(kind="local")], warning="没有可发送的新增资料，已保留原目录。")
         if scope.large:
             return course_compiler.compile_course(db, data, course, args, progress, cancel)
         return _short(db, data, course, args, progress, cancel, scope)
@@ -557,6 +574,7 @@ def _short(db, data, course, args, progress, cancel, scope):
             course,
             validate_batch(list(merged.values()), pages),
             {p["id"] for p in pages},
+            summary_only=True,
         )
         db.executemany(
             """UPDATE OR REPLACE ai_batches SET stage=?,digest=?
@@ -566,7 +584,7 @@ def _short(db, data, course, args, progress, cancel, scope):
         if cancel.is_set():
             raise ValueError("Cancelled")
         result = dict(
-            mode="ai", paused=False, published=True, pages=total,
+            mode="ai", scope=scope.kind, paused=False, published=True, pages=total,
             concepts=len(final["concepts"]), batches=sum(counts.values()), trace=trace,
             warning="", **counts,
             **{key: final[key] for key in ("id_map", "pending_ids", "undo_id") if key in final},

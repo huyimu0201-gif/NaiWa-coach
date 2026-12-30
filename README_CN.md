@@ -2,20 +2,21 @@
 
 [English](README.md) · [使用手册](使用手册.md) · [智能体接入](AGENT_GUIDE.md) · [GitHub](https://github.com/huyimu0201-gif/NaiWa-coach) · [MIT 许可](LICENSE)
 
+https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
+
 **打开课程，先做今天最值得做的一题。** NaiWa Coach 把自己的讲义、真题和错题整理成每天的学习计划。卡住时可以只看一步提示，答完再对照标答和原页。平时在电脑上精讲、练习和模考，通勤时用手机离线复习，回家再同步进度。
 
 不需要注册账号。导入、全文检索、基础判分、排程和备份都能在本机完成。
 
-[**下载 Windows x64 桌面版**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0-py3-none-any.whl) · [Python 源码包](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0.tar.gz) · [发布说明与 SHA-256 校验值](docs/V6_3_RELEASE.md)
+[**下载 Windows x64 桌面版**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.1.1/NaiWa-Coach.exe) · [发布说明与 SHA-256 校验值](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.1.1)
 
 ![NaiWa Coach 新版封面，选择文件、选择文件夹和离线示例课均可直接打开](docs/assets/welcome-v63-zh.jpg)
 
-## v6.3.0 有哪些变化
+## v7.1.1 有哪些变化
 
-- **打开就能上一节课。** 空白学习库直接显示「NaiWa Coach · 你的专属学习私教」。点「暂时没有资料？用离线示例课先体验」，就能读 Atlas 讲义、答一道题。首次使用无需配置 AI 或配对手机。
-- **带上自己的课件。** 首页、课程库新建和课程详情追加都支持拖入文件或文件夹、多选 PDF、PPTX、DOCX，或直接选择文件夹。导入后再选考试时间和复习目标，也可以「跳过，直接开看」。
-- **需要讲解时再连接。** 「设置 → AI 老师」显示连接状态和对话去向。可选八家在线服务或这台电脑上的工具。模型可以自动选择、点选推荐项或手动输入。连接失败时可继续阅读，学习记录保留。
-- **自己决定分享什么。** 错题和复习中的「分享给 AI」只复制题目与作答，检查后再粘贴。「高级设置」集中管理任务覆盖、检索、连接与助手接入，单独设置的任务可一次恢复为跟随全局。
+- **追加资料立即可读。** 新文件默认只在本地解析，原有课程不会自动触发 AI 重整。
+- **按需合并。** 点击「AI 整理」先查看发送范围。增量合并只发送新增片段和目录骨架，保留笔记、对话和掌握记录。选择「全量重新整理」才会重发已整理资料。
+- **Prism 桌面体验。** 优化首次整理时的光晕绘制和大型题库的提交速度，保留单线程「问老师」、考权逻辑画布和 agy CLI 支持。
 
 ![AI 老师设置中展开通义千问的模型推荐列表，尚未填写密钥](docs/assets/teacher-v63-zh.jpg)
 
@@ -23,12 +24,12 @@
 
 ## 下载与试用
 
-**Windows 桌面版**　双击 `NaiWa-Coach.exe`，从封面打开离线示例课。桌面版使用系统 WebView2，无需另装 Python。要在单独的学习库体验全部示例课，可在下载目录用 PowerShell 执行 `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library`。升级前先备份学习库并完全退出旧版。v6.3.1 中，关闭窗口会隐藏到系统托盘，后台任务继续运行。单击奶蛙图标或再次启动同一学习库即可恢复。要完全退出，请右键单击托盘图标，选择「退出程序」。
+**Windows 桌面版**　双击 `NaiWa-Coach.exe`，从封面打开离线示例课。桌面版使用系统 WebView2，无需另装 Python。要在单独的学习库体验全部示例课，可在下载目录用 PowerShell 执行 `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library`。升级前先备份学习库并完全退出旧版。关闭窗口会隐藏到系统托盘，后台任务继续运行。单击奶蛙图标或再次启动同一学习库即可恢复。要完全退出，请右键单击托盘图标，选择「退出程序」。
 
-**Python 3.11 及以上**　在虚拟环境中切换到 wheel 下载目录。此包通过浏览器使用，原生宿主随 EXE 提供。
+**Python 3.11 及以上**　在源码根目录打开虚拟环境，运行以下命令即可使用浏览器版。
 
 ```sh
-python -m pip install ./naiwa_coach-6.3.0-py3-none-any.whl
+python -m pip install .
 naiwa-coach serve --demo
 ```
 
@@ -40,7 +41,7 @@ naiwa-coach serve --demo
 
 ## 先学懂一节，再开始复习
 
-以下流程适用于源码版 v6.3.2。页首下载链接仍指向已发布的 v6.3.0。
+以下流程适用于 v7.1.1。
 
 1. 导入课程时预览主干讲义、真题题库、辅助参考和建议忽略的文件。选择「AI 全局分章」后，按真题重点和先修关系编排章节，再把散落在不同目录里的页面和题目逐一归入考点。中断后可更换索引模型，再选「重新分章 → AI 全局分章」续跑。
 2. 在首页标注最多 5 个概念的熟悉程度。系统结合每日时间和考期调整讲解深度。进入考前 3 天，紧急模式优先展示核心概念链和模考入口。章节下方标明还缺哪些资料。

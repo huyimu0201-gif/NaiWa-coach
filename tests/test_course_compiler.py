@@ -315,9 +315,17 @@ def test_invalid_batch_is_local_and_siblings_publish(tmp_path, monkeypatch):
     assert report["published"] and not report["paused"]
     assert report["concepts"] == 1 and report["pages"] == 20
     assert service.handle(data, "sync", "C")["index"]["pages"] == 0
-    monkeypatch.setattr(providers, "run", lambda d, t, p, c, **k: reply(p))
+    pending = []
+
+    def repair(data, task, payload, event, **kw):
+        pending.extend(payload["pages"])
+        return response(concepts=[dict(chapter="测量基础", title="面积", stars=2,
+                                       pages=[p["id"] for p in payload["pages"]])])
+
+    monkeypatch.setattr(providers, "run", repair)
     recovered = service.handle(data, "index", "C", index_mode="ai")["index"]
-    assert recovered["model_calls"] == 1 and recovered["local_pages"] == 0
+    assert recovered["published"] and recovered["model_calls"] == 1 and recovered["local_pages"] == 0
+    assert len(pending) == 5
 
 
 def test_source_mutation_before_publish_preserves_previous_graph(tmp_path, monkeypatch):

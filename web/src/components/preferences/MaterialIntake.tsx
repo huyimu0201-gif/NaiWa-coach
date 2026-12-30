@@ -250,12 +250,13 @@ export function MaterialIntake({
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!ready) return;
-    if (mode === 'ai' && !teacher.request('indexing')) return;
+    const flags = indexOptions('ingest', mode, recognize && !safe && canReadScans(settings),
+      { markedDirectory: marked, newCourse: !existing });
+    if (flags.index_mode === 'ai' && !teacher.request('indexing')) return;
     const fields = showSettings ? {
       template: setup.template, mode: setup.mode, coach_mode: setup.coach_mode,
       daily_hours: setup.daily_hours, ...(setup.exam || editing ? { exam_date: setup.exam } : {}),
     } : {};
-    const flags = indexOptions('ingest', mode, recognize && !safe && canReadScans(settings), marked);
     setRecognize(false);
     void runTask(async () => {
       if (!hasMaterials) {
@@ -503,7 +504,7 @@ export function MaterialIntake({
         </section>
         )}
         {hasMaterials && (
-          <IndexOptions task="ingest" lang={lang} settings={settings} mode={mode} setMode={setMode}
+          <IndexOptions task="ingest" newCourse={!existing} lang={lang} settings={settings} mode={mode} setMode={setMode}
             recognize={recognize} setRecognize={setRecognize} marked={marked} safe={safe} />
         )}
         {showSettings && <details className="nw-form-stack" open={editing || undefined}>

@@ -47,7 +47,7 @@ def ensure_schema(db):
     )
     for parent, column, tables in (
         ("files", "id", "retired_files"),
-        ("pages", "page_id", "paper_sealed"),
+        ("pages", "page_id", "paper_sealed outline_sources"),
         ("questions", "question_id", "paper_items paper_reveals"),
         ("concepts", "concept_id", "concept_pages concept_notes"),
         ("srs_cards", "card_id", "review_logs card_anchors"),

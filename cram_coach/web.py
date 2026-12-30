@@ -309,13 +309,27 @@ class Jobs:
                     job.append(chunk)
                     self.lock.notify_all()
 
+        last_update = 0.0
+
         def checkpoint(stage, current, total, file, **metrics):
+            nonlocal last_update
             with self.lock:
+                previous = job.progress
+                changed = not previous or previous["stage"] != stage
+                finished = total and current == total and (changed or previous["current"] != current)
+                if changed and job.indexing and stage in ("scan", "map", "reduce", "publish"):
+                    operations.trace("index_" + stage, total=total)
                 job.progress = dict(stage=stage, current=current, total=total, file=file, **metrics)
                 if job.pause_requested and job.phase == "running":
                     job.paused = True
-                job.append(job.state())
-                self.lock.notify_all()
+                # Keep polling exact, but do not queue a DOM update, JSON frame
+                # and permission lookup for every page in a fast local batch.
+                now = time.monotonic()
+                if (not job.indexing or changed or job.paused or stage not in ("scan", "map", "reduce")
+                        or finished or now - last_update >= 0.1):
+                    job.append(job.state())
+                    last_update = now
+                    self.lock.notify_all()
                 self.lock.wait_for(lambda: not job.paused or job.stop.is_set())
                 if job.stop.is_set():
                     raise ValueError("Cancelled")

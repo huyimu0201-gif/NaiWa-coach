@@ -88,14 +88,22 @@ describe('model services and privacy', () => {
 describe('one-shot image consent', () => {
   test('sends an explicit false in AI mode too, disabling backend implicit public scans', () => {
     for (const task of ['ingest', 'sync', 'index'] as const) {
-      expect(indexOptions(task, 'ai', false)).toEqual({ index_mode: 'ai', offline: false, recognize_scans: false });
       expect(indexOptions(task, 'auto', false)).toEqual({ index_mode: 'auto', offline: true, recognize_scans: false });
       expect(indexOptions(task, 'directory', true)).toEqual({ index_mode: 'directory', offline: false, recognize_scans: true });
+    }
+    expect(indexOptions('index', 'ai', false)).toEqual({ index_mode: 'ai', offline: false, recognize_scans: false });
+    expect(indexOptions('ingest', 'ai', false, { newCourse: true })).toEqual({ index_mode: 'ai', offline: false, recognize_scans: false });
+  });
+
+  test('adding or syncing files never inherits an AI indexing choice from a new course', () => {
+    for (const task of ['ingest', 'sync'] as const) {
+      expect(indexOptions(task, 'ai', false)).toEqual({ index_mode: 'auto', offline: true, recognize_scans: false });
+      expect(indexOptions(task, 'ai', true)).toEqual({ index_mode: 'auto', offline: false, recognize_scans: true });
     }
   });
 
   test('marked imports cannot reuse public scan consent, and paper splitting does not opt into AI indexing', () => {
-    expect(indexOptions('ingest', 'auto', true, true)).toEqual({ index_mode: 'auto', offline: true, recognize_scans: false });
+    expect(indexOptions('ingest', 'auto', true, { markedDirectory: true })).toEqual({ index_mode: 'auto', offline: true, recognize_scans: false });
     expect(indexOptions('paper_split', 'ai', false)).toEqual({ index_mode: 'auto', offline: true, recognize_scans: false });
     expect(indexOptions('paper_split', 'ai', true)).toEqual({ index_mode: 'auto', offline: false, recognize_scans: true });
   });

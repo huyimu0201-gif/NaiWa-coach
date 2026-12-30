@@ -910,6 +910,8 @@ def import_course(
     mode = args.get("index_mode", "auto")
     if mode not in ("auto", "directory", "ai"):
         raise ValueError("Invalid index mode")
+    if type(args.get("force_recompute", False)) is not bool:
+        raise ValueError("Invalid force_recompute")
     confirmed = "preview_token" in args
     if confirmed and (
         action != "index" or mode != "ai" or args.get("offline")
@@ -958,7 +960,19 @@ def import_course(
             raise ValueError("Choose bound folders")
         folders = [Path(available[i]) for i in chosen]
     tier_batch = args.pop("_tier_batch", [])
+    # The reserved continuation parameter carries exactly the file IDs added
+    # by this import. An empty list means duplicates only, not the full course.
+    appended_files = args.get("_incremental")
     if action in ("ingest", "sync"):
+        appending = db.execute(
+            "SELECT 1 FROM active_pages WHERE course=? LIMIT 1", (course,)
+        ).fetchone() is not None
+        appended_files = [] if appending else None
+        if appending and mode == "ai":
+            # Older clients persist the AI selector. Appending must not start
+            # an unpreviewed index job or implicitly opt into scan recognition.
+            mode = args["index_mode"] = "auto"
+
         def check_publish():
             if cancel is not None and cancel.is_set():
                 raise ValueError("Cancelled")
@@ -978,6 +992,7 @@ def import_course(
                 verify_hash=action == "sync" or args.get("verify_hash", False),
                 progress=progress,
                 tier_batch=tier_batch,
+                appended_files=appended_files,
                 paper_source=args.get("paper_source", False),
                 include_meta=args.get("include_meta"),
             )
@@ -985,7 +1000,10 @@ def import_course(
                 totals[k] = totals.get(k, 0) + v
         db.commit()
         totals["paper_candidates"] = papers.sources(db, course)["paper_candidates"]
-        totals["material_health"] = material_health.summary(db, course)
+        # A course-wide audit reads every old page and question. Keep it on
+        # initial import, explicit sync and the dedicated health report.
+        if not appending or action == "sync":
+            totals["material_health"] = material_health.summary(db, course)
     if action == "sync":
         totals["new_t0_detected"] = _new_t0(db, course, tier_batch)
     split = (
@@ -1002,7 +1020,7 @@ def import_course(
                 task="paper_split" if split else "index",
                 course=course,
                 index_mode=mode,
-                _incremental=action in ("ingest", "sync"),
+                **({"_incremental": appended_files} if action in ("ingest", "sync") else {}),
                 recognize_scans=args.get("recognize_scans"),
                 offline=bool(args.get("offline")),
                 **(
@@ -1018,7 +1036,8 @@ def import_course(
     # Only the continuation of an import can also cover public material here.
     scans = None
     if not confirmed and (action != "paper_split" or args.get("_scan_import")):
-        scans = vision.recognize_pending(db, data, course, args, progress, cancel)
+        scans = vision.recognize_pending(db, data, course, args, progress, cancel,
+                                         appended_files=appended_files)
     if scans:
         totals["scan_recognition"] = scans
         if "questions" in totals:
@@ -1043,7 +1062,11 @@ def import_course(
     else:
         index = indexing.build(
             db, course, mode, progress, cancel=cancel,
-            reoutline=action == "index" and not args.get("_incremental"),
+            appended_files=appended_files,
+            reoutline=(
+                action == "index" and "_incremental" not in args
+                and args.get("force_recompute", True)
+            ),
         )
     from . import legal_freshness
 

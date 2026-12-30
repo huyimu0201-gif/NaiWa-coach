@@ -200,7 +200,7 @@ def subject_summary(item):
     return row
 
 
-def _rows(db, course, *, pending=False, directory=False):
+def _rows(db, course, *, pending=False, directory=False, page_ids=None):
     body = "''" if directory else "p.body"
     condition = ""
     if pending:
@@ -209,13 +209,17 @@ def _rows(db, course, *, pending=False, directory=False):
                 ON c.id=m.concept_id WHERE c.active AND m.page_id=p.id)"""
         else:
             condition = "AND coalesce(x.applied,0)=0"
+    params = [course]
+    if page_ids is not None:
+        condition += " AND p.id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(list(page_ids)))
     return db.execute(
         f"""SELECT p.id,p.file_id,p.num,p.title,p.filename,p.anchor,{body} AS body,f.path,f.root,
         EXISTS(SELECT 1 FROM active_questions q WHERE q.page_id=p.id AND q.label=''
           AND q.parent IS NULL) quiz,x.summary
         FROM active_pages p LEFT JOIN files f ON f.id=p.file_id
         LEFT JOIN page_maps x ON x.page_id=p.id WHERE p.course=? {condition} ORDER BY p.id""",
-        (course,),
+        params,
     )
 
 
@@ -380,7 +384,9 @@ def _publish(db, course, groups, directory):
     return total
 
 
-def build(db, course, mode="auto", progress=None, *, reoutline=False, cancel=None):
+def build(
+    db, course, mode="auto", progress=None, *, reoutline=False, cancel=None, appended_files=None
+):
     if mode not in ("directory", "auto"):
         raise ValueError("Unknown indexing mode")
     progress = progress or (lambda *a: None)
@@ -395,26 +401,34 @@ def build(db, course, mode="auto", progress=None, *, reoutline=False, cancel=Non
     # Only page ids and compact map output survive the batch boundary.
     items = []
     batches = 0
-    total = db.execute(
+    # Directory outlines and earlier AI publications may have concept links
+    # without page_maps. An append must leave those pages and labels alone.
+    page_ids = None
+    if appended_files is not None:
+        # Revised files can have links already (e.g. a locked concept was
+        # relinked to its new source). Still map those new pages once.
+        page_ids = [row[0] for row in db.execute(
+            """SELECT p.id FROM json_each(?) files CROSS JOIN active_pages p
+               ON p.file_id=files.value WHERE p.course=?""", (json.dumps(appended_files), course)
+        )]
+    elif not directory and db.execute(
+        "SELECT 1 FROM concepts WHERE course=? AND active LIMIT 1", (course,)
+    ).fetchone():
+        page_ids = [row["id"] for row in outline.unassigned(db, course)]
+    total = len(page_ids) if page_ids is not None else db.execute(
         """SELECT count(*) FROM active_pages p LEFT JOIN page_maps x ON x.page_id=p.id
                         WHERE p.course=? AND coalesce(x.applied,0)=0""",
         (course,),
     ).fetchone()[0]
     # Bound the initial local outline too. Subsequent incremental imports keep
     # the existing graph, notes, sessions and teacher-approved labels intact.
-    if (
-        not directory
-        and total > 128
-        and not db.execute(
-            """SELECT 1 FROM concepts WHERE course=? AND active
-        AND origin NOT IN ('source','directory')""",
-            (course,),
-        ).fetchone()
-    ):
+    if not directory and total > 128 and page_ids is None:
         from .course_compiler import compile_course
 
         return compile_course(db, None, course, {}, progress, cancel or Event(), local=True)
-    rows = _rows(db, course, pending=True, directory=directory)
+    rows = _rows(
+        db, course, pending=directory or page_ids is None, directory=directory, page_ids=page_ids
+    )
     layers = material_tier.source_layers(db, course)
     while batch := rows.fetchmany(BATCH):
         batches += 1
@@ -580,15 +594,18 @@ def merge(data, course, cancel, args):
         mapped = {}
         ids = set()
         with closing(connect(data)) as db:
-            from . import ai_index, course_compiler, structured
+            from . import ai_index, index_scope, structured
 
+            if type(args.get("force_recompute", False)) is not bool:
+                raise ValueError("Invalid force_recompute")
             size = db.execute(
                 "SELECT count(*) FROM active_pages WHERE course=?", (course,)
             ).fetchone()[0]
-            if size > 48 and not args.get("offline"):
-                report = course_compiler.compile_course(
-                    db, data, course, args, lambda *a: None, cancel
-                )
+            if not args.get("offline") and (
+                size > 48 or "preview_token" in args
+                or (not args.get("force_recompute") and index_scope.select_pages(db, course, False)[1] is not None)
+            ):
+                report = ai_index.build(db, data, course, args, cancel=cancel)
                 route, _ = providers.route_for(providers.settings(data), "index")
                 return dict(
                     provider=route if report["mode"] == "ai" else "offline",

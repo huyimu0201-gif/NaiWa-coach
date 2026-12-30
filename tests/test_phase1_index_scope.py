@@ -104,7 +104,9 @@ def test_reoutline_checkpoint_reuse_binds_model_prompt_pages_and_force(tmp_path,
 
     def build(force=False):
         requests.clear()
-        assert publish(data, preview(data, force))["published"]
+        approval = preview(data, force)
+        result = publish(data, approval)
+        assert result["published"] == (approval["scope"] != "empty")
         return [p["stage"] for p in requests]
 
     assert build() == ["map", "reduce"]
@@ -114,33 +116,36 @@ def test_reoutline_checkpoint_reuse_binds_model_prompt_pages_and_force(tmp_path,
     with pytest.raises(index_scope.Changed):
         publish(data, saved)
     assert not requests
-    assert build() == ["map", "reduce"]
+    # A cache miss no longer grants consent to resubmit previously published material.
     assert build() == []
-    saved = preview(data)
+    assert build(force=True) == ["map", "reduce"]
+    saved = preview(data, force=True)
     if bank:
         monkeypatch.setattr(course_compiler, "PLAN", course_compiler.PLAN + " updated")
     else:
         monkeypatch.setattr(ai_index, "MAP", ai_index.MAP + " updated")
     with pytest.raises(index_scope.Changed):
         publish(data, saved)
-    assert build() == ["map", "reduce"]
+    assert build() == []
+    assert build(force=True) == ["map", "reduce"]
     saved = preview(data)
     with closing(connect(data)) as db, db:
         db.execute("UPDATE pages SET body=body || ' ' WHERE course='Scope'")
     with pytest.raises(index_scope.Changed):
         publish(data, saved)
-    assert build() == ["map", "reduce"]
     assert build() == []
     assert build(force=True) == ["map", "reduce"]
     monkeypatch.setattr(index_scope, "PARSER_VERSION", index_scope.PARSER_VERSION + 1)
-    assert build() == ["map", "reduce"]
+    assert build() == []
+    assert build(force=True) == ["map", "reduce"]
     if bank:
         saved = preview(data)
         with closing(connect(data)) as db, db:
             db.execute("UPDATE source_roots SET include_meta=0")
         with pytest.raises(index_scope.Changed):
             publish(data, saved)
-        assert build() == ["map", "reduce"]
+        assert build() == []
+        assert build(force=True) == ["map", "reduce"]
         assert "Private progress notes" not in str(requests)
 
 

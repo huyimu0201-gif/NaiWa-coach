@@ -30,7 +30,7 @@ SCOPE["custom_lenses"] = "? IS NULL"
 SCOPE["lens_trash"] = "? IS NULL"
 for parent, children in {
     "files": "text_only:file_id retired_files:id bindings:file_id paper_sources:file_id paper_batches:file_id",
-    "pages": "private_page_text:page_id page_maps:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id scan_drafts:page_id",
+    "pages": "private_page_text:page_id page_maps:page_id outline_sources:page_id page_media:page_id transcriptions:page_id paper_sealed:page_id paper_originals:page_id scan_drafts:page_id",
     "concepts": "concept_pages:concept_id concept_notes:concept_id concept_messages:concept_id",
     "tutor_sessions": "tutor_turns:session_id",
     "srs_cards": "review_logs:card_id card_media:card_id card_anchors:card_id",
@@ -363,7 +363,7 @@ def _replace(src, dest, archive, course, replace, portable, *, undo_dir=None):
     expected -= {
         "package_sources", "package_links", "package_errata", "scan_drafts", "learning_state",
         "outline_positions", "tutor_drafts",
-        "lens_trash", "concept_lineage", "private_page_text",
+        "lens_trash", "concept_lineage", "private_page_text", "outline_sources",
         "learning_events", "mastery_holds", "error_causes", "question_views", "verification_trials", "study_feedback",
     } - tables
     if "card_anchors" not in tables:

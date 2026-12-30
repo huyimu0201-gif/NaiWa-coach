@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { apiPost, startModelJob, type JobHandle } from './api';
 import { useWorkspace } from './workspaceStore';
-import type { IngestStats, Lang, PaperSplitResult } from './types';
+import type { IngestStats, JobStatus, Lang, PaperSplitResult } from './types';
 import { jobPhase } from './jobLifecycle';
 import { canvasGenerationWarning } from './logicCanvas';
 import { livePacer } from './liveClass';
@@ -106,6 +106,8 @@ export function useJobController(lang: Lang) {
       return new Promise<T | null>((resolve) => {
         let settled = false;
         let currentJobId = '';
+        let progressFrame: number | undefined;
+        let pendingStatus: JobStatus | undefined;
 
         const startedAt = Date.now();
         const pacer = livePacer(text => {
@@ -123,6 +125,8 @@ export function useJobController(lang: Lang) {
           settled = true;
           pending.current.delete(detach);
           signal?.removeEventListener('abort', detach);
+          if (progressFrame !== undefined) cancelAnimationFrame(progressFrame);
+          pendingStatus = undefined;
           pacer.clear();
           if (currentJobId) removeJob(currentJobId);
           resolve(val);
@@ -158,6 +162,28 @@ export function useJobController(lang: Lang) {
             return next;
           });
         };
+        // A replay may contain a checkpoint per page. Each jobs.set synchronously
+        // notifies the activity island and import drawer. Paint the latest only.
+        const publishStatus = (status?: JobStatus) => {
+          const frame = status ?? pendingStatus;
+          const progress = frame?.progress ?? pendingStatus?.progress;
+          pendingStatus = undefined;
+          progressFrame = undefined;
+          if (!frame || settled || !currentJobId) return;
+          setJobsMap(prev => {
+            const job = prev[currentJobId];
+            if (!job) return prev;
+            return {
+              ...prev,
+              [currentJobId]: {
+                ...job, stage: frame.stage ?? job.stage,
+                phase: jobPhase(frame, job.phase),
+                progress: progress ?? job.progress,
+                evidence_hops: frame.evidence_hops ?? job.evidence_hops,
+              },
+            };
+          });
+        };
         pending.current.add(detach);
         signal?.addEventListener('abort', detach, { once: true });
         startModelJob<T>(
@@ -166,19 +192,14 @@ export function useJobController(lang: Lang) {
           {
             onStatus: status => {
               if (settled || !currentJobId) return;
-              setJobsMap(prev => {
-                const job = prev[currentJobId];
-                if (!job) return prev;
-                return {
-                  ...prev,
-                  [currentJobId]: {
-                    ...job, stage: status.stage ?? job.stage,
-                    phase: jobPhase(status, job.phase),
-                    progress: status.progress ?? job.progress,
-                    evidence_hops: status.evidence_hops ?? job.evidence_hops,
-                  },
-                };
-              });
+              if (isIndexTask && status.state === 'running' && status.progress && !status.paused && !status.pause_requested) {
+                pendingStatus = status;
+                progressFrame ??= requestAnimationFrame(() => publishStatus());
+                return;
+              }
+              // Control receipts must still take effect in a background tab.
+              if (progressFrame !== undefined) cancelAnimationFrame(progressFrame);
+              publishStatus(status);
             },
             onDelta: (chunk, replace) => { if (!settled) pacer.push(chunk, replace); },
             onDone: (result) => {

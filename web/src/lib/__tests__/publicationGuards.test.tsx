@@ -5,12 +5,13 @@ import { MaterialResult } from '../../components/preferences/MaterialOptions';
 import type { IngestStats, PaperSplitResult } from '../types';
 import { classroomRoute, courseLocalOnly, saveCourseLocalOnly } from '../coursePrivacy';
 import { trashLens } from '../lensRemoval';
-import { indexSubmission, publishedTopic, type IndexPreview } from '../outlinePublication';
+import { indexPreviewKey, indexSubmission, publishedTopic, type IndexPreview } from '../outlinePublication';
 import { monitorPocketLease, POCKET_LEASE_MS, validPocketLease } from '../pocketLease';
 
 const preview: IndexPreview = {
   preview_token: 'snapshot-A', provider: 'openai', model: 'index-model', destination: 'https://index.example',
   fields: ['pages[].text', 'pages[].q', 'catalog'], page_count: 17, question_count: 1,
+  scope: 'full', file_count: 4, skeleton_count: 0, skeleton: [],
   samples: ['<img src="/private-preview">'], protocol: 'course-v1', force_recompute: false,
 };
 
@@ -26,7 +27,7 @@ it('#06 reports an unpublished outline and its retained state without claiming s
 it('#07 renders actual index route, question fields and inert samples before a bound request', () => {
   const params = indexSubmission('A', false, preview);
   const html = renderToStaticMarkup(<IndexScope zh scope={{
-    params, preview, error: undefined, force: false, setForce() {}, retry() {},
+    params, preview, error: undefined, force: false, writing: false, setForce() {}, retry() {},
   }} />);
   for (const value of ['https://index.example', 'index-model', 'pages[].q', '17 页', '1 道题的题干和选项片段', '&lt;img']) {
     expect(html).toContain(value);
@@ -40,11 +41,44 @@ it('#07 renders actual index route, question fields and inert samples before a b
   }
 });
 
+it('#07 a lesson write blocks preview and invalidates the current receipt before approval', () => {
+  const key = indexPreviewKey('A', true, 1, 0, true, false);
+  expect(key).toBeTruthy();
+  expect(indexPreviewKey('A', true, 1, 0, true, true)).toBe('');
+  expect(indexPreviewKey('A', true, 1, 0, false, false)).toBe('');
+  expect(indexPreviewKey('A', true, 2, 0, true, false)).not.toBe(key);
+  expect(indexPreviewKey('A', false, 1, 0, true, false)).not.toBe(key);
+});
+
 it('#23 changing recompute requires a fresh preview token', () => {
   expect(indexSubmission('A', true, preview)).toBeNull();
   const next = { ...preview, preview_token: 'snapshot-B', force_recompute: true };
   expect(indexSubmission('A', true, next)?.preview_token).toBe('snapshot-B');
   expect(indexSubmission('A', false, next)).toBeNull();
+});
+
+it('#07 discloses only new material and the exact chapter/topic skeleton, with an explicit full option', () => {
+  const incremental: IndexPreview = {
+    ...preview, scope: 'incremental', protocol: 'merge-v1', file_count: 1, page_count: 2, fields: ['pages[].text', 'skeleton'],
+    skeleton_count: 2, skeleton: [['几何', '平面'], ['几何', '<svg>']], samples: ['新增片段'],
+  };
+  const render = (p: IndexPreview) => renderToStaticMarkup(<IndexScope zh scope={{
+    preview: p, params: indexSubmission('A', p.force_recompute, p), error: undefined,
+    force: p.force_recompute, writing: false, setForce() {}, retry() {},
+  }} />);
+  const html = render(incremental);
+  for (const text of ['1 份新增资料', '2 页', '已有目录骨架', '几何', '平面', '&lt;svg&gt;', '新增片段', '全量重新整理']) {
+    expect(html).toContain(text);
+  }
+  expect(html).not.toContain('<svg>');
+  expect(render({ ...preview, force_recompute: true })).toContain('全课 4 份资料');
+  expect(indexSubmission('A', false, incremental)?.force_recompute).toBe(false);
+  expect(indexSubmission('A', true, { ...incremental, force_recompute: true })).toBeNull();
+  expect(indexSubmission('A', false, { ...incremental, skeleton_count: 3 })).toBeNull();
+  expect(indexSubmission('A', false, { ...incremental, file_count: -1 })).toBeNull();
+  const empty: IndexPreview = { ...preview, scope: 'empty', page_count: 0, file_count: 0, question_count: 0, fields: [], samples: [] };
+  expect(render(empty)).toContain('没有待整理的新增资料');
+  expect(indexSubmission('A', false, empty)).toBeNull();
 });
 
 it('#24 publication follows a valid successor or falls back without retaining a deleted id', () => {

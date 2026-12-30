@@ -6,16 +6,15 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
-[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/NaiWa-Coach.exe) · [Python wheel](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0-py3-none-any.whl) · [Source distribution](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v6.3.0/naiwa_coach-6.3.0.tar.gz) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v6.3.0) · [中文升级指南](docs/V6_3_RELEASE.md)
+[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.1.1/NaiWa-Coach.exe) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.1.1)
 
 ![The new NaiWa Coach home screen on Windows with file, folder and offline lesson options](docs/assets/welcome-v63-zh.jpg)
 
-## What's new in v6.3.0
+## What's new in v7.1.1
 
-- **Start with one lesson.** An empty library opens on the new NaiWa Coach cover. Choose **No materials yet? Try an offline lesson** to read the Atlas handout and answer a question. You can skip account setup, phone pairing and AI configuration.
-- **Bring your own notes.** Drop files or folders, select several PDFs, PPTX slides or DOCX files, or choose a folder. The same controls work when you create a course or add material to one. After import, choose an exam date and study goal, or select **Skip and read now**.
-- **Connect a teacher when you need one.** **Settings → AI teacher** shows the connection status and who will process your questions. Choose from eight online providers or a tool on your computer. Accept the suggested model, pick one from the list or enter a name. You can keep reading if a connection fails.
-- **Keep control of what you share.** **Share with AI** copies a question and your answer for you to review before pasting. **Advanced** groups per-task overrides, search, connections and assistant integration. You can reset all task overrides at once.
+- **Read new files immediately.** Adding files to an existing course indexes them locally without starting an AI job.
+- **Preview and merge.** AI Re-Outline sends new excerpts and the existing outline skeleton. Notes, conversations and mastery stay in place. Choose **Reorganize entire course** to include previously organized materials.
+- **Smoother Prism desktop.** Faster activity glow rendering and question bank commits complement the single-thread Ask Teacher view, Exam-Weight Logic Canvas and agy CLI support.
 
 ![AI teacher settings with the Qwen recommendation list open and no credentials entered](docs/assets/teacher-v63-zh.jpg)
 
@@ -23,12 +22,12 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 ## Download and try the demo
 
-**Windows desktop.** Double-click `NaiWa-Coach.exe`. The app includes Python and uses WebView2. Select the offline lesson on the cover to begin. To try all bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and quit the old version before upgrading. In v6.3.1, closing the window keeps the lesson and background work running in the system tray. Click the frog or launch the same library again to resume. Right-click the frog and choose **Quit NaiWa Coach** to exit.
+**Windows desktop.** Double-click `NaiWa-Coach.exe`. The app includes Python and uses WebView2. Select the offline lesson on the cover to begin. To try all bundled courses in a separate library, run `.\NaiWa-Coach.exe desktop --demo --data-dir .\demo-library` in PowerShell. Back up your library and quit the old version before upgrading. Closing the window keeps the lesson and background work running in the system tray. Click the frog or launch the same library again to resume. Right-click the frog and choose **Quit NaiWa Coach** to exit.
 
-**Python 3.11 or later.** From the folder containing the downloaded wheel, use a virtual environment and run the following commands. The wheel includes the web app and uses your browser. The native Windows host ships with the EXE.
+**Python 3.11 or later.** Run these commands in a virtual environment at the root of the source checkout to use the web app.
 
 ```sh
-python -m pip install ./naiwa_coach-6.3.0-py3-none-any.whl
+python -m pip install .
 naiwa-coach serve --demo
 ```
 
@@ -40,7 +39,7 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 
 ## Live tutor and course compiler
 
-The workflow below applies to the v6.3.2 source tree. The download links above still point to the published v6.3.0 packages.
+This guide covers v7.1.1.
 
 1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
 2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.

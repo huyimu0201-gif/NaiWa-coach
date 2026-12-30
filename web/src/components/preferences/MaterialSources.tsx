@@ -222,7 +222,10 @@ export function MaterialSources({
       <button type="button" className="nw-form-button primary" data-testid={task === 'sync' ? 'sync-start-btn' : 'reindex-start-btn'}
         disabled={loading || !!error || (task === 'sync' && !folders.length) || (previewing && !scope.params)} onClick={start}>
         {task === 'sync' ? <FolderSync size={16} aria-hidden /> : <RefreshCw size={16} aria-hidden />}
-        {task === 'sync' ? (zh ? '开始同步' : 'Start sync') : (zh ? '重新分章' : 'Re-index now')}
+        {task === 'sync' ? (zh ? '开始同步' : 'Start sync')
+          : !previewing ? (zh ? '重新分章' : 'Re-index now')
+          : scope.preview?.scope === 'full' ? (zh ? '确认整理全课' : 'Confirm entire course')
+          : (zh ? '确认增量合并' : 'Confirm merge')}
       </button>
       {undo?.course === course && <button type="button" className="nw-form-button plain" onClick={() => void runTask(async () => {
         const restored = await apiPost<{ id_map: OutlineMap }>('outline_undo', { course, undo_id: undo.id });

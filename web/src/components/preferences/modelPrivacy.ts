@@ -101,6 +101,10 @@ export function changeEmbedding(settings: SettingsConfig, route: EmbeddingRoute)
   return { ...settings, embedding_provider: route, embedding_model: '' };
 }
 
+export function offersAIIndex(task: ImportTask, newCourse = false) {
+  return task === 'index' || (task === 'ingest' && newCourse);
+}
+
 /**
  * The backend treats a missing flag as consent for public scans in AI mode.
  * Marked paper directories can implicitly run paper_split, so keep them
@@ -108,9 +112,11 @@ export function changeEmbedding(settings: SettingsConfig, route: EmbeddingRoute)
  * include marked papers and has a separate, explicit consent label.
  */
 export function indexOptions(
-  task: ImportTask, mode: IndexMode, recognize: boolean, markedDirectory = false,
+  task: ImportTask, mode: IndexMode, recognize: boolean,
+  { markedDirectory = false, newCourse = false }: { markedDirectory?: boolean; newCourse?: boolean } = {},
 ) {
-  const index_mode = task === 'paper_split' ? 'auto' : mode;
+  // Existing courses require a separate, preview-bound index job for AI.
+  const index_mode = task === 'paper_split' || (mode === 'ai' && !offersAIIndex(task, newCourse)) ? 'auto' : mode;
   const recognize_scans = recognize && !(task === 'ingest' && markedDirectory);
   return { index_mode, recognize_scans, offline: index_mode !== 'ai' && !recognize_scans };
 }

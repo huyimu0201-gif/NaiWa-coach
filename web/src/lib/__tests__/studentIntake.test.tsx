@@ -91,7 +91,6 @@ it('defaults to local organization, shows no upfront plan, and locks an explicit
     const html = renderToStaticMarkup(<MaterialIntake {...props} selection={{ appendTo, files: [sample('A.PDF')] }} />);
     expect(html).toContain('data-testid="picked-materials"');
     expect(html).toContain('在本机整理');
-    expect(html).toContain('用 AI 编排课程');
     expect(html).not.toContain('import-exam-date');
     expect(html).not.toContain('import-daily-hours');
     expect(html.indexOf('导入目标')).toBeGreaterThan(-1);
@@ -100,7 +99,10 @@ it('defaults to local organization, shows no upfront plan, and locks an explicit
     if (appendTo) {
       expect(html).toContain('追加到「B」');
       expect(html).not.toContain('data-testid="import-name"');
+      expect(html).not.toContain('data-testid="ingest-index-ai"');
+      expect(html).toContain('仅在本机整理新增资料');
     } else {
+      expect(html).toContain('data-testid="ingest-index-ai"');
       expect(html).toContain('value="A (2)"');
     }
   }

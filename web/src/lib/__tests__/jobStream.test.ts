@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   ApiError, attachJobStream, clearStudyCache, importCoursePackage,
   setExamLockedHandler, startModelJob, studyApi,
 } from '../api';
-import { createStudyStore } from '../workspaceStore';
+import { createStudyStore, WorkspaceProvider, useWorkspace } from '../workspaceStore';
+import { useJobController } from '../useJobController';
 import { jobPhase, ownedLensJob, progressLabel } from '../jobLifecycle';
 import { livePacer } from '../liveClass';
 
@@ -28,6 +31,52 @@ afterEach(() => {
 });
 
 describe('Jobs named SSE', () => {
+  it('coalesces index progress per paint without delaying pause, commit or completion', async () => {
+    const raf = globalThis.requestAnimationFrame;
+    const cancel = globalThis.cancelAnimationFrame;
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    globalThis.requestAnimationFrame = cb => { frames.set(++id, cb); return id; };
+    globalThis.cancelAnimationFrame = handle => { frames.delete(handle); };
+    globalThis.fetch = (async () => Response.json({ job: 'stress' })) as typeof fetch;
+    let controller!: ReturnType<typeof useJobController>;
+    let jobs!: ReturnType<typeof useWorkspace>['jobs'];
+    function Probe() {
+      controller = useJobController('zh');
+      jobs = useWorkspace().jobs;
+      return null;
+    }
+    try {
+      renderToStaticMarkup(createElement(WorkspaceProvider, { children: createElement(Probe) }));
+      const accepted = new Promise<void>(resolve => jobs.subscribe(() => { if (jobs.get().stress) resolve(); }));
+      const done = controller.runIndexJob('index', { course: 'A' }, 'AI');
+      await accepted;
+      let paints = 0;
+      jobs.subscribe(() => paints++);
+      for (let current = 1; current <= 1600; current++) {
+        stream.emit('status', { state: 'running', progress: { current, total: 1600, stage: 'reduce', file: '' } });
+      }
+      for (const frame of frames.values()) frame(16);
+      frames.clear();
+      expect(paints).toBe(1);
+      expect(jobs.get().stress.progress?.current).toBe(1600);
+      stream.emit('status', { state: 'running', progress: { current: 0, total: 1, stage: 'publish', file: '' } });
+      stream.emit('status', { state: 'running', paused: true });
+      expect(jobs.get().stress.phase).toBe('paused');
+      expect(jobs.get().stress.progress?.stage).toBe('publish');
+      stream.emit('status', { state: 'committing' });
+      expect(jobs.get().stress.phase).toBe('committing');
+      stream.emit('done', { state: 'completed', result: { index: { published: false } } });
+      expect((await done)?.index?.published).toBe(false);
+      expect(frames.size).toBe(0);
+      expect(jobs.get()).toEqual({});
+    } finally {
+      controller?.resetJobs();
+      globalThis.requestAnimationFrame = raf;
+      globalThis.cancelAnimationFrame = cancel;
+    }
+  });
+
   it('rediscovers the same compilation without a new POST and accepts its paused frame', async () => {
     globalThis.fetch = (async () => { throw new Error('unexpected start'); }) as typeof fetch;
     const progress: number[] = [];
