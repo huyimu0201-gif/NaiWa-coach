@@ -84,6 +84,9 @@ export function connectionIssue(error: unknown, lang: Lang, errorCode?: string) 
   if (code === 'cli_protocol') {
     return issue('protocol', 'Unexpected CLI response', '命令行工具的回复格式无法识别，请检查工具版本和输出设置。', 'Check the CLI version and its output settings.');
   }
+  if (code === 'unexpected_reply') {
+    return issue('protocol', 'Unexpected test reply', '服务已响应，但回复没有通过测试。请核对模型与输出设置。', 'The service replied but did not pass the test. Check the model and output settings.');
+  }
   if (code === 'vision_unsupported' || code === 'vision_unavailable') {
     return issue('vision', 'Image input unavailable', '当前连接没有可用的图片输入，请检查识图设置或选择支持图片的连接。', 'Check vision settings or select a connection that accepts images.');
   }

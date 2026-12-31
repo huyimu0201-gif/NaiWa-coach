@@ -371,13 +371,11 @@ export function mergeThreadTimeline(
 ): TimelineEntry[] {
   const excludeRetired = options?.excludeRetired ?? true;
   const byKey = new Map<string, TimelineEntry>();
-  const order: string[] = [];
 
   const upsert = (entry: TimelineEntry) => {
     if (excludeRetired && entry.meta?.phase === 'retired') return;
     const existing = byKey.get(entry.renderKey);
     if (!existing) {
-      order.push(entry.renderKey);
       byKey.set(entry.renderKey, entry);
       return;
     }
@@ -441,7 +439,11 @@ export function mergeThreadTimeline(
     });
   }
 
-  return order.map((k) => byKey.get(k)!).filter(Boolean);
+  // A resumed session can straddle turns from other visits. The two tables
+  // have independent clocks, with legacy rows preceding all tutor turns.
+  return [...byKey.values()].sort((a, b) =>
+    a.source === b.source ? a.source_id - b.source_id : a.legacy ? -1 : 1,
+  );
 }
 
 /** Extract concise summary line(s) when collapsing a teacher explanation inline (#65). */

@@ -13,7 +13,7 @@ import {
 import { Moon, Sun, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { createFrameTask, gateCssMotion, observeMotion } from '@/lib/frameClock';
-import { getMotionTransition, usePrismPrefs } from '@/lib/prismMotion';
+import { getMotionTransition, motionTiming, useMotionTier, usePrismPrefs } from '@/lib/prismMotion';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { LiquidGlassRim } from '@/components/ui/LiquidGlass';
@@ -26,32 +26,11 @@ import { LiquidGlassRim } from '@/components/ui/LiquidGlass';
 export function BlurFade({
   children,
   className,
-  delay = 0,
-  duration = 0.34,
-  offset = 8,
 }: {
   children: React.ReactNode;
   className?: string;
-  delay?: number;
-  duration?: number;
-  offset?: number;
 }) {
-  const reduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
-  if (reduced || prefs.motion === 'off') {
-    return <div className={className}>{children}</div>;
-  }
-  const effectiveDur = prefs.motion === 'subtle' ? Math.min(0.18, duration) : duration;
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: offset }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay, duration: effectiveDur, ease: [0.22, 1, 0.36, 1] }}
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
+  return <div className={cn('nw-swap-in', className)}>{children}</div>;
 }
 
 /* 2. AnimatedGroup (motion-primitives) */
@@ -373,7 +352,9 @@ export function AnimatedCircularProgressBar({
           stroke={strokeVar}
           strokeWidth="9"
           strokeLinecap="round"
-          strokeDasharray={`${dash} ${circ}`}
+          strokeDasharray={circ}
+          strokeDashoffset={circ - dash}
+          className="nw-score-arc"
         />
       </svg>
       <span className="absolute inset-0 flex flex-col items-center justify-center leading-none text-[var(--ink)]">
@@ -516,7 +497,7 @@ export function AnimatedThemeToggler({
   );
 }
 
-/* 10. DirectionAwareTabs (cult-ui) — uses native ResizeObserver */
+/* 10. DirectionAwareTabs */
 export interface DirectionTabItem<T extends string = string> {
   id: T;
   label: React.ReactNode;
@@ -544,27 +525,11 @@ export function DirectionAwareTabs<T extends string = string>({
 }) {
   const autoId = useId();
   const groupId = layoutGroupId || `dat-${autoId}`;
-  const reduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
-  const prevIdxRef = useRef(Math.max(0, tabs.findIndex((t) => t.id === value)));
-  const curIdx = Math.max(0, tabs.findIndex((t) => t.id === value));
-  const direction = curIdx >= prevIdxRef.current ? 1 : -1;
-  prevIdxRef.current = curIdx;
-
-  const measureRef = useRef<HTMLDivElement>(null);
-  const [panelHeight, setPanelHeight] = useState<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (!renderContent || !measureRef.current || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      const h = entries[0]?.contentRect?.height;
-      if (typeof h === 'number' && h > 0) setPanelHeight(Math.ceil(h));
-    });
-    ro.observe(measureRef.current);
-    return () => ro.disconnect();
-  }, [renderContent, value]);
-
-  const spring = getMotionTransition('snappy', prefs.motion, reduced);
+  const tier = useMotionTier();
+  const curIdx = Math.max(0, tabs.findIndex(tab => tab.id === value));
+  const prevIdx = useRef(curIdx);
+  const direction = curIdx >= prevIdx.current ? 1 : -1;
+  useEffect(() => { prevIdx.current = curIdx; }, [curIdx]);
   const activeTab = tabs[curIdx];
 
   return (
@@ -595,8 +560,8 @@ export function DirectionAwareTabs<T extends string = string>({
             >
               {active ? (
                 <motion.span
-                  layoutId={groupId}
-                  transition={spring}
+                  layoutId={tier === 'standard' ? groupId : undefined}
+                  transition={motionTiming('swap', tier)}
                   className="absolute inset-0 -z-10 rounded-xl bg-[var(--card)] shadow-xs border border-[var(--line)]/80"
                 />
               ) : null}
@@ -608,34 +573,9 @@ export function DirectionAwareTabs<T extends string = string>({
       </div>
 
       {renderContent && activeTab?.content ? (
-        <motion.div
-          animate={panelHeight !== undefined && !reduced && prefs.motion !== 'off' ? { height: panelHeight } : undefined}
-          transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-          className={cn('relative overflow-hidden', panelClassName)}
-        >
-          <div ref={measureRef}>
-            <AnimatePresence mode="wait" initial={false} custom={direction}>
-              <motion.div
-                key={value}
-                custom={direction}
-                initial={
-                  reduced || prefs.motion === 'off'
-                    ? false
-                    : { opacity: 0, x: 26 * direction }
-                }
-                animate={{ opacity: 1, x: 0 }}
-                exit={
-                  reduced || prefs.motion === 'off'
-                    ? undefined
-                    : { opacity: 0, x: -26 * direction }
-                }
-                transition={{ duration: reduced || prefs.motion === 'off' ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
-              >
-                {activeTab.content}
-              </motion.div>
-            </AnimatePresence>
-          </div>
-        </motion.div>
+        <TransitionPanel activeIndex={curIdx} direction={direction} className={panelClassName}>
+          {tabs.map(tab => tab.content)}
+        </TransitionPanel>
       ) : null}
     </div>
   );
@@ -655,35 +595,17 @@ export function TransitionPanel({
   className?: string;
   transition?: Transition;
 }) {
-  const reduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
+  const tier = useMotionTier();
   return (
     <div className={cn('relative', className)}>
-      <AnimatePresence mode="wait" initial={false} custom={direction}>
-        <motion.div
-          key={activeIndex}
-          custom={direction}
-          initial={
-            reduced || prefs.motion === 'off'
-              ? false
-              : { opacity: 0, x: 28 * direction }
-          }
-          animate={{ opacity: 1, x: 0 }}
-          exit={
-            reduced || prefs.motion === 'off'
-              ? undefined
-              : { opacity: 0, x: -28 * direction }
-          }
-          transition={
-            transition || {
-              duration: reduced || prefs.motion === 'off' ? 0 : prefs.motion === 'subtle' ? 0.16 : 0.26,
-              ease: [0.22, 1, 0.36, 1],
-            }
-          }
-        >
-          {children[activeIndex]}
-        </motion.div>
-      </AnimatePresence>
+      <motion.div
+        key={activeIndex}
+        initial={tier === 'off' ? false : { opacity: 0.65, transform: tier === 'standard' ? `translateX(${6 * direction}px)` : 'none' }}
+        animate={{ opacity: 1, transform: 'none' }}
+        transition={tier === 'standard' && transition ? transition : motionTiming('swap', tier)}
+      >
+        {children[activeIndex]}
+      </motion.div>
     </div>
   );
 }

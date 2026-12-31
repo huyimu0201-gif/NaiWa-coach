@@ -263,5 +263,6 @@ def test_agy_stream_transport(monkeypatch):
     backend = cli.CliSubprocessProvider("agy", {}, "", 10)
     assert backend.complete(prompt, threading.Event()) == "OK"
     for raw in ["", "secret", '{"event":"result","result":{"status":"ERROR"}}']:
+        monkeypatch.setattr(cli, "invoke", lambda *args, raw=raw, **kwargs: raw)
         with pytest.raises(cli.Failed, match="Invalid CLI response"):
-            cli._agy_response(raw)
+            backend.complete(prompt, threading.Event())

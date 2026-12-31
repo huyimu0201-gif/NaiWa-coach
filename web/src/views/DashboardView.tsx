@@ -11,10 +11,11 @@ import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { useWorkspace } from '@/lib/workspaceStore';
 import { MaterialPicker } from '@/components/MaterialPicker';
 import type {
-  CourseInfo, DashboardResponse, ExamReadiness, Lang, OutlineResponse, OverviewResponse, PriorityItem,
+  CourseInfo, DashboardResponse, ExamReadiness, Lang, OutlineResponse, PriorityItem,
   RemediationQueueResponse,
 } from '@/lib/types';
 import type { PracticeTab } from './PracticeView';
+import { StudyProgressTrack } from '@/components/StudyProgressTrack';
 import '@/styles/today.css';
 
 const FocusPlan = lazy(() => import('@/components/today/FocusPlan').then(m => ({ default: m.FocusPlan })));
@@ -29,12 +30,12 @@ type DashboardProps = {
   course: string;
   courses: CourseInfo[];
   dashboard: DashboardResponse | null;
-  overview: OverviewResponse | null;
+  remediation: RemediationQueueResponse | null;
   outline: OutlineResponse | null;
   loading: boolean;
   loadingDemo?: boolean;
   dataVersion: number;
-  onRefresh: (minutes?: number) => Promise<void>;
+  onRefresh: () => Promise<void>;
   onSelectCourse: (course: string) => Promise<void>;
   onSelectConcept: (id: number) => void;
   onResumeStudy: (kind: 'review' | 'practice' | 'tutor', targetId: number) => void;
@@ -72,7 +73,7 @@ function StudySettings({ info, lang, onSave, onClose }: {
     } finally { setSaving(false); }
   }
   return (
-    <form className="nw-sheet nw-study-settings" onSubmit={save}
+    <form className="nw-sheet nw-study-settings nw-swap-in" onSubmit={save}
       onKeyDown={e => { if (e.key === 'Escape' && !saving) onClose(); }}>
       <label>{zh ? '考试日期' : 'Exam date'}<input className="nw-input" type="date" data-testid="exam-date-input" autoFocus
         min="1900-01-01" max="9999-12-31" value={exam} onChange={e => setExam(e.target.value)} /></label>
@@ -90,7 +91,7 @@ function StudySettings({ info, lang, onSave, onClose }: {
 export function DashboardView(props: DashboardProps) {
   const { panel } = useWorkspace();
   const {
-    course, courses, dashboard, outline, loading, loadingDemo = false, dataVersion,
+    course, courses, dashboard, outline, remediation, loading, loadingDemo = false, dataVersion,
     onRefresh, onJumpToTutor, onJumpToFsrs, onCoursesChanged, onPlan, openingPlan,
     onResumeStudy, onResumeExam, onManage, onStartDemo, onSelectConcept, onOpenMock, onRunLens, lang,
   } = props;
@@ -108,8 +109,6 @@ export function DashboardView(props: DashboardProps) {
     }
   });
   const [edit, setEdit] = useState(false);
-  const [remediation, setRemediation] = useState<RemediationQueueResponse | null>(null);
-  const [batch, setBatch] = useState<StudyBatch | null>(null);
   const [examReminderDismissed, setExamReminderDismissed] = useState<boolean>(() => {
     try {
       const today = new Date().toISOString().slice(0, 10);
@@ -127,7 +126,7 @@ export function DashboardView(props: DashboardProps) {
   const editButton = useRef<HTMLButtonElement>(null);
 
   const titles = useMemo(() => new Map((outline?.concepts ?? []).map(c => [c.id, c.title])), [outline]);
-  const refresh = useCallback(() => { void onRefresh(budget); }, [onRefresh, budget]);
+  const refresh = useCallback(() => { void onRefresh(); }, [onRefresh]);
 
   useEffect(() => {
     try {
@@ -140,14 +139,26 @@ export function DashboardView(props: DashboardProps) {
     }
   }, [course]);
 
+  const [retry, setRetry] = useState(0);
+  const request = useMemo(() => ready ? {
+    course, scope: info?.scope_id, budget, reminder: !examReminderDismissed, dataVersion, retry,
+  } : null, [ready, course, info?.scope_id, budget, examReminderDismissed, dataVersion, retry]);
+  const [response, setResponse] = useState<{ request: typeof request; batch: StudyBatch | null }>();
+  // Invalidate the visible plan on render, before the next effect can start.
+  const batch = response?.request === request ? response.batch : undefined;
   useEffect(() => {
-    if (!ready) { setBatch(null); return; }
+    if (!request) return;
     let alive = true;
-    studyApi.studyBatch(course, budget, !examReminderDismissed)
-      .then(res => { if (alive) setBatch(res); })
-      .catch(() => { if (alive) setBatch(null); });
+    studyApi.studyBatch(request.course, request.budget, request.reminder)
+      .then(res => {
+        if (!alive) return;
+        const matches = res.course === request.course && res.minutes === request.budget &&
+          (!request.scope || res.scope_id === request.scope);
+        setResponse({ request, batch: matches ? res : null });
+      })
+      .catch(() => { if (alive) setResponse({ request, batch: null }); });
     return () => { alive = false; };
-  }, [course, ready, budget, examReminderDismissed, dataVersion]);
+  }, [request]);
 
   const dismissExamReminder = () => {
     setExamReminderDismissed(true);
@@ -157,15 +168,6 @@ export function DashboardView(props: DashboardProps) {
     } catch { /* ignore */ }
   };
 
-  useEffect(() => {
-    if (!ready) { setRemediation(null); return; }
-    let alive = true;
-    setRemediation(null);
-    studyApi.remediationQueue(course)
-      .then(res => { if (alive) setRemediation(res); })
-      .catch(() => { if (alive) setRemediation(null); });
-    return () => { alive = false; };
-  }, [course, ready, dataVersion]);
   useEffect(() => {
     if (!ready || !showInsights) return;
     let alive = true;
@@ -179,7 +181,6 @@ export function DashboardView(props: DashboardProps) {
   const chooseBudget = (minutes: TimeBudget) => {
     setBudget(minutes);
     try { localStorage.setItem('naiwa.today.budget', String(minutes)); } catch { /* ignore */ }
-    void onRefresh(minutes);
   };
 
   // Follow server's new_concept_ids order when provided
@@ -283,7 +284,7 @@ export function DashboardView(props: DashboardProps) {
           : activeResume.kind === 'practice' ? 'practice' : 'review';
       const label = kind === 'tutor' ? (zh ? '问老师' : 'Ask Teacher')
         : kind === 'practice' ? (zh ? '分步刷题' : 'Practice') : (zh ? '到期复习' : 'Review');
-      const concept = kind === 'tutor' ? outline?.concepts.find(c => c.id === activeResume.target_id) : undefined;
+      const concept = kind === 'tutor' ? outline?.concepts.find(c => c.id === activeResume.concept_id) : undefined;
       return {
         kind,
         targetId: activeResume.target_id,
@@ -310,7 +311,21 @@ export function DashboardView(props: DashboardProps) {
 
   const batchLeadTitle = boundedQueue[0] ? titleOf(boundedQueue[0], titles, zh) : null;
 
+  const resumeInHero = activeResume?.kind === 'tutor' && activeResume.concept_id != null
+    && activeResume.concept_id === boundedQueue[0]?.concept_id;
+  const draftNotice = activeDrafts.length > 0 && (
+    <div className="nw-resume-drafts" data-testid="today-resume-drafts">
+      <FileEdit size={13} aria-hidden />
+      <span>
+        {zh
+          ? `保留了 ${activeDrafts.length} 条未提交作答/提问草稿，回到原线程即可接着写。`
+          : `${activeDrafts.length} unsent draft(s) saved — pick up right where you stopped.`}
+      </span>
+    </div>
+  );
+
   const startBoundedBatch = () => {
+    if (!batch || openingPlan) return;
     if (boundedQueue.length > 0) {
       void onPlan(boundedQueue);
       return;
@@ -355,7 +370,7 @@ export function DashboardView(props: DashboardProps) {
           key={course}
           info={info}
           lang={lang}
-          onSave={async () => { await Promise.all([onCoursesChanged(), onRefresh(budget)]); }}
+          onSave={async () => { await Promise.all([onCoursesChanged(), onRefresh()]); }}
           onClose={() => { setEdit(false); editButton.current?.focus({ preventScroll: true }); }}
         />
       )}
@@ -401,6 +416,7 @@ export function DashboardView(props: DashboardProps) {
                   key={m}
                   type="button"
                   data-testid={`budget-${m}`}
+                  disabled={openingPlan}
                   aria-pressed={budget === m}
                   onClick={() => chooseBudget(m)}
                 >
@@ -410,8 +426,7 @@ export function DashboardView(props: DashboardProps) {
             </div>
           </div>
 
-          {/* Continue where you left off (#60): actually consumes onResumeStudy + batch.resume/drafts */}
-          {resumeMeta && (
+          {resumeMeta && !resumeInHero && (
             <section className="nw-sheet nw-resume-card" data-testid="today-resume-card">
               <div className="nw-batch-header">
                 <div>
@@ -431,16 +446,7 @@ export function DashboardView(props: DashboardProps) {
                   {zh ? '继续上次' : 'Resume'}
                 </button>
               </div>
-              {activeDrafts.length > 0 && (
-                <div className="nw-resume-drafts" data-testid="today-resume-drafts">
-                  <FileEdit size={13} aria-hidden />
-                  <span>
-                    {zh
-                      ? `保留了 ${activeDrafts.length} 条未提交作答/提问草稿，回到原线程即可接着写。`
-                      : `${activeDrafts.length} unsent draft(s) saved — pick up right where you stopped.`}
-                  </span>
-                </div>
-              )}
+              {draftNotice}
             </section>
           )}
 
@@ -486,7 +492,17 @@ export function DashboardView(props: DashboardProps) {
             </section>
           )}
 
-          {outline && !orderedConcepts.length && !dashboard.due_count && !remediation?.total ? (
+          {!outline && (
+            <div className="nw-notice" role="status">
+              {loading ? (zh ? '正在读取章节目录…' : 'Loading chapters…') : (
+                <button type="button" className="nw-btn" data-testid="today-outline-retry" onClick={refresh}>
+                  {zh ? '目录未能加载，重新读取' : 'Could not load chapters. Retry'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {outline && !orderedConcepts.length && !dashboard.due_count && !remediation?.total && !boundedQueue.length ? (
             <section className="nw-sheet nw-empty-course" data-testid="today-empty-course">
               <h2>{zh ? '添加资料，开始第一节课' : 'Add materials for your first lesson'}</h2>
               <MaterialPicker lang={lang} variant="append" appendTo={course}
@@ -502,7 +518,7 @@ export function DashboardView(props: DashboardProps) {
                     <span className="nw-aperture-core" />
                     <span className="nw-aperture-iris" />
                   </span>
-                  {batch && boundedQueue.length > 0
+                  {!batch ? (zh ? `今天可用 ${budget} 分钟` : `${budget} min available`) : boundedQueue.length > 0
                     ? (zh ? `${budget} 分钟有界小批次 · 预计 ${batch.planned_minutes} 分钟` : `${budget}-min bounded batch · ~${batch.planned_minutes} min`)
                     : primaryAction.eyebrow}
                 </p>
@@ -513,10 +529,12 @@ export function DashboardView(props: DashboardProps) {
                 )}
               </div>
               <h2 className="nw-focus-title" data-testid="next-lesson">
-                {batchLeadTitle || primaryAction.title}
+                {batchLeadTitle || (outline ? primaryAction.title : (zh ? '今日计划' : 'Today’s plan'))}
               </h2>
               <p className="nw-focus-desc" data-testid="today-batch-reason">
-                {batch?.reason || primaryAction.detail}
+                {batch === null ? (zh ? '暂时无法获取今日计划。' : 'Could not load today’s plan.')
+                  : !batch ? (zh ? '正在安排本轮任务…' : 'Planning this session…')
+                  : batch.reason || primaryAction.detail}
               </p>
               {batch && boundedQueue.length > 0 && (
                 <div className="nw-batch-meta">
@@ -533,21 +551,34 @@ export function DashboardView(props: DashboardProps) {
                 </div>
               )}
               <div className="nw-actions">
-                <button
+                {batch === null ? (
+                  <button type="button" className="nw-btn primary" data-testid="today-batch-retry"
+                    onClick={() => setRetry(n => n + 1)}>
+                    {zh ? '重新获取计划' : 'Retry plan'}
+                  </button>
+                ) : <button
                   type="button"
                   className="nw-btn primary nw-focus-cta"
                   data-testid="dashboard-primary-cta"
-                  disabled={openingPlan}
+                  disabled={!batch || openingPlan || (!boundedQueue.length && !outline)}
                   onClick={startBoundedBatch}
                 >
                   <Play fill="currentColor" size={15} />
-                  {openingPlan
+                  {!batch || openingPlan
                     ? (zh ? '正在准备批次…' : 'Preparing batch…')
                     : boundedQueue.length > 0
                       ? (zh ? `开始本轮（${batch?.stop_after ?? boundedQueue.length} 项）` : `Start ${batch?.stop_after ?? boundedQueue.length}-task batch`)
                       : primaryAction.cta}
-                </button>
+                </button>}
+                {resumeInHero && (
+                  <button type="button" className="nw-btn nw-focus-cta" data-testid="today-resume-cta"
+                    onClick={() => onResumeStudy('tutor', activeResume.target_id)}>
+                    <RotateCcw size={15} aria-hidden />
+                    {zh ? '继续问老师' : 'Resume tutoring'}
+                  </button>
+                )}
               </div>
+              {resumeInHero && draftNotice}
             </div>
           </section>}
 
@@ -645,7 +676,7 @@ export function DashboardView(props: DashboardProps) {
                   : 'Topics appear here after you pass an independent check or a blind test.'}
               </p>
             )}
-            {orderedConcepts.length > 0 && <progress aria-label={zh ? '独立掌握进度' : 'Verified progress'}
+            {orderedConcepts.length > 0 && <StudyProgressTrack label={zh ? '独立掌握进度' : 'Verified progress'}
               value={verifiedConcepts.length} max={orderedConcepts.length} />}
           </section>
           </div>
@@ -664,7 +695,7 @@ export function DashboardView(props: DashboardProps) {
                       lang={lang}
                       onLearn={onSelectConcept}
                       onMock={props.onOpenMock}
-                      onRefresh={() => onRefresh(budget)}
+                      onRefresh={onRefresh}
                     />
                   </Suspense>
                 )}

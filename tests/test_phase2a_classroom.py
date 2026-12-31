@@ -20,6 +20,36 @@ def act(data, state, intent, *, online=False, **args):
                **args)
 
 
+@pytest.mark.parametrize("repetitions", [1, 250])
+def test_teacher_preserves_history_and_reclaims_pinned_space_only_when_needed(tmp_path, monkeypatch, repetitions):
+    service.handle(tmp_path, "demo")
+    state = service.handle(tmp_path, "tutor_live", "Orbit", id=1)
+    seen = []
+
+    def teach(data, task, material, cancel, **opts):
+        seen.append(material)
+        return dict(provider="agy", text="每格一样大，才能比较。" * repetitions)
+
+    # With 250 repetitions a second copy pushes the original handout out of the budget.
+    monkeypatch.setattr(providers, "context_budget", lambda *_: 5500)
+    monkeypatch.setattr(providers, "run", teach)
+    state = act(tmp_path, state, "teach", online=True, defer_check=True)
+    parent = state["turns"][-1]
+    selected = dict(turn_id=parent["id"], span=dict(start=0, end=3), quote=parent["content"][:3])
+    result = act(tmp_path, state, "ask", online=True, message="这个条件为什么必要？", selection=selected)
+    captured = seen[-1]
+    assert captured["parent_text"] == parent["content"]
+    assert captured["selection"]["quote"] == selected["quote"]
+    assert captured["student"] == "这个条件为什么必要？"
+    assert captured["current_check"]["stem"] == state["live"]["check"]["stem"]
+    assert "_parent_index" not in captured
+    copies = [t for t in captured["previous"] if t["text"] == parent["content"]]
+    assert len(copies) == (1 if repetitions == 1 else 0)
+    assert any(t["text"] == state["turns"][0]["content"] for t in captured["previous"])
+    assert result["context_manifest"]["requests"][0]["history_count"] == len(captured["previous"])
+    assert any(t["id"] == parent["id"] for t in result["turns"])
+
+
 def deck(data):
     service.handle(data, "setup", "课", study_mode="deep")
     with closing(db.connect(data)) as conn, conn:
@@ -36,6 +66,29 @@ def deck(data):
         conn.execute("INSERT INTO concept_pages VALUES(2,1,1)")
         conn.execute("INSERT INTO concept_pages VALUES(3,2,1)")
     return service.handle(data, "tutor_live", "课", id=1)
+
+
+def test_thread_can_omit_open_lesson_without_losing_older_visits_or_counts(tmp_path):
+    lesson = deck(tmp_path)
+    with closing(db.connect(tmp_path)) as conn, conn:
+        conn.execute("INSERT INTO concept_messages(concept_id,role,content) VALUES(1,'user','旧问题')")
+        other = conn.execute("""INSERT INTO tutor_sessions(course,concept_id,current_step,status,lesson_json)
+                                VALUES('课',1,1,'completed','{}')""").lastrowid
+        conn.execute("""INSERT INTO tutor_turns(session_id,step,role,kind,content,meta_json)
+                        VALUES(?,1,'assistant','teach','另一次讲解','{}')""", (other,))
+    lesson = act(tmp_path, lesson, "ask", message="公式的含义？", offline=True)
+    sid = lesson["session"]["id"]
+    full = service.handle(tmp_path, "tutor_thread", "课", concept_id=1)
+    history = service.handle(tmp_path, "tutor_thread", "课", concept_id=1, exclude_session_id=sid)
+    assert history["messages"] == [m for m in full["messages"] if m["session_id"] != sid]
+    assert {m["session_id"] for m in history["messages"]} == {None, other}
+    assert [m["source_id"] for m in full["messages"] if m["session_id"] == sid] == [
+        t["id"] for t in lesson["turns"]
+    ]
+    for field in ("rounds", "revision", "conversation_id", "progression", "scope_id"):
+        assert history[field] == full[field]
+    with pytest.raises(ValueError, match="exclude_session_id"):
+        service.handle(tmp_path, "tutor_thread", "课", concept_id=1, exclude_session_id=True)
 
 
 def test_lossless_followup_and_next_import_use_actual_transport(tmp_path, monkeypatch):

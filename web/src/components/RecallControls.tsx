@@ -18,8 +18,9 @@ export function useRecallClock(active: boolean) {
   return clock;
 }
 
-export function ConfidencePicker({ lang, value, onChange }: {
+export function ConfidencePicker({ lang, value, onChange, disabled }: {
   lang: Lang;
+  disabled?: boolean;
   value: number | null;
   onChange: (confidence: number | null) => void;
 }) {
@@ -32,6 +33,7 @@ export function ConfidencePicker({ lang, value, onChange }: {
         <button
           key={chance}
           type="button"
+          disabled={disabled}
           aria-pressed={value === chance}
           onClick={() => onChange(chance === value ? null : chance)}
           className={cn(

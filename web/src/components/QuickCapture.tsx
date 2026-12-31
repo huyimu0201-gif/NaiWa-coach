@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useIsPresent } from 'motion/react';
 import { ArrowUpRight, ClipboardPlus, CopyCheck, FileImage, X } from 'lucide-react';
 import { apiPost, MAX_UPLOAD_BYTES, uploadMedia } from '@/lib/api';
 import type { Lang, MediaItem } from '@/lib/types';
-import { useOverlayLayer } from '@/lib/overlayStack';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import { toast } from './ui/sonner';
 
 interface Item { file?: File; text?: string }
@@ -35,7 +35,6 @@ export function useQuickPaste(enabled: boolean, onRequest: (item: Item) => void)
 
 export function QuickCapture({ course, lang, file, text: initial, onClose, onSaved, onVision }: Props) {
   const zh = lang === 'zh';
-  const root = useRef<HTMLDivElement>(null);
   const [picture, setPicture] = useState(file);
   const [preview, setPreview] = useState('');
   const [text, setText] = useState(initial ?? '');
@@ -43,8 +42,14 @@ export function QuickCapture({ course, lang, file, text: initial, onClose, onSav
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const saving = useRef(false);
-  const { zClass } = useOverlayLayer('quick-capture', 'modal', true, () => { if (!saving.current) onClose(); });
-  useDialogFocus(root, true);
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    if (!present) return;
+    setPicture(file);
+    setText(initial ?? '');
+    setAnswer('');
+    setError('');
+  }, [present, file, initial]);
   useEffect(() => {
     if (!picture || picture.size > MAX_UPLOAD_BYTES) { setPreview(''); return; }
     const url = URL.createObjectURL(picture);
@@ -74,8 +79,8 @@ export function QuickCapture({ course, lang, file, text: initial, onClose, onSav
     } finally { setBusy(false); saving.current = false; }
   }
   return (
-    <div className={'nw-shade ' + zClass} onClick={event => { if (event.currentTarget === event.target && !busy) onClose(); }}>
-      <div ref={root} data-testid="quick-capture" role="dialog" aria-modal="true" aria-label={zh ? '快速收录' : 'Quick capture'} className="nw-capture nw-sheet"
+      <DialogSurface overlayId="quick-capture" layer="modal" onClose={() => { if (!saving.current) onClose(); }}
+        data-testid="quick-capture" aria-label={zh ? '快速收录' : 'Quick capture'} className="nw-capture nw-sheet"
         onPaste={e => {
           const img = Array.from(e.clipboardData.files).find(f => ['image/png', 'image/jpeg'].includes(f.type));
           if (img && !busy) { e.preventDefault(); setPicture(img); }
@@ -112,7 +117,6 @@ export function QuickCapture({ course, lang, file, text: initial, onClose, onSav
           <button className="nw-btn primary" data-testid="capture-save" disabled={invalid || busy} onClick={() => void save()}>
             <CopyCheck />{zh ? '保存到本课' : 'Save to course'} <kbd>Ctrl ↵</kbd></button>
         </footer>
-      </div>
-    </div>
+      </DialogSurface>
   );
 }

@@ -12,7 +12,9 @@ import { FocusControl, TopUtilities } from './TopUtilities';
 import { NumberFlow } from './ui/NumberFlow';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { useOverlayLayer } from '@/lib/overlayStack';
+import { usePopoverPresence } from '@/lib/prismMotion';
 import { warmOverlay } from '@/lib/overlayModules';
+import { warmView } from '@/lib/viewModules';
 import { prefetchRouteData } from '@/lib/queryCache';
 import { isNativeDesktop } from '@/lib/desktop';
 import type { BackupHealth, CoachMode, CourseInfo, Lang, MainView, ThemeName } from '@/lib/types';
@@ -66,6 +68,9 @@ export function WorkspaceFrame(props: Props) {
   const liveActivity = view === 'tutor' && lessonBusy;
   const zh = lang === 'zh';
   const [menu, setMenu] = useState<MenuName | null>(null);
+  const showNavigation = usePopoverPresence(menu === 'nav');
+  const showCourses = usePopoverPresence(menu === 'course');
+  const showAppearance = usePopoverPresence(menu === 'appearance');
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
   );
@@ -148,7 +153,7 @@ export function WorkspaceFrame(props: Props) {
   // Vision attach inside Ask Teacher; Lens Studio & Memory management inside Settings.
   const navigation = (
     <>
-      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav nw-nav-lanes nw-lane-nav" data-testid="primary-nav">
+      <nav aria-label={zh ? '主导航' : 'Primary navigation'} className="nw-nav nw-nav-lanes nw-lane-nav" data-testid="primary-nav" data-lane={primaryActive}>
         {RAIL_LANES.map((lane) => {
           const Icon = lane.Icon;
           const label = zh ? lane.zh : lane.en;
@@ -171,12 +176,14 @@ export function WorkspaceFrame(props: Props) {
               disabled={disabled}
               onClick={() => nav(lane.id)}
               onPointerEnter={e => {
-                if (e.pointerType === 'mouse' && !disabled && course && lane.id !== 'tutor') {
-                  prefetchRouteData(lane.id, course);
+                if (e.pointerType === 'mouse' && !disabled) {
+                  warmView(lane.id);
+                  if (course && lane.id !== 'tutor') prefetchRouteData(lane.id, course, ui.study.drillOptions());
                 }
               }}
               onFocus={() => {
-                if (!disabled && course && lane.id !== 'tutor') prefetchRouteData(lane.id, course);
+                warmView(lane.id);
+                if (!disabled && course && lane.id !== 'tutor') prefetchRouteData(lane.id, course, ui.study.drillOptions());
               }}
             >
               <Icon />
@@ -238,8 +245,9 @@ export function WorkspaceFrame(props: Props) {
               >
                 <Menu />
               </button>
-              {menu === 'nav' && (
+              {showNavigation && (
                 <aside
+                  inert={menu !== 'nav'}
                   className="nw-popover nw-nav-pop"
                   onClick={e => { if ((e.target as HTMLElement).closest('button')) setMenu(null); }}
                 >
@@ -285,8 +293,8 @@ export function WorkspaceFrame(props: Props) {
                   <span>{courseLabel}</span>
                   <ChevronDown />
                 </button>
-                {menu === 'course' && (
-                  <section className="nw-popover nw-course-pop">
+                {showCourses && (
+                  <section className="nw-popover nw-course-pop" inert={menu !== 'course'}>
                     <h2>{zh ? '切换课程' : 'Switch course'}</h2>
                     <div>
                       {courses.map(c => (
@@ -415,7 +423,7 @@ export function WorkspaceFrame(props: Props) {
             >
               <Palette />
             </button>
-            {menu === 'appearance' && <TopUtilities theme={theme} lang={lang} onTheme={onTheme} onToggleLang={onToggleLang} />}
+            {showAppearance && <TopUtilities inert={menu !== 'appearance'} theme={theme} lang={lang} onTheme={onTheme} onToggleLang={onToggleLang} />}
           </div>
         )}
         {!inWorkspace && (

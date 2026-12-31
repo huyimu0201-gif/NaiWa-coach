@@ -5,7 +5,8 @@ import { connectionIssue } from '../../components/preferences/ConnectionRecovery
 import { PrivacyOptions, RoleOptions } from '../../components/preferences/ModelRoutes';
 import { TeacherSetup } from '../../components/preferences/TeacherSetup';
 import { clearRoleOverrides } from '../../components/preferences/modelPrivacy';
-import { MockSaveQueue, startDoctorJob, startModelJob } from '../api';
+import { MockSaveQueue } from '../examDrafts';
+import { startDoctorJob, startModelJob } from '../api';
 import { connectionTarget, resolveDefaults, responseStatus } from '../modelConnection';
 import { detectedEmbeddings, detectedModels, modelOptions, recommendedModel, teacherStatus } from '../teacherSetup';
 import type { DoctorEntry, SettingsConfig } from '../types';

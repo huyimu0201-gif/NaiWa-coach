@@ -10,6 +10,11 @@ export type TeacherToolEntry = Omit<Partial<DoctorEntry>, 'auth_status'> & {
   connection?: TeacherConnection;
 };
 export const localProviders = ['local', ...CLI_NAMES] as const;
+export const TEACHER_CONNECTION_CHANGED = 'naiwa:teacher-connection-changed';
+
+export function notifyTeacherConnectionChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(TEACHER_CONNECTION_CHANGED));
+}
 
 export type ConnectionStateValue = 'ok' | 'fail' | 'unknown';
 export interface ConnectionDimension {
@@ -94,7 +99,8 @@ export function effectiveRouteFingerprint(
     (provider === 'openai' && draft.api_key !== undefined) ||
     (provider === 'anthropic' && draft.anthropic_api_key !== undefined),
   );
-  return JSON.stringify([provider, endpoint, model, effort, hasDraftKey ? 'draft-key' : 'saved-key']);
+  return JSON.stringify([provider, endpoint, model, effort, draft.timeout,
+    provider === 'openai' && Boolean(draft.custom_openai), hasDraftKey ? 'draft-key' : 'saved-key']);
 }
 
 export type RouteTestRecord = {
@@ -161,8 +167,9 @@ export function deriveTeacherConnection(
     !isApi || (validEndpoint(endpoint) && (provider === 'anthropic' ? Boolean(settings.has_anthropic_key) : Boolean(settings.has_api_key)))
   );
 
-  if (authoritative && (!authoritative.provider || authoritative.provider === provider)) {
-    const authFailed = info?.auth_status === 'unauthenticated' || authoritative.last_error === 'not_signed_in';
+  if (authoritative && authoritative.provider === provider && authoritative.model === model) {
+    const authFailed = authoritative.last_error === 'not_signed_in'
+      || (authoritative.connection_reachable === null && info?.auth_status === 'unauthenticated');
     return {
       ...authoritative,
       provider: authoritative.provider || provider,
@@ -171,7 +178,7 @@ export function deriveTeacherConnection(
       binary_detected: isApi ? null : (authoritative.binary_detected ?? (info ? Boolean(info.installed ?? info.available) : null)),
       connection_reachable: authFailed ? false : authoritative.connection_reachable,
       // A prior login scan cannot establish the format of a reply that never arrived.
-      protocol_ok: timedOut(authoritative) ? null : authFailed ? false : authoritative.protocol_ok,
+      protocol_ok: timedOut(authoritative) ? null : authoritative.protocol_ok,
       turn_ready: authFailed ? false : Boolean(authoritative.turn_ready),
       last_error: authFailed ? (authoritative.last_error || 'not_signed_in') : authoritative.last_error,
     };
@@ -204,7 +211,7 @@ export function deriveTeacherConnection(
     binary_detected: binaryDetected,
     config_saved: configSaved,
     connection_reachable: authFailed ? false : null,
-    protocol_ok: authFailed ? false : null,
+    protocol_ok: null,
     turn_ready: false,
     last_error: authFailed ? 'not_signed_in' : null,
     checked_at: null,
@@ -266,7 +273,9 @@ export function describeConnectionStates(
           ? (authFail ? (zh ? '未通过身份校验' : 'Auth check failed') : (zh ? '回复格式异常' : 'Unexpected reply'))
           : timedOut(conn)
             ? (zh ? '等待超时，未收到可检查的回复' : 'Timed out before a reply could be checked')
-            : (zh ? '待测试' : 'Not tested'),
+            : conn.connection_reachable
+              ? (zh ? '尚未确认完整回复' : 'Full reply not verified')
+              : (zh ? '待测试' : 'Not tested'),
     },
     {
       key: 'turn_ready',
@@ -433,8 +442,9 @@ export function teacherStatus(
     : teacherDestination(provider, model, endpoint, lang);
   const info = providerInfo(report, provider);
   const conn = route === 'reasoning' ? settings?.connection : undefined;
-  const connMatches = Boolean(conn && conn.provider === provider);
-  const verified = info?.verified && (info.verified_model === undefined || info.verified_model === model);
+  const connMatches = Boolean(conn && conn.provider === provider && conn.model === model);
+  const verified = !settings?.connection && info?.verified
+    && (info.verified_model === undefined || info.verified_model === model);
   const result = (status: string, configured = false, ready = false) =>
     ({ provider, model, destination, configured, ready, status });
   if (provider === 'offline') return result(zh ? '尚未连接' : 'Not connected');
@@ -443,7 +453,8 @@ export function teacherStatus(
     if (provider === 'anthropic' ? !settings?.has_anthropic_key : !settings?.has_api_key)
       return result(zh ? '需要密钥' : 'Key needed');
   }
-  if (info?.auth_status === 'unauthenticated' || (connMatches && conn?.last_error === 'not_signed_in')) {
+  if ((info?.auth_status === 'unauthenticated' && !(connMatches && conn?.connection_reachable != null))
+    || (connMatches && conn?.last_error === 'not_signed_in')) {
     return result(zh ? '需要登录' : 'Sign in required');
   }
   if (!api && provider !== 'local' && info && !info.available && !info.skipped) {
@@ -452,7 +463,8 @@ export function teacherStatus(
   if (provider === 'local' || api) {
     if (!model || !isChat(model)) return result(zh ? '请选择模型' : 'Choose a model');
     // Other compatible local servers may support chat without supporting list discovery.
-    if (provider === 'local' && info && !verified && !detectedModels(info).includes(model)) {
+    if (provider === 'local' && info && !verified && !(connMatches && conn?.connection_reachable)
+      && !detectedModels(info).includes(model)) {
       return result(zh ? '需检查本机模型' : 'Check on-device model', true);
     }
   }
@@ -468,6 +480,9 @@ export function teacherStatus(
     if (conn.connection_reachable === false || conn.protocol_ok === false) {
       return result(zh ? '上次测试未通过' : 'Last check failed', true, false);
     }
+    if (conn.connection_reachable === true) {
+      return result(zh ? '服务可达，尚未确认完整回复' : 'Reachable, full reply not verified', true, false);
+    }
   }
   // Discovering an executable or listing models alone does not verify a conversation.
   if (info?.available && verified) {
@@ -480,7 +495,9 @@ export function teacherStatus(
 }
 
 export function teacherTestPassed(result: ModelJobResult, provider: string) {
+  const conn = result.connection as TeacherConnection | undefined;
   return !!provider && provider !== 'offline' && result.provider === provider && !result.error
+    && (!conn || (conn.provider === provider && conn.connection_reachable === true && conn.protocol_ok === true))
     && !result.warning && !result.cache_hit && typeof result.text === 'string' && !!result.text.trim();
 }
 

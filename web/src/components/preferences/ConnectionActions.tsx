@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CircleCheck, Loader2, RefreshCw, Zap } from 'lucide-react';
-import { startDoctorJob, startModelJob, studyApi, type JobHandle, type TeacherConnection } from '@/lib/api';
+import { startModelJob, studyApi, type JobHandle, type TeacherConnection } from '@/lib/api';
+import { startSettingsProbe, stopProbe } from './probeJobs';
 import { connectionTarget, responseLabel, responseStatus,
   type ConnectionDraft, type ConnectionResult, type TestStatus } from '@/lib/modelConnection';
 import {
@@ -26,7 +27,6 @@ type Props = {
   onRefresh?: (info: DoctorEntry) => void;
   refreshLabel?: string;
   testDisabled?: boolean;
-  onVerified?: (provider: string) => void;
   onConnection?: (connection: TeacherConnection) => void;
   embeddingsOnly?: boolean;
 };
@@ -53,7 +53,11 @@ export function ConnectionFeedback({
           {zh ? '已复用同一生效路线的最近一次连接测试结果。' : 'Reused recent test result for this effective route.'}
         </small>
       )}
-      {connection && !connection.turn_ready && (
+      {status.reachableOnly ? (
+        <small className="nw-form-help">
+          {zh ? '快速测试只确认了服务可达，尚未验证完整回复。' : 'The quick check reached the service. A complete reply is still unverified.'}
+        </small>
+      ) : connection && !connection.turn_ready && (
         <small className="nw-form-help">
           {zh ? '已确认连接可达与响应格式符合，实际授课能力将在首轮课堂对话后确认。'
             : 'Connection and format verified. Live classroom readiness is confirmed on your first lesson turn.'}
@@ -84,12 +88,13 @@ function TestTimer({ started, lang }: { started: number; lang: Lang }) {
 
 /** Jobs stay in this control. A draft test never writes settings or marks the saved route turn_ready. */
 export function ConnectionActions({
-  draft, role, lang, testId, disabled, label, onRefresh, onVerified, onConnection, embeddingsOnly, refreshLabel, testDisabled,
+  draft, role, lang, testId, disabled, label, onRefresh, onConnection, embeddingsOnly, refreshLabel, testDisabled,
 }: Props) {
   const zh = lang === 'zh';
   const target = connectionTarget(draft, role);
   const { provider } = target;
   const fingerprint = effectiveRouteFingerprint(draft, role);
+  const cacheable = target.params.draft.api_key === undefined;
   const job = useRef<AbortController | null>(null);
   const testHandle = useRef<JobHandle | null>(null);
   const [startedAt, setStartedAt] = useState(0);
@@ -105,10 +110,11 @@ export function ConnectionActions({
   useLayoutEffect(() => { setRefreshNote(''); }, [discovery, lang]);
   useLayoutEffect(() => {
     setBusy(null);
-    const cached = getCachedRouteTest(fingerprint);
+    const cached = cacheable && getCachedRouteTest(fingerprint);
     if (cached && Date.now() - cached.testedAt < 5 * 60 * 1000) {
       setStatus(cached.ok
-        ? { ok: true, model: cached.model ?? '', source: cached.source, latencyMs: cached.latencyMs }
+        ? { ok: true, model: cached.model ?? '', source: cached.source, latencyMs: cached.latencyMs,
+          reachableOnly: cached.connection?.protocol_ok === null }
         : { ok: false, latencyMs: cached.latencyMs, error: cached.error ?? 'unavailable', detail: cached.detail });
       setLastConn(cached.connection ?? null);
       setReused(true);
@@ -120,10 +126,11 @@ export function ConnectionActions({
     return () => {
       const old = job.current;
       job.current = null;
+      if (testHandle.current) stopProbe(testHandle.current);
       testHandle.current = null;
       old?.abort();
     };
-  }, [identity, fingerprint, disabled]);
+  }, [identity, fingerprint, cacheable, disabled]);
 
   async function cancelTest() {
     const current = testHandle.current;
@@ -156,7 +163,7 @@ export function ConnectionActions({
         setLastConn(conn);
         onConnection?.(conn);
       }
-      if (result && action === 'test') {
+      if (cacheable && result && action === 'test') {
         setCachedRouteTest({
           fingerprint,
           testedAt: Date.now(),
@@ -168,7 +175,6 @@ export function ConnectionActions({
           error: result.ok ? undefined : result.error,
           detail: result.ok ? undefined : result.detail,
         });
-        onVerified?.(result.ok ? provider : '');
       }
       return true;
     };
@@ -177,7 +183,7 @@ export function ConnectionActions({
     }, provider, elapsed()), conn);
     try {
       if (action === 'refresh') {
-        await startDoctorJob({
+        await startSettingsProbe({
           onDone: report => {
             const info = providerInfo(report, provider);
             if (!info || !onRefresh) return void fail('unavailable');
@@ -192,22 +198,22 @@ export function ConnectionActions({
           },
           onError: err => fail(err),
           onCancelled: () => finish(),
-        }, { signal: controller.signal }, target.discovery);
+        }, controller.signal, target.discovery);
       } else if (role === 'reasoning') {
         await studyApi.testTeacher(target.params.draft, {
           onDone: result => {
             const conn = result?.connection;
-            finish(responseStatus(result as unknown as ConnectionResult, provider, elapsed()), conn);
+            finish(responseStatus(result, provider, elapsed()), conn);
           },
           onError: (err, result) => {
             const conn = result?.connection;
-            if (result) finish(responseStatus(result as unknown as ConnectionResult, provider, elapsed()), conn);
+            if (result) finish(responseStatus(result, provider, elapsed()), conn);
             else fail(err, conn);
           },
           onCancelled: () => finish(),
         }, { signal: controller.signal, onPending: handle => { testHandle.current = handle; } });
       } else {
-        await startModelJob<ConnectionResult & { connection?: TeacherConnection }>(target.task, target.params, {
+        await startModelJob<ConnectionResult>(target.task, target.params, {
           onDone: result => finish(responseStatus(result, provider, elapsed()), result?.connection),
           onError: (err, result) => result
             ? finish(responseStatus(result, provider, elapsed()), result?.connection)

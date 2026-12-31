@@ -3,7 +3,6 @@ import { CitationContext } from '@/lib/citationScope';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Brain,
-  ChevronDown,
   ChevronRight,
   Cpu,
   FileText,
@@ -16,7 +15,7 @@ import {
   Target,
 } from 'lucide-react';
 import type { Lang, TraceEvent } from '@/lib/types';
-import { getMotionTransition, usePrismPrefs } from '@/lib/prismMotion';
+import { motionTiming, useMotionTier } from '@/lib/prismMotion';
 import { playSound } from '@/lib/prismSound';
 import { cn } from '@/lib/utils';
 
@@ -66,7 +65,7 @@ export function TraceCapsule({
   className,
 }: TraceCapsuleProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [prefs] = usePrismPrefs();
+  const tier = useMotionTier();
   const scope = useContext(CitationContext);
   const onOpenPage = scope?.course === '' ? undefined : open ?? scope?.onOpenPage;
   const zh = lang === 'zh';
@@ -270,6 +269,7 @@ export function TraceCapsule({
     <div data-testid="trace-capsule" className={cn('mt-2', className)}>
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => {
           playSound('pebble');
           setExpanded((v) => !v);
@@ -280,22 +280,24 @@ export function TraceCapsule({
         <span>
           {zh ? `依据来源 · ${items.length} 项` : `Sources · ${items.length} items`}
         </span>
-        {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        <ChevronRight className="nw-disclosure size-3" />
       </button>
 
-      <AnimatePresence initial={false}>
-        {expanded ? (
-          <motion.div
-            initial={prefs.motion === 'off' ? { opacity: 1 } : { opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={prefs.motion === 'off' ? { opacity: 0 } : { opacity: 0, y: -4 }}
-            transition={getMotionTransition('micro', prefs.motion)}
-            className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border border-[var(--line)]/80 bg-[var(--paper)]/80 p-2"
-          >
-            {items.map((ev, idx) => renderChip(ev, idx))}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      <div inert={!expanded}>
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <motion.div
+              initial={tier === 'off' ? false : { opacity: 0, transform: tier === 'standard' ? 'translateY(-4px)' : 'none' }}
+              animate={{ opacity: 1, transform: 'none' }}
+              exit={{ opacity: 0, transition: motionTiming('exit', tier) }}
+              transition={motionTiming('swap', tier)}
+              className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border border-[var(--line)]/80 bg-[var(--paper)]/80 p-2"
+            >
+              {items.map((ev, idx) => renderChip(ev, idx))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }

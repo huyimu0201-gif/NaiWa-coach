@@ -71,9 +71,9 @@ def prompt_turn(turn, *, parent_turn_id=None):
     )
 
 
-def messages(db, course, cid, *, limit=-1, for_model=False):
+def messages(db, course, cid, *, limit=-1, for_model=False, exclude_session_id=None):
     """Legacy rows have no clock. Keep their own order, never guess timestamps."""
-    params = dict(course=course, cid=cid, for_model=for_model, limit=limit)
+    params = dict(course=course, cid=cid, for_model=for_model, limit=limit, exclude=exclude_session_id)
     rows = db.execute(
         _LINEAGE + """
         SELECT 'concept_messages' source,m.id source_id,s.id concept_id,m.role,m.content,
@@ -84,6 +84,7 @@ def messages(db, course, cid, *, limit=-1, for_model=False):
                t.kind,t.step,t.meta_json
         FROM sources s CROSS JOIN tutor_sessions ts ON ts.course=:course AND ts.concept_id=s.id
         CROSS JOIN tutor_turns t ON t.session_id=ts.id
+        WHERE ts.id IS NOT :exclude
         ORDER BY source DESC,source_id DESC LIMIT :limit""",
         params,
     )
@@ -223,10 +224,13 @@ class Citations:
         return pages
 
 
-def project(db, course, cid, *, compact=False, for_model=False):
+def project(db, course, cid, *, compact=False, for_model=False, exclude_session_id=None):
     scope_id = study_cards.scope(db, course)
     counts = summaries(db, course, scope_id, cid, for_model=for_model)
-    history = [] if compact else messages(db, course, cid, for_model=for_model)
+    # Counts describe the entire discussion. Only load and verify rows the client still needs.
+    history = [] if compact else messages(
+        db, course, cid, for_model=for_model, exclude_session_id=exclude_session_id,
+    )
     citations = Citations(db, course)
     for message in history:
         if for_model:

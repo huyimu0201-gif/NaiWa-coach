@@ -1,7 +1,8 @@
 import { DiscardDialog } from './ui/DiscardDialog';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, Brain, Check, ShieldCheck, Loader2, Smartphone, Sparkles } from 'lucide-react';
-import { apiPost, startDoctorJob, studyApi, type TeacherConnection } from '@/lib/api';
+import { apiPost, studyApi, type TeacherConnection } from '@/lib/api';
+import { startSettingsProbe } from './preferences/probeJobs';
 import type { DoctorEntry, DoctorResult, Lang, SettingsConfig, ProviderPreset } from '@/lib/types';
 import { resolveDefaults } from '@/lib/modelConnection';
 import { playSound } from '@/lib/prismSound';
@@ -13,6 +14,7 @@ import { changedSettings, CLI_NAMES, sameEndpoint, validEndpoint } from './prefe
 import type { TeachingTask } from '@/lib/teacher';
 import {
   clearRouteTestCache,
+  effectiveRouteFingerprint,
   mergeLocalToolsReport,
   presetIdForUrl,
   teacherDestination,
@@ -188,6 +190,7 @@ export function SettingsDrawer({
   }, [open, settings]);
   const [tab, setTab] = useState<SettingsTab>('teacher');
   const [expert, setExpert] = useState<ExpertPage>('menu');
+  const [formSession, setFormSession] = useState(0);
   const fields = useRef<HTMLFieldSetElement>(null);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   useLayoutEffect(() => {
@@ -209,6 +212,7 @@ export function SettingsDrawer({
   const probeController = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (!open) setFormSession(id => id + 1);
     setTab('teacher');
     setExpert('menu');
     setError('');
@@ -238,14 +242,14 @@ export function SettingsDrawer({
       setPendingLeave(() => leave);
     } else leave();
   };
-  useImperativeHandle(guardRef, () => guard);
+  useImperativeHandle(open ? guardRef : null, () => guard);
   const jump = (page: ExpertPage) => guard(() => { setTab('advanced'); setExpert(page); }, true);
   if (!draft || !settings) return null;
 
   const report = pendingReport ?? doctor;
   const preset = draft.custom_openai ? undefined : presets.find(p => p.id === presetIdForUrl(draft.base_url));
   const hasKey = !clearKey && (!!apiKey || (settings.has_api_key && sameEndpoint(draft.base_url, settings.base_url)));
-  const disabled = !!probing || saving;
+  const disabled = !open || !!probing || saving;
 
   const updateReport = (provider: string, entry?: DoctorEntry) => {
     setPendingReport(previous => {
@@ -342,7 +346,7 @@ export function SettingsDrawer({
       probeController.current = null;
     };
     try {
-      await startDoctorJob<DoctorResult>({
+      await startSettingsProbe<DoctorResult>({
         onDone: res => {
           if (controller.signal.aborted) return;
           if (!res || (scope === 'openai' && !res.openai)) {
@@ -362,7 +366,7 @@ export function SettingsDrawer({
         },
         onCancelled: () => complete(),
         onError: err => complete(err.message),
-      }, { signal: controller.signal }, {
+      }, controller.signal, {
         scope: scope === 'openai' ? 'openai' : 'all',
         local_url: scope === 'openai' ? undefined : draft.local_url,
         base_url: scope === 'local' ? settings.base_url : draft.base_url,
@@ -381,7 +385,7 @@ export function SettingsDrawer({
     delete next.anthropic;
     delete next.recommendation;
     const target = updated.core === 'local' ? 'ollama' : updated.core;
-    if (next[target] && (updated.core !== settings.core || updated.core_model !== settings.core_model)) {
+    if (next[target] && effectiveRouteFingerprint(updated, 'core') !== effectiveRouteFingerprint(settings, 'core')) {
       next[target] = { ...next[target], verified: false };
     }
     onDoctorUpdate(next);
@@ -401,13 +405,14 @@ export function SettingsDrawer({
     try {
       // Never erase a known sign-in failure when rescanning local binaries (#63).
       const [tools, latestSettings] = await Promise.all([
-        studyApi.teacherTools(),
-        studyApi.teacherSettings().catch(() => null),
+        studyApi.teacherTools(controller.signal),
+        studyApi.teacherSettings(controller.signal).catch(() => null),
       ]);
       if (controller.signal.aborted) return;
       const merged = mergeLocalToolsReport(doctor, tools);
       onDoctorUpdate(merged);
-      if (latestSettings?.connection) {
+      if (latestSettings?.connection && settings.reasoning_route_token === latestSettings.reasoning_route_token
+        && effectiveRouteFingerprint(settings, 'reasoning') === effectiveRouteFingerprint(latestSettings, 'reasoning')) {
         onSettingsUpdated({ ...settings, connection: latestSettings.connection });
       }
       toast.success(zh ? '本机工具列表已更新' : 'Local tool list refreshed');
@@ -421,6 +426,8 @@ export function SettingsDrawer({
     }
   };
   const handleConnection = (conn: TeacherConnection) => {
+    const current = teacherStatus(settings, doctor, lang);
+    if (conn.provider !== current.provider || conn.model !== current.model) return;
     const id = conn.provider === 'local' ? 'ollama' : conn.provider;
     const prev = doctor?.[id];
     const authStatus: DoctorEntry['auth_status'] = conn.last_error === 'not_signed_in'
@@ -441,23 +448,6 @@ export function SettingsDrawer({
     });
     onSettingsUpdated({ ...settings, connection: conn });
   };
-  const verified = (provider: string) => {
-    const current = teacherStatus(settings, doctor, lang);
-    if (!provider) {
-      const name = current.provider === 'local' ? 'ollama' : current.provider;
-      const info = doctor?.[name];
-      if (info) onDoctorUpdate({ ...doctor, [name]: { ...info, verified: false } });
-      return;
-    }
-    const id = provider === 'local' ? 'ollama' : provider;
-    const existingConn = settings.connection;
-    // Preserve honest turn_ready: only mark verified if backend confirmed turn_ready or no TeacherConnection object exists.
-    const turnReady = existingConn ? Boolean(existingConn.turn_ready) : false;
-    onDoctorUpdate({ ...doctor, [id]: {
-      flags: [], security: '', ...doctor?.[id], available: true, verified: turnReady, auth_status: 'authenticated',
-      ...(turnReady ? { verified_model: current.model } : {}),
-    } });
-  };
   const refreshSearch = async () => {
     if (disabled || probeController.current) return;
     const controller = new AbortController();
@@ -471,7 +461,7 @@ export function SettingsDrawer({
       if (failure) setError(zh ? '暂时无法检查本机服务，请稍后重试。' : 'Could not check local search. Please retry.');
     };
     try {
-      await startDoctorJob({
+      await startSettingsProbe({
         onDone: result => {
           if (controller.signal.aborted) return;
           if (!result?.ollama) return finish(true);
@@ -485,7 +475,7 @@ export function SettingsDrawer({
         },
         onCancelled: () => finish(),
         onError: () => finish(true),
-      }, { signal: controller.signal }, { provider: 'local', draft: { local_url: draft.local_url } });
+      }, controller.signal, { provider: 'local', draft: { local_url: draft.local_url } });
     } catch { finish(true); }
   };
   const common = { draft, saved: settings, report, update, lang, preset, onRefresh: updateReport,
@@ -507,18 +497,19 @@ export function SettingsDrawer({
   const guidedTabs = schoolTabs.filter(t => t.id === 'teacher' || t.id === 'advanced');
   const current = teacherStatus(settings, doctor, lang, prompt ?? 'reasoning');
   return (
+    <>
+    <DiscardDialog open={open && !!pendingLeave} lang={lang} name="settings"
+      onCancel={() => setPendingLeave(null)}
+      onDiscard={() => { setPendingLeave(null); pendingLeave?.(); }} />
     <VaulDrawerShell open={open} onClose={close} overlayId="settings-drawer" testId="settings-drawer" aboveDialog={!!prompt}
       maxWidthClass="max-w-[720px]" panelClassName="nw-form nw-settings">
-      <Panel<SettingsTab> name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
+      <Panel<SettingsTab> key={formSession} name="settings" title={prompt ? (zh ? '开启 AI 老师' : 'Connect your AI teacher') : (zh ? '设置' : 'Settings')} lang={lang}
         tabs={prompt ? guidedTabs : schoolTabs}
-        active={tab} onTab={value => guard(() => { setTab(value); setExpert('menu'); }, true)} onClose={close} locked={saving}
+        active={tab} subpage={expert} onTab={value => guard(() => { setTab(value); setExpert('menu'); }, true)} onClose={close} locked={saving}
         footer={<>
           {onManual && <button type="button" className="nw-form-button" data-testid="settings-manual-btn"
             disabled={saving} onClick={onManual}>{zh ? '查看完整使用手册' : 'View full manual'}</button>}
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
-          {pendingLeave && <DiscardDialog lang={lang} name="settings"
-            onCancel={() => setPendingLeave(null)}
-            onDiscard={() => { setPendingLeave(null); pendingLeave(); }} />}
           <span role="status" className="nw-form-change">
             {saving ? (zh ? '保存中…' : 'Saving…') : probing ? (zh ? '检测中…' : 'Detecting…')
               : dirty ? (zh ? '尚未保存' : 'Unsaved changes') : ''}
@@ -544,7 +535,7 @@ export function SettingsDrawer({
             <EffectiveRoutes summary={summary} zh={zh} />
             <TeacherSetup lang={lang} settings={settings} report={doctor} disabled={disabled || dirty}
               onRescan={rescan} scanning={!!probing}
-              onConfigured={configured} onVerified={verified} onConnection={handleConnection} onSavingChange={setSaving}
+              onConfigured={configured} onConnection={handleConnection} onSavingChange={setSaving}
               onRoles={() => jump('roles')} onAdvanced={() => jump('connections')} onLocalGuide={() => jump('local')} />
           </>}
           {tab === 'privacy' && <>
@@ -629,5 +620,6 @@ export function SettingsDrawer({
         </fieldset>
       </Panel>
     </VaulDrawerShell>
+    </>
   );
 }

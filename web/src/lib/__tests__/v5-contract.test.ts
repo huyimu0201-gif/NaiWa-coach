@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { ApiError, MockSaveQueue } from '../api';
+import { ApiError } from '../api';
+import { MockSaveQueue } from '../examDrafts';
 import {
   detectSectionTone,
   formatNumberParts,

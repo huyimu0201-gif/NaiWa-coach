@@ -43,9 +43,9 @@ export function usePicture(src: string | Blob | undefined) {
 
 // The picture and every occluder are painted together in one Konva layer.
 // The uncovered original never appears as a standalone DOM image.
-export function Board({ image, width, height, masks, mode, target, revealed = false, editing = false, draft }: {
+export function Board({ image, width, height, masks, mode, target, revealed = false, editing = false }: {
   image: HTMLImageElement; width: number; height: number; masks: StudyBox[];
-  mode: 'all' | 'one' | 'excerpt'; target: number; revealed?: boolean; editing?: boolean; draft?: StudyBox | null;
+  mode: 'all' | 'one' | 'excerpt'; target: number; revealed?: boolean; editing?: boolean;
 }) {
   const coords = (box: StudyBox) => {
     const x = Math.floor(box.x * width), y = Math.floor(box.y * height);
@@ -89,7 +89,6 @@ export function Board({ image, width, height, masks, mode, target, revealed = fa
           return <Text key={i} {...rect} text={label} fontSize={size} fontStyle="bold"
             fontFamily="system-ui" fill="#fff" align="center" verticalAlign="middle" />;
         })}
-        {draft && <Rect {...coords(draft)} fill="#19876535" stroke="#03694f" dash={[6, 4]} strokeWidth={2} />}
       </Layer>
     </Stage>
   );

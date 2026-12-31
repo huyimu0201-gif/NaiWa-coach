@@ -8,6 +8,7 @@ import { ApiError, downloadCoursePackage, studyApi } from '@/lib/api';
 import type { BackupHealth, CourseDeletion, CourseInfo, Lang, LocalSnapshot } from '@/lib/types';
 import { validateNewName, type LibraryChange } from '@/lib/libraryState';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
+import { useStepMotion } from '@/lib/prismMotion';
 import { CourseCover, libraryCoverSources } from '@/components/CourseCover';
 import { MaterialPicker } from '@/components/MaterialPicker';
 import { CatalogWindow } from '@/components/CatalogWindow';
@@ -77,7 +78,7 @@ function CourseEdit({ edit, names, lang, onCancel, onSave }: {
   const label = rename ? (zh ? '新课程名' : 'New course name')
     : (zh ? '输入完整课名「' + edit.name + '」以删除' : 'Type “' + edit.name + '” to delete');
   return (
-    <form className="nw-edit" onSubmit={submit} onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}>
+    <form className="nw-edit nw-swap-in" onSubmit={submit} onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}>
       <label>
         <strong>{label}</strong>
         <input autoFocus className="nw-input" data-testid="course-confirm-input" value={value}
@@ -234,6 +235,7 @@ export function LibraryView({
     ['backups', History, zh ? '时间机器' : 'Time machine', health?.snapshots.length],
     ['trash', Trash2, zh ? '回收站' : 'Trash', trash.length],
   ] as const;
+  const section = useStepMotion<HTMLFieldSetElement>(tabs.findIndex(([id]) => id === tab), 'auto');
   const labels = {
     undo: zh ? '恢复前撤销点' : 'Pre-restore', manual: zh ? '手动快照' : 'Manual', daily: zh ? '每日备份' : 'Daily',
   };
@@ -280,16 +282,16 @@ export function LibraryView({
       <div className="nw-tabs" role="group" aria-label={zh ? '管理范围' : 'Library sections'}>
         {tabs.map(([id, Icon, label, count]) => (
           <button key={id} data-testid={'library-' + id} disabled={busy} aria-pressed={tab === id} onClick={() => changeTab(id)}>
-            <Icon />{label}{count != null && <span>{count}</span>}
+            <Icon />{label}{count != null && <span key={count} className="tabular-nums nw-swap-in">{count}</span>}
           </button>
         ))}
       </div>
       <div aria-live="polite">
         {busy && <p className="nw-notice" role="status"><Loader2 className="animate-spin" />{zh ? '正在更新学习库，请稍候…' : 'Updating the library…'}</p>}
-        {notice && <p className="nw-notice good"><Check />{notice}</p>}
+        {notice && <p className="nw-notice good"><Check className="nw-state-icon" />{notice}</p>}
         {error && <p className="nw-notice danger" role="alert">{error}</p>}
       </div>
-      <fieldset disabled={busy} className="nw-library-body" aria-busy={busy}>
+      <fieldset ref={section} disabled={busy} className="nw-library-body" aria-busy={busy}>
         {lastDelete && <div className="nw-notice">
           <span>{lastDelete.course}{zh ? ' 已移入回收站。' : ' moved to trash.'}</span>
           <button className="nw-btn" data-testid="course-undo-now" onClick={() => recover(lastDelete)}><Undo2 />{zh ? '撤销删除' : 'Undo deletion'}</button>
@@ -352,7 +354,7 @@ export function LibraryView({
                       aria-expanded={expandedCourse === c.name}
                       onClick={() => setExpandedCourse(prev => prev === c.name ? null : c.name)}
                     >
-                      <ChevronDown className={expandedCourse === c.name ? 'rotate-180' : ''} />
+                      <ChevronDown />
                       {zh ? '详情与课程包' : 'Details & .naiwa'}
                     </button>
                     <button className="nw-icon nw-course-rename" data-testid="course-rename"
@@ -371,7 +373,7 @@ export function LibraryView({
                   </div>
                 </div>
                 {expandedCourse === c.name && (
-                  <div className="nw-course-details" data-testid="course-detail-drawer">
+                  <div className="nw-course-details nw-swap-in" data-testid="course-detail-drawer">
                     {archived
                       ? <p className="nw-help">{zh ? '归档期间仍可查资料、看图谱或导出。取消归档后可以继续学习、考试和追加资料。'
                         : 'Search, maps and export remain available. Unarchive to resume lessons, exams and imports.'}</p>
@@ -403,17 +405,18 @@ export function LibraryView({
         </>}
         {tab === 'backups' && <>
           <section className="nw-sheet nw-backup-summary" data-testid="backup-health">
-            {health?.healthy ? <ShieldCheck /> : health ? <ShieldAlert /> : <DatabaseBackup />}
+            {health?.checking ? <Loader2 className="animate-spin" /> : health?.healthy ? <ShieldCheck /> : health ? <ShieldAlert /> : <DatabaseBackup />}
             <div>
-              <h2>{!health ? (zh ? '备份状态待确认' : 'Backup status unknown') : health.healthy
+              <h2 aria-live="polite">{health?.checking ? (zh ? '正在校验今日备份' : 'Checking today’s backup')
+                : !health ? (zh ? '备份状态待确认' : 'Backup status unknown') : health.healthy
                 ? (zh ? '每日备份正常' : 'Daily backup healthy') : (zh ? '每日备份异常' : 'Daily backup needs attention')}</h2>
               <p>{zh ? '最近每日备份' : 'Latest daily'} {health?.latest_daily ?? '—'} · {zh ? '最近检查' : 'Last attempt'} {timeLabel(health?.last_attempt_at ?? null, lang)}</p>
               {health?.error_code && <p className="nw-error" role="alert">{health.error_code} · {zh
                 ? '可先创建手动快照。重试备份时，损坏的原件会移至 backups/quarantine，再另存并校验新备份。'
                 : 'You can create a manual snapshot first. Retry moves damaged originals to backups/quarantine, then saves and verifies a new backup.'}</p>}
             </div>
-            <button className="nw-btn" data-testid="backup-retry" disabled={loading} onClick={() => void perform(() => reload(true))}>
-              <RefreshCw />{health?.healthy ? (zh ? '新建并校验备份' : 'Back up and verify') : (zh ? '重试备份' : 'Retry backup')}</button>
+            <button className="nw-btn" data-testid="backup-retry" disabled={loading || health?.checking} onClick={() => void perform(() => reload(true))}>
+              <RefreshCw />{health?.checking ? (zh ? '校验中' : 'Checking') : health?.healthy ? (zh ? '新建并校验备份' : 'Back up and verify') : (zh ? '重试备份' : 'Retry backup')}</button>
           </section>
           <p className="nw-help">{zh ? '本机保留今天和前 6 个自然日的快照。建议另存一份便携备份到其他磁盘。' : 'Snapshots cover today and the previous six calendar days. Save a ZIP on a separate disk as well.'}</p>
           <div className="nw-sheet">
@@ -425,7 +428,7 @@ export function LibraryView({
                   <strong>{timeLabel(s.created_at, lang)}</strong><span className="nw-chip muted">{labels[s.kind]}</span>
                   <p>{s.bytes < 1048576 ? Math.ceil(s.bytes / 1024) + ' KiB' : (s.bytes / 1048576).toFixed(1) + ' MiB'}</p>
                 </div>
-                <button className="nw-btn" data-testid="snapshot-choose" aria-expanded={s.snapshot_id === selected?.snapshot_id} onClick={() => setSelected(s)}>
+                <button className="nw-btn" data-testid="snapshot-choose" disabled={health?.checking} aria-expanded={s.snapshot_id === selected?.snapshot_id} onClick={() => setSelected(s)}>
                   <History />{zh ? '恢复…' : 'Restore…'}</button>
               </div>
               {s.snapshot_id === selected?.snapshot_id && (
@@ -435,7 +438,7 @@ export function LibraryView({
                   <p>{zh ? '不会改变磁盘原件、模型配置、凭证及回收站。恢复前会自动创建撤销点。' : 'Original files, model settings, credentials and trash are unchanged. A pre-restore checkpoint is saved automatically.'}</p>
                   <div className="nw-actions">
                     <button className="nw-btn" onClick={() => setSelected(null)}>{zh ? '取消' : 'Cancel'}</button>
-                    <button className="nw-btn destructive" data-testid="snapshot-confirm" onClick={() => restore(s.snapshot_id)}>{zh ? '确认恢复整个学习库' : 'Restore all courses'}</button>
+                    <button className="nw-btn destructive" data-testid="snapshot-confirm" disabled={health?.checking} onClick={() => restore(s.snapshot_id)}>{zh ? '确认恢复整个学习库' : 'Restore all courses'}</button>
                   </div>
                 </section>
               )}

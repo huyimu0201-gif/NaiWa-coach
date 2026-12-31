@@ -7,6 +7,7 @@ import {
   deriveTeacherConnection,
   describeConnectionStates,
   detectedModels,
+  effectiveRouteFingerprint,
   localProviders,
   providerInfo,
   toolName,
@@ -34,14 +35,13 @@ type Props = {
   onLocalGuide: () => void;
   onRoles?: () => void;
   onSavingChange?: (saving: boolean) => void;
-  onVerified?: (provider: string) => void;
   onConnection?: (connection: TeacherConnection) => void;
   onRescan?: () => Promise<void>;
   scanning?: boolean;
 };
 
 export function TeacherSetup({
-  settings, report, lang, disabled, onConfigured, onAdvanced, onLocalGuide, onRoles, onSavingChange, onVerified,
+  settings, report, lang, disabled, onConfigured, onAdvanced, onLocalGuide, onRoles, onSavingChange,
   onConnection, onRescan, scanning,
 }: Props) {
   const zh = lang === 'zh';
@@ -73,24 +73,19 @@ export function TeacherSetup({
   const [saveError, setSaveError] = useState<unknown>(null);
   const summary = useRef<HTMLElement>(null);
   const locked = disabled || saving;
-  const [liveConn, setLiveConn] = useState<TeacherConnection | null>(null);
-  const connection = deriveTeacherConnection(settings, report, 'reasoning', liveConn ?? settings.connection ?? null);
+  const connection = deriveTeacherConnection(settings, report);
   const dimensions = connection && connection.provider !== 'offline' ? describeConnectionStates(connection, lang) : [];
   const ready = teacher.ready;
-  const login = providerInfo(report, teacher.provider)?.auth_status === 'unauthenticated'
-    || connection?.last_error === 'not_signed_in';
+  const login = connection?.last_error === 'not_signed_in';
+  const localDraft = { ...settings, ...effort.draft };
+  const localReady = ready && effectiveRouteFingerprint(localDraft, 'core') === effectiveRouteFingerprint(settings, 'reasoning');
 
+  const savedCore = effectiveRouteFingerprint(settings, 'core');
   useEffect(() => {
     setModel(null);
     setSelection(settings.core);
     setSaveError(null);
-    setLiveConn(null);
-  }, [settings]);
-
-  const handleConnectionUpdate = (conn: TeacherConnection) => {
-    setLiveConn(conn);
-    onConnection?.(conn);
-  };
+  }, [settings.core, savedCore]);
 
   function savingChange(next: boolean) {
     setSaving(next);
@@ -163,8 +158,8 @@ export function TeacherSetup({
         {teacher.configured && (
           <div className="nw-teacher-test">
             <ConnectionActions lang={lang} draft={settings} role="reasoning" testId="test-teacher"
-              label={zh ? '测试已保存的老师' : 'Test saved teacher'} onVerified={onVerified}
-              onConnection={handleConnectionUpdate} disabled={locked} />
+              label={zh ? '测试已保存的老师' : 'Test saved teacher'}
+              onConnection={onConnection} disabled={locked} />
             <small>{zh ? '只发一句测试消息，不带课件。服务商可能收费。'
               : 'Sends a short test message without course files. Fees may apply.'}</small>
           </div>
@@ -219,7 +214,7 @@ export function TeacherSetup({
                   onClick={() => { setSelection(provider); setModel(null); setSaveError(null); }}>
                   {provider === local && <Check size={14} aria-hidden />}{toolName(provider, lang)}
                   <small className="nw-tool-status" data-found="true">
-                    {providerInfo(report, provider)?.verified ? (zh ? '已验证' : 'Verified') : (zh ? '已安装' : 'Installed')}
+                    {provider === local && localReady ? (zh ? '已验证' : 'Verified') : (zh ? '已安装' : 'Installed')}
                   </small>
                 </button>
               ))}
@@ -229,8 +224,7 @@ export function TeacherSetup({
               testId="teacher-device-model" value={value} onChange={next => setModel({ provider: local, value: next })}
               disabled={locked} />
             <ConnectionActions lang={lang} testId="teacher-device-test" disabled={locked} role="core"
-              draft={{ ...settings, ...effort.draft }}
-              onConnection={handleConnectionUpdate}
+              draft={localDraft}
               onRefresh={entry => setRefreshed(prev => ({ ...prev, [sourceKey]: entry }))} />
             {local === 'local' && !defaultModel && <p className="nw-form-note">
               {zh ? '尚未检测到对话模型。请先安装一款对话模型，再刷新列表。'
@@ -262,7 +256,7 @@ export function TeacherSetup({
         </section>
       ) : (
         <ProviderQuickSetup settings={settings} report={report} lang={lang} disabled={locked}
-          onConfigured={configured} onConnection={handleConnectionUpdate} onSavingChange={savingChange} />
+          onConfigured={configured} onSavingChange={savingChange} />
       )}
       <button type="button" className="nw-form-button plain" disabled={locked} onClick={onAdvanced}
         data-testid="teacher-manual">

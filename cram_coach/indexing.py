@@ -268,8 +268,13 @@ def _groups(db, course, items, progress):
     return result
 
 
-def _publish(db, course, groups, directory):
+def _publish(db, course, groups, directory, revision):
+    from . import index_scope, sprint
+
     db.execute("BEGIN IMMEDIATE")
+    sprint.guard(db, course, "index", {})
+    if index_scope._version(db, course) != revision:
+        raise ValueError("Sources changed while indexing")
     existing = {}
     names = {}
     for r in db.execute(
@@ -397,6 +402,9 @@ def build(
         from .course_compiler import compile_course
 
         return compile_course(db, None, course, {}, progress, cancel or Event(), local=True)
+    from . import index_scope
+
+    revision = index_scope._version(db, course)
     progress("map", 0, 0, "")
     # Only page ids and compact map output survive the batch boundary.
     items = []
@@ -462,7 +470,7 @@ def build(
     )
     progress("reduce", len(items), len(items), "")
     progress("publish", 0, 1, "")
-    n = _publish(db, course, groups, directory)
+    n = _publish(db, course, groups, directory, revision)
     result = dict(
         mode=mode,
         pages=len(items),
@@ -477,19 +485,36 @@ def build(
     return result
 
 
-def tree(db, course):
+def tree(db, course, *, validate=None):
     exam, mode = db.execute(
         "SELECT exam,study_mode FROM courses WHERE name=?", (course,)
     ).fetchone()
     days = priority.exam_days(exam)
     emergency = days is not None and 0 <= days <= 3
     return course_cache.snapshot(
-        db, course, "tree", (emergency,), lambda: _tree(db, course, emergency, mode)
+        db, course, "tree", (emergency,), lambda: _tree(db, course, emergency, mode), validate=validate
     )
 
 
+def progression(db, course):
+    """Flatten the chapter/section order without ever materializing page lists."""
+    exam, mode = db.execute("SELECT exam,study_mode FROM courses WHERE name=?", (course,)).fetchone()
+    days = priority.exam_days(exam)
+    emergency = days is not None and 0 <= days <= 3
+
+    def compute():
+        from .classroom import ordered
+        chapters = {}
+        for node in outline.navigation(db, course, emergency, mode):
+            sections = chapters.setdefault(node["chapter"], {})
+            sections.setdefault(node["section"] or node["chapter"], []).append(node)
+        flat = [n for chapter in chapters.values() for section in chapter.values() for n in section]
+        return [n["id"] for n in ordered(db, course, flat)]
+
+    return course_cache.snapshot(db, course, "progression", (emergency, mode), compute)
+
+
 def _tree(db, course, emergency, mode):
-    from .classroom import ordered
     # Navigation needs ordered IDs and headings, not placement, quiz
     # reservations, verification state or chapter coverage.
     chapters = {}
@@ -502,7 +527,7 @@ def _tree(db, course, emergency, mode):
         (course,),
     ):
         mapped[cid].append(pid)
-    for node in ordered(db, course, outline.schedule(outline._nodes(db, course), emergency, mode)):
+    for node in outline.navigation(db, course, emergency, mode):
         sections = chapters.setdefault(node["chapter"], {})
         concepts = sections.setdefault(node["section"] or node["chapter"], [])
         concepts.append(

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GraphTrace } from '@/components/GraphTrace';
 import { GraphIndex } from '@/components/GraphIndex';
 import { labels, type StudyGraph, type TracePlan } from '@/lib/graphTrace';
@@ -619,11 +619,11 @@ export function GraphView({
     onStateChange?.({ mode: next, nodeId: next === 'mindmap' ? canvasFocus : effectiveDagFocus });
   };
 
-  const open = (conceptId: number) => {
+  const open = useCallback((conceptId: number) => {
     warmOverlay('nodeDigest');
     const evergreen = !!graph?.nodes.find((n) => n.id === conceptId)?.evergreen;
     ui.panel.set({ kind: 'nodeDigest', course, conceptId, evergreen });
-  };
+  }, [graph, course, ui.panel]);
 
   useEffect(() => {
     let current = true;

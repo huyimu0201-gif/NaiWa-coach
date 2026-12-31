@@ -83,7 +83,7 @@ class _Connection(sqlite3.Connection):
         return result
 
 
-def connect(data=DEFAULT, *, check_same_thread=True):
+def connect(data=DEFAULT, *, check_same_thread=True, defer_verification=None):
     data = Path(data).expanduser().resolve()
     path = data / "study.sqlite"
     if data not in _migrated or not data.is_dir():
@@ -111,6 +111,9 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         not db.execute("SELECT 1 FROM pragma_table_info('review_logs') WHERE name='event_order'").fetchone()
                         or version < VERSION
                         or not _has_lifecycle(db)
+                        or not db.execute(
+                            "SELECT 1 FROM pragma_table_info('course_revisions') WHERE name='source_token'"
+                        ).fetchone()
                         or db.execute(
                             """SELECT count(*) FROM pragma_table_info('courses')
                                WHERE name IN ('remaining_hours','intake_prompt_day')"""
@@ -122,10 +125,10 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                             """SELECT count(*) FROM sqlite_master
                                WHERE (type='table' AND name IN ('course_trash','srs_parameters','page_fts','card_anchors','mobile_scopes',
                                    'package_sources','package_links','package_errata','scan_drafts','verification_trials','question_views','learning_state','error_causes','outline_positions','tutor_drafts',
-                                   'study_feedback','legal_cache','course_revisions','learning_events','mastery_holds','lens_trash','concept_lineage','outline_undo','index_receipts','private_page_text','logic_canvas_cache','outline_sources'))
+                                   'study_feedback','legal_cache','course_revisions','learning_events','mastery_holds','lens_trash','concept_lineage','outline_undo','index_receipts','private_page_text','logic_canvas_cache','outline_sources','page_signals'))
                                   OR (type='view' AND name='visible_card_anchors')
                                   OR (type='index' AND name IN ('t0_events_by_question','placement_by_course','questions_by_source'))"""
-                        ).fetchone()[0] != 31
+                        ).fetchone()[0] != 32
                     ):
                         with db:
                             db.execute("BEGIN IMMEDIATE")
@@ -134,7 +137,7 @@ def connect(data=DEFAULT, *, check_same_thread=True):
                         _migrated.pop(next(iter(_migrated)))
                     _migrated[data] = identity
         if time_machine.due(data, today):
-            daily_backup(db, data, today)
+            daily_backup(db, data, today, defer=defer_verification)
         for pragma in (
             "synchronous=NORMAL",
             "temp_store=MEMORY",
@@ -158,12 +161,20 @@ class ConnectionPool:
         self._idle = []
 
     @contextmanager
-    def lease(self):
+    def lease(self, *, defer_verification=None, reuse_only=False):
         operations.trace("lease_requested")
         with self._lock:
-            db = self._idle.pop() if self._idle else None
+            if reuse_only:
+                # Borrow a slot without creating one. Ordinary leases can still
+                # claim its place if demand rises before the read returns.
+                db = self._idle[-1] if self._idle else None
+                if db is not None:
+                    self._idle.pop()
+                    self._idle.insert(0, None)
+            else:
+                db = self._idle.pop() if self._idle else None
         if db is None:
-            db = connect(self.data, check_same_thread=False)
+            db = connect(self.data, check_same_thread=False, defer_verification=defer_verification)
         try:
             # A long-running server can reuse the same connection across midnight.
             today = date.today()
@@ -174,22 +185,31 @@ class ConnectionPool:
         finally:
             operations.trace("lease_returned")
             # Defensive rollback also ends any read snapshot before handoff.
+            clean = False
             try:
                 db.rollback()
-                with self._lock:
-                    if len(self._idle) < self.capacity:
-                        self._idle.append(db)
-                        db = None
+                clean = True
             finally:
-                if db is not None:
-                    db.close()
+                try:
+                    with self._lock:
+                        # Even a failed rollback must release a borrowed slot.
+                        if reuse_only and self._idle and self._idle[0] is None:
+                            self._idle.pop(0)
+                            reuse_only = False
+                        if clean and not reuse_only and len(self._idle) < self.capacity:
+                            self._idle.append(db)
+                            db = None
+                finally:
+                    if db is not None:
+                        db.close()
 
     def close(self):
         with self._lock:
             self.capacity = 0
             idle, self._idle = self._idle, []
         for db in idle:
-            db.close()
+            if db is not None:
+                db.close()
 
 
 def apply_schema(db, schema):

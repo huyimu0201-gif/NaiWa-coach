@@ -3,6 +3,7 @@
 
 import React from 'react';
 import ReactDOM from 'react-dom';
+import { motionDuration, useMotionTier } from '@/lib/prismMotion';
 
 import { CloseIcon, getAsset, Loader } from './assets';
 import { useIsDocumentHidden } from './hooks';
@@ -39,9 +40,6 @@ const GAP = 14;
 
 // Threshold to dismiss a toast
 const SWIPE_THRESHOLD = 45;
-
-// Equal to exit animation duration
-const TIME_BEFORE_UNMOUNT = 200;
 
 function cn(...classes: (string | undefined)[]) {
   return classes.filter(Boolean).join(' ');
@@ -90,7 +88,7 @@ const Toast = (props: ToastProps) => {
     icons,
     closeButtonAriaLabel = 'Close toast',
   } = props;
-  const [swipeDirection, setSwipeDirection] = React.useState<'x' | 'y' | null>(null);
+  const axis = React.useRef<'x' | 'y' | null>(null);
   const [swipeOutDirection, setSwipeOutDirection] = React.useState<'left' | 'right' | 'up' | 'down' | null>(null);
   const [mounted, setMounted] = React.useState(false);
   const [removed, setRemoved] = React.useState(false);
@@ -190,6 +188,7 @@ const Toast = (props: ToastProps) => {
     });
   }, [mounted, toast.title, toast.description, setHeights, toast.id, toast.jsx, toast.action, toast.cancel]);
 
+  const tier = useMotionTier();
   const deleteToast = React.useCallback(() => {
     // Save the offset for the exit swipe animation
     setRemoved(true);
@@ -198,8 +197,8 @@ const Toast = (props: ToastProps) => {
 
     setTimeout(() => {
       removeToast(toast);
-    }, TIME_BEFORE_UNMOUNT);
-  }, [toast, removeToast, setHeights, offset]);
+    }, motionDuration('exit', tier));
+  }, [toast, removeToast, setHeights, offset, tier]);
 
   React.useEffect(() => {
     if ((toast.promise && toastType === 'loading') || toast.duration === Infinity || toast.type === 'loading') return;
@@ -263,6 +262,16 @@ const Toast = (props: ToastProps) => {
     return <Loader className={cn(classNames?.loader, toast?.classNames?.loader)} visible={toastType === 'loading'} />;
   }
 
+  function resetSwipe() {
+    if (!pointerStartRef.current) return;
+    pointerStartRef.current = null;
+    axis.current = null;
+    toastRef.current?.style.setProperty('--swipe-amount-x', '0px');
+    toastRef.current?.style.setProperty('--swipe-amount-y', '0px');
+    setIsSwiped(false);
+    setSwiping(false);
+  }
+
   const icon = toast.icon || icons?.[toastType] || getAsset(toastType);
 
   return (
@@ -308,26 +317,22 @@ const Toast = (props: ToastProps) => {
           ...toast.style,
         } as React.CSSProperties
       }
-      onDragEnd={() => {
-        setSwiping(false);
-        setSwipeDirection(null);
-        pointerStartRef.current = null;
-      }}
+      onDragEnd={resetSwipe}
+      onPointerCancel={resetSwipe}
+      onLostPointerCapture={resetSwipe}
       onPointerDown={(event) => {
-        if (event.button === 2) return; // Return early on right click
-        if (disabled || !dismissible) return;
+        if (event.button !== 0 || !event.isPrimary || disabled || !dismissible || swipeOut) return;
+        if ((event.target as Element).closest('button, a, input')) return;
         dragStartTime.current = new Date();
         setOffsetBeforeRemove(offset.current);
         // Ensure we maintain correct pointer capture even when going outside of the toast (e.g. when swiping)
-        (event.target as HTMLElement).setPointerCapture(event.pointerId);
-        if ((event.target as HTMLElement).tagName === 'BUTTON') return;
+        event.currentTarget.setPointerCapture(event.pointerId);
         setSwiping(true);
         pointerStartRef.current = { x: event.clientX, y: event.clientY };
       }}
-      onPointerUp={() => {
-        if (swipeOut || !dismissible) return;
-
-        pointerStartRef.current = null;
+      onPointerUp={event => {
+        if (!event.isPrimary || !pointerStartRef.current || swipeOut || !dismissible) return;
+        const swipeDirection = axis.current;
         const swipeAmountX = Number(
           toastRef.current?.style.getPropertyValue('--swipe-amount-x').replace('px', '') || 0,
         );
@@ -337,7 +342,7 @@ const Toast = (props: ToastProps) => {
         const timeTaken = new Date().getTime() - dragStartTime.current?.getTime();
 
         const swipeAmount = swipeDirection === 'x' ? swipeAmountX : swipeAmountY;
-        const velocity = Math.abs(swipeAmount) / timeTaken;
+        const velocity = Math.abs(swipeAmount) / Math.max(timeTaken, 1);
 
         // Movement towards a direction that isn't allowed is dampened, not blocked, so a fast
         // flick can still pass the velocity check. Only dismiss if the direction is allowed.
@@ -357,20 +362,16 @@ const Toast = (props: ToastProps) => {
             setSwipeOutDirection(swipeAmountY > 0 ? 'down' : 'up');
           }
 
+          pointerStartRef.current = null;
           deleteToast();
           setSwipeOut(true);
 
           return;
-        } else {
-          toastRef.current?.style.setProperty('--swipe-amount-x', `0px`);
-          toastRef.current?.style.setProperty('--swipe-amount-y', `0px`);
         }
-        setIsSwiped(false);
-        setSwiping(false);
-        setSwipeDirection(null);
+        resetSwipe();
       }}
       onPointerMove={(event) => {
-        if (!pointerStartRef.current || !dismissible) return;
+        if (!event.isPrimary || !pointerStartRef.current || !dismissible) return;
 
         const isHighlighted = window.getSelection()?.toString().length > 0;
         if (isHighlighted) return;
@@ -379,11 +380,12 @@ const Toast = (props: ToastProps) => {
         const xDelta = event.clientX - pointerStartRef.current.x;
 
         // Determine swipe direction if not already locked
-        if (!swipeDirection && (Math.abs(xDelta) > 1 || Math.abs(yDelta) > 1)) {
-          setSwipeDirection(Math.abs(xDelta) > Math.abs(yDelta) ? 'x' : 'y');
+        if (!axis.current && (Math.abs(xDelta) > 1 || Math.abs(yDelta) > 1)) {
+          axis.current = Math.abs(xDelta) > Math.abs(yDelta) ? 'x' : 'y';
         }
 
-        let swipeAmount = { x: 0, y: 0 };
+        const swipeDirection = axis.current;
+        const swipeAmount = { x: 0, y: 0 };
 
         const getDampening = (delta: number) => {
           const factor = Math.abs(delta) / 20;
@@ -856,6 +858,8 @@ const Toaster = React.forwardRef<HTMLElement, ToasterProps>(function Toaster(pro
               setInteracting(true);
             }}
             onPointerUp={() => setInteracting(false)}
+            onPointerCancel={() => setInteracting(false)}
+            onLostPointerCapture={() => setInteracting(false)}
           >
             {filteredToasts
               .filter((toast) => (!toast.position && index === 0) || toast.position === position)

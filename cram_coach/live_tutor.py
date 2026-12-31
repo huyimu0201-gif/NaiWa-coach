@@ -6,8 +6,10 @@ the checkpoint, private reference, validated rubric and progress transaction.
 
 import json
 import re
+from collections import OrderedDict
 from hashlib import sha256
 from itertools import chain
+from threading import Lock
 
 from . import (
     adaptive_checks as adaptive,
@@ -699,24 +701,23 @@ def _material(db, node, depth, lesson, step, previous, intent, message, args):
             stem=check["stem"],
             options=check["options"],
         ),
-        previous=[
-            dict(role=t["role"], text=t["content"])
-            for t in previous
-            if conversation.prompt_turn(t, parent_turn_id=parent)
-        ],
+        previous=[],
         student=message,
         on_check=args.get("on_check") is True,
         attempts=lesson["attempts"],
         language="English" if args.get("lang", lesson.get("language")) == "en" else "中文",
         request=intent,
     )
-    if parent:
-        turn = next(t for t in previous if t["id"] == parent)
-        if conversation.prompt_turn(turn, parent_turn_id=parent):
+    for turn in previous:
+        if not conversation.prompt_turn(turn, parent_turn_id=parent):
+            continue
+        if parent and turn["id"] == parent:
             material["parent_text"] = turn["content"]
+            material["_parent_index"] = len(material["previous"])
+        material["previous"].append(dict(role=turn["role"], text=turn["content"]))
     if intent == "ask" and (args.get("file_id") is not None or args.get("page_id") is not None):
         material.update(previous=[], recent_mistakes=[])
-        for key in ("current_check", "check_page_id", "parent_text"):
+        for key in ("current_check", "check_page_id", "parent_text", "_parent_index"):
             material.pop(key, None)
     if intent in FOLLOWUPS:
         if lesson.get("no_match"):
@@ -756,6 +757,7 @@ def _fit(material, limit):
         return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
     history = material.pop("previous")
+    parent_index = material.pop("_parent_index", None)
     related = material.get("related_questions", [])
     if related:
         material["related_questions"] = []
@@ -788,6 +790,19 @@ def _fit(material, limit):
     if excess > 0:
         return False
     room = -excess
+    if parent_index is not None:
+        # Preserve the normal conversation order whenever it fits. Only under
+        # pressure let the protected parent_text replace its exact history row.
+        remaining = room
+        for row in reversed(history):
+            remaining -= size(row) + 1
+            if remaining < 0:
+                history.pop(parent_index)
+                break
+        else:
+            material["previous"] = history
+            room = remaining
+            history = []
     for row in reversed(history):
         cost = size(row) + 1
         if cost > room:
@@ -803,7 +818,8 @@ def _fit(material, limit):
             break
         material["previous"].append(row)
         room -= cost
-    material["previous"].reverse()
+    if history:
+        material["previous"].reverse()
     for question in related:
         cost = size(question) + 1
         if cost > room:
@@ -891,6 +907,37 @@ def _speak(db, data, course, timezone, material, mode, fallback, cancel, delta, 
     return text, provider, response.get("warning", "")
 
 
+# A newer selection may reuse an existing lesson without a database write.
+# The revision check alone cannot detect that switch while _plan is running.
+_selections = OrderedDict()
+_selection_lock = Lock()
+
+
+def _selection(data, args, revision, *, preview=False):
+    tab, seq = args.get("selection_tab"), args.get("selection_seq")
+    if (not isinstance(tab, str) or not 1 <= len(tab) <= 64
+            or type(seq) is not int or not 0 < seq < 2**53 or not revision):
+        raise ValueError("Invalid classroom selection")
+    key = (data, tab)
+    token = sha256(revision[0] + f"{args['id']}:{seq}".encode()).hexdigest()
+    with _selection_lock:
+        current = _selections.get(key)
+        if preview:
+            if current and seq <= current[0]:
+                raise ValueError("Stale classroom selection")
+            _selections[key] = (seq, token)
+            _selections.move_to_end(key)
+            if len(_selections) > 256:
+                _selections.popitem(last=False)
+        elif current != (seq, token) or token != args["open_token"]:
+            raise ValueError("Stale classroom selection")
+        elif args.get("withdraw_open") is True:
+            # Leaving the classroom may not trigger another selection. Keep
+            # the sequence high-water mark so a late preview cannot reopen it.
+            _selections[key] = (seq, None)
+    return token
+
+
 def _open(db, data, course, args, cancel):
     for _ in range(3):
         if cancel.is_set():
@@ -913,6 +960,15 @@ def _open_snapshot(db, data, course, args, cancel):
         study_cards.check_scope(db, course, args)
     version_sql = "SELECT token FROM course_revisions WHERE course=?"
     version = db.execute(version_sql, (course,)).fetchone()
+    preview = args.get("preview") is True
+    if preview or "open_token" in args:
+        if args.get("offline") is not True or (preview and "open_token" in args):
+            raise ValueError("Invalid classroom selection")
+        if not preview:
+            study_cards.check_scope(db, course, args)
+        token = _selection(data, args, version, preview=preview)
+        if not preview and args.get("withdraw_open") is True:
+            return dict(withdrawn=True)
     mode = study_settings.get(db, course)["study_mode"]
     row = db.execute(
         """SELECT id FROM tutor_sessions WHERE course=? AND concept_id=? AND mode='interactive'
@@ -928,6 +984,8 @@ def _open_snapshot(db, data, course, args, cancel):
         except LookupError:
             # The same concept may now refer to a new edition after a sync.
             pass
+    if preview:
+        return dict(open_token=token, scope_id=study_cards.scope(db, course))
     pool = verification.teaching_pool(db, course)
     lesson = _plan(db, data, course, args, pool=pool)
     if lesson is None:
@@ -942,7 +1000,11 @@ def _open_snapshot(db, data, course, args, cancel):
     # meanwhile. Recheck this course only, including reserved-question state.
     db.execute("BEGIN IMMEDIATE")
     sprint.guard(db, course, "tutor_live", args)
-    if version != db.execute(version_sql, (course,)).fetchone():
+    current = db.execute(version_sql, (course,)).fetchone()
+    if "open_token" in args:
+        study_cards.check_scope(db, course, args)
+        _selection(data, args, current)
+    if version != current:
         db.rollback()
         return None
     verification.expose(db, course, (c["stem"] for c in lesson["checks"]))

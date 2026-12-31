@@ -1,3 +1,4 @@
+import { isMotionReduced } from '@/lib/prismMotion';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Download, FileText, Play, RefreshCw, X } from 'lucide-react';
 import { apiPost, triggerBlobDownload } from '@/lib/api';
@@ -158,7 +159,7 @@ export default function AudioBrief({ course, scope, conceptId, conceptTitle, lan
   }, [course, scope, conceptId, lang, source, retry]);
 
   useEffect(() => {
-    rootRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    rootRef.current?.scrollIntoView({ block: 'nearest', behavior: isMotionReduced() ? 'instant' : 'smooth' });
   }, [course, conceptId]);
 
   function request(next: Source) {

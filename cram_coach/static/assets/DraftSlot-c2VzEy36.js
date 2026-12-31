@@ -1,1 +1,0 @@
-import{r as e}from"./react-vendor-3UKmxoTM.js";import{a2 as o,f as a}from"./index-B-QIdIyO.js";function u(r){const[t]=e.useState(()=>o(r));return[t,t.set]}function s({store:r,children:t}){return t(a(r))}const c=e.memo(s);export{c as D,u};

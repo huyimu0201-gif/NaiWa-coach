@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { cubicBezier } from 'motion';
 import {
   Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow,
   useStore as useFlowStore, type Node, type NodeProps, type Edge, type EdgeProps,
@@ -14,6 +15,7 @@ import {
   weights, type CanvasFilter,
 } from '@/lib/logicCanvas';
 import { useOverlayLayer } from '@/lib/overlayStack';
+import { motionDuration, motionTiming, useMotionTier } from '@/lib/prismMotion';
 import { useTeacher } from '@/lib/teacher';
 import type { TeacherSettingsLike } from '@/lib/teacherSetup';
 import type { useJobController } from '@/lib/useJobController';
@@ -120,6 +122,16 @@ function RelationEdge({ data, sourceX, sourceY, targetX, targetY }: EdgeProps<Li
 const nodeTypes = { topic: TopicCard, chapter: ChapterHeading };
 const edgeTypes = { relation: RelationEdge };
 
+// Only deliberate jumps pan the camera. Pointer input and resize stay direct.
+export function useViewportMotion() {
+  const tier = useMotionTier();
+  return useMemo(() => ({
+    duration: motionDuration('enter', tier),
+    ease: cubicBezier(...motionTiming('enter', tier).ease),
+    interpolate: 'linear' as const,
+  }), [tier]);
+}
+
 // Fit small courses completely. Open a large course at a readable scale,
 // retaining a one-click overview in the flow controls. Never re-fit on focus.
 function InitialViewport({ layout, focus }: { layout: ReturnType<typeof layoutCanvas>; focus: number | null }) {
@@ -130,7 +142,10 @@ function InitialViewport({ layout, focus }: { layout: ReturnType<typeof layoutCa
   current.current = focus;
   useLayoutEffect(() => {
     if (!width || !height || !layout.width) return;
-    const zoom = Math.max(.76, Math.min(1.1, (width - 72) / layout.width, (height - 52) / layout.height));
+    const fit = Math.min(1.1, (width - 72) / layout.width, (height - 52) / layout.height);
+    const leftMargin = (width - layout.width * fit) / 2;
+    const usableHeight = leftMargin < 128 ? height - 48 : height;
+    const zoom = Math.max(.76, Math.min(fit, (usableHeight - 24) / layout.height));
     const topic = current.current != null ? layout.positions.get(current.current) : undefined;
     const offset = (size: number, length: number, center: number) => {
       const extra = size - length * zoom;
@@ -138,7 +153,7 @@ function InitialViewport({ layout, focus }: { layout: ReturnType<typeof layoutCa
     };
     void flow.setViewport({
       x: offset(width, layout.width, (topic?.x ?? 0) + topicWidth / 2),
-      y: offset(height, layout.height, (topic?.y ?? 0) + topicHeight / 2),
+      y: offset(usableHeight, layout.height, (topic?.y ?? 0) + topicHeight / 2),
       zoom,
     });
   }, [layout, width, height, flow]);
@@ -154,7 +169,7 @@ export function LogicFocusCard({ item, canvas, zh, archived, close, learn, follo
   const byId = useMemo(() => new Map(canvas.nodes.map(n => [n.id, n])), [canvas]);
   const related = canvas.edges.filter(e => e.source === item.id || e.target === item.id);
   return (
-    <aside ref={ref} className="nw-logic-focus nowheel" data-left={left} data-testid="logic-focus" aria-label={item.title}>
+    <aside ref={ref} className="nw-logic-focus nowheel nw-swap-in" data-left={left} data-testid="logic-focus" aria-label={item.title}>
       <header>
         <span>{item.chapter} · {weights[item.exam_weight][zh ? 0 : 1]}</span>
         <button type="button" className="nw-icon" aria-label={zh ? '关闭考点卡片' : 'Close topic'} onClick={close}><X /></button>
@@ -197,6 +212,7 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
 } & Pick<LogicCanvasProps, 'focusedId' | 'onFocus' | 'zh' | 'archived'>) {
   const stage = useRef<HTMLDivElement>(null);
   const flow = useReactFlow();
+  const viewportMotion = useViewportMotion();
   const [left, setLeft] = useState(false);
   const selected = filtered.nodes.find(n => n.id === focusedId);
   const focus = selected?.id ?? null;
@@ -206,7 +222,7 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
     // Keep the second click aimed at the same topic, even near a screen edge.
     const rect = stage.current?.getBoundingClientRect();
     const box = button.getBoundingClientRect();
-    setLeft(!!rect && box.left + box.width / 2 > rect.left + rect.width / 2);
+    setLeft(!!rect && box.left + box.width / 2 > rect.left + rect.width / 2 + 12);
     onFocus(id);
   }, [onFocus]);
   const nodes = useMemo<(Topic | Heading)[]>(() => [
@@ -229,7 +245,7 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
   const follow = (id: number) => {
     const point = layout.positions.get(id);
     if (!point) resetFilter();
-    else void flow.setCenter(point.x + topicWidth / 2, point.y + topicHeight / 2, { zoom: flow.getZoom() });
+    else void flow.setCenter(point.x + topicWidth / 2, point.y + topicHeight / 2, { zoom: flow.getZoom(), ...viewportMotion });
     onFocus(id);
   };
   return (
@@ -242,7 +258,7 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
           proOptions={{ hideAttribution: true }}>
           <InitialViewport layout={layout} focus={focus} />
           <Background gap={24} size={1} color="var(--line)" />
-          <Controls showInteractive={false} orientation="horizontal" fitViewOptions={{ padding: .12, maxZoom: 1.1 }} />
+          <Controls showInteractive={false} orientation="horizontal" fitViewOptions={{ padding: .12, maxZoom: 1.1, ...viewportMotion }} />
         </ReactFlow>
       ) : (
         <div className="nw-blank">
@@ -411,7 +427,7 @@ export function LogicCanvas({
     </section>
   );
   return (
-    <div data-testid="graph-mindmap-canvas" className={fullscreen ? 'nw-logic-placeholder' : undefined}>
+    <div data-testid="graph-mindmap-canvas" className="nw-logic-host">
       {fullscreen ? createPortal(content, document.body) : content}
     </div>
   );

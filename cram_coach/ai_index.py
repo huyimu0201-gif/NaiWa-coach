@@ -8,7 +8,7 @@ import re
 from threading import Event
 from time import monotonic
 
-from . import cards, indexing, index_scope, material_tier, operations, outline, providers, structured
+from . import cards, indexing, index_scope, material_tier, operations, outline, providers, sprint, structured
 from .providers.wire import error_code
 
 V5_SCHEMA = """
@@ -158,7 +158,7 @@ def generate_json(data, payload, cancel, instruction, *, details=None):
         response = providers.run(
             data, "index", payload, cancel, instruction=instruction
         )
-    except index_scope.Changed:
+    except (index_scope.Changed, sprint.ExamLocked):
         raise
     except TimeoutError as exc:
         raise _provider_error("Request timeout") from exc
@@ -590,7 +590,7 @@ def _short(db, data, course, args, progress, cancel, scope):
             **{key: final[key] for key in ("id_map", "pending_ids", "undo_id") if key in final},
         )
         operations.publish_index(db, course, result)
-    except index_scope.Changed:
+    except (index_scope.Changed, sprint.ExamLocked):
         db.rollback()
         raise
     except ValueError:

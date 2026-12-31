@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   FileText,
@@ -28,6 +28,7 @@ import {
 import type { Lang, MediaItem, ScanTranscribeResult, StudyBox } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
+import { useStepMotion } from '@/lib/prismMotion';
 import { registerLittleSourceText } from '@/lib/littleSource';
 import type { SourcePage } from './SourceReader';
 import { PrismImageLightbox } from '@/components/ui/PrismPrimitives';
@@ -69,6 +70,31 @@ function bitmapUrl({ data, mime }: NonNullable<SourceReply['image']>) {
   return URL.createObjectURL(new Blob([bytes], { type: mime }));
 }
 
+// The previous page stays visible while a large scan decodes. A bad image
+// must not hide the usable transcript returned in the same response.
+export async function decodeSourceImage(image: NonNullable<SourceReply['image']>, signal: AbortSignal) {
+  if (signal.aborted) return null;
+  let url: string | undefined;
+  const release = () => {
+    if (url) URL.revokeObjectURL(url);
+    url = undefined;
+  };
+  try {
+    const probe = new Image();
+    url = bitmapUrl(image);
+    signal.addEventListener('abort', release, { once: true });
+    probe.src = url;
+    await probe.decode();
+    if (!url) return null;
+    return { url, width: probe.naturalWidth, height: probe.naturalHeight };
+  } catch {
+    release();
+    return null;
+  } finally {
+    signal.removeEventListener('abort', release);
+  }
+}
+
 export function SourcePane(props: SourcePaneProps) {
   const { course, pageId, quote, region, cardId, reference } = props;
   return (
@@ -107,19 +133,29 @@ function SourceSession({
   className,
 }: SourcePaneProps) {
   const [pageId, setPageId] = useState(origin);
-  const pageKey = `${course}\0${pageId ?? ''}`;
+  const [reloadTick, setReloadTick] = useState(0);
+  const pageKey = `${course}\0${pageId ?? ''}:${reloadTick}`;
   const [pageEntry, setPageEntry] = useState<{
     key: string;
-    course: string;
     record: SourcePage;
+    image: Awaited<ReturnType<typeof decodeSourceImage>>;
   } | null>(null);
-  const page = pageEntry && pageEntry.key === pageKey ? pageEntry.record : null;
-  const pageCourse = pageEntry && pageEntry.key === pageKey ? pageEntry.course : '';
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  // This session is keyed by course and citation. While flipping within it,
+  // keep the last page inert and replace image, title and text together.
+  const page = pageEntry?.record;
+  const imgUrl = pageEntry?.image?.url;
+  const displayedId = page?.id ?? pageId;
+  const content = useStepMotion<HTMLDivElement>(page?.num ?? 0, 'auto');
   const [loading, setLoading] = useState(!!pageId);
   const [error, setError] = useState<string | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
   const revealPage = useRef<number | null>(null);
+
+  const pendingImage = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // Transfer ownership from the request only after React commits this URL.
+    pendingImage.current = null;
+    return () => { if (imgUrl) URL.revokeObjectURL(imgUrl); };
+  }, [imgUrl]);
 
   // Versioned citation resolution state (#42)
   const [resolvedRef, setResolvedRef] = useState<SourceReference | null>(
@@ -175,26 +211,27 @@ function SourceSession({
   useEffect(() => {
     if (!course || pageId === null) {
       setPageEntry(null);
-      setImgUrl(null);
       setError(null);
       return;
     }
 
     let active = true;
     const controller = new AbortController();
-    let createdBlobUrl: string | null = null;
     setLoading(true);
     setError(null);
-    setPageEntry((prev) => (prev && prev.key === pageKey ? prev : null));
     const reveal = revealPage.current === pageId;
     revealPage.current = null;
 
     apiPost<SourceReply>('source_context', { course, id: pageId, ...(reveal && { reveal: true }) }, undefined, controller.signal)
-      .then(({ image, ...pageData }) => {
+      .then(async ({ image, ...pageData }) => {
         if (!active) return;
-        if (image) createdBlobUrl = bitmapUrl(image);
-        setImgUrl(createdBlobUrl);
-        setPageEntry({ key: pageKey, course, record: pageData });
+        const bitmap = image ? await decodeSourceImage(image, controller.signal) : null;
+        if (!active) {
+          if (bitmap) URL.revokeObjectURL(bitmap.url);
+          return;
+        }
+        pendingImage.current = bitmap?.url ?? null;
+        setPageEntry({ key: pageKey, record: pageData, image: bitmap });
         if (pageData.current !== false && !isPlaceholderSourceText(pageData.body)) {
           registerLittleSourceText('page', pageData.id, [pageData.title, pageData.anchor, pageData.body].join('\n'));
         }
@@ -202,10 +239,7 @@ function SourceSession({
       .catch(err => {
         if (!active) return;
         setError(err instanceof Error ? err.message : String(err));
-        if (!reveal) {
-          setPageEntry(null);
-          setImgUrl(null);
-        }
+        if (!reveal) setPageEntry(null);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -214,7 +248,8 @@ function SourceSession({
     return () => {
       active = false;
       controller.abort();
-      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+      if (pendingImage.current) URL.revokeObjectURL(pendingImage.current);
+      pendingImage.current = null;
     };
   }, [course, pageId, pageKey, reloadTick]);
 
@@ -275,9 +310,9 @@ function SourceSession({
 
   const zh = lang === 'zh';
   const mediaList: MediaItem[] = page?.media ?? [];
-  const checkLink = origin === pageId && cardId != null;
+  const checkLink = origin === displayedId && cardId != null;
   const verifiedCardLink = checkLink ? page?.linked_cards?.find(link => link.card_id === cardId) : undefined;
-  const showContext = origin === pageId && (!checkLink || !!verifiedCardLink);
+  const showContext = origin === displayedId && (!checkLink || !!verifiedCardLink);
   const currentOcrBusy = page ? Boolean(ocrBusyPages[page.id]) : false;
   const currentOcrDraft = page ? ocrDraftByPage[page.id] ?? null : null;
   const currentOcrError = page ? ocrErrorByPage[page.id] ?? null : null;
@@ -307,7 +342,9 @@ function SourceSession({
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--side)]/55 px-3.5 py-2.5">
           <div className="flex items-center gap-2 min-w-0">
-            <FileText className="size-4 shrink-0 text-[var(--accent)]" />
+            {loading && page
+              ? <Loader2 role="status" aria-label={zh ? '正在翻页' : 'Loading page'} className="size-4 shrink-0 text-[var(--accent)] animate-spin" />
+              : <FileText className="size-4 shrink-0 text-[var(--accent)]" />}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span
@@ -343,9 +380,9 @@ function SourceSession({
           ) : null}
         </div>
 
-        <div className="source-scroll flex-1 overflow-y-auto p-4 space-y-3">
+        <div ref={content} inert={loading && !!page} aria-busy={loading} className="source-scroll flex-1 overflow-y-auto p-4 space-y-3">
           {/* Honest versioned citation badge — NEVER claim located on empty/placeholder/unverified pages (#42) */}
-          {origin === pageId && citeBadge ? (
+          {origin === displayedId && citeBadge ? (
             <div
               className="nw-cite-pill w-full justify-between"
               data-match={citeBadge.match}
@@ -360,7 +397,7 @@ function SourceSession({
                 <span className="truncate max-w-[24ch] opacity-80">“{resolvedRef.quote}”</span>
               ) : null}
             </div>
-          ) : highlightCite && origin === pageId && !imgUrl && hasRealBodyText && effectiveQuote && page?.body.includes(effectiveQuote) ? (
+          ) : highlightCite && origin === displayedId && !imgUrl && hasRealBodyText && effectiveQuote && page?.body.includes(effectiveQuote) ? (
             <div className="nw-cite-pill" data-match="exact">
               {zh
                 ? `已核对原句 · ${formatReadableSourceLabel({ cite: highlightCite, filename: page?.filename, num: page?.num }, lang)}`
@@ -447,12 +484,12 @@ function SourceSession({
             </div>
           ) : null}
 
-          {loading ? (
-            <div className="flex items-center justify-center py-10 text-[var(--mute)]">
+          {loading && !page ? (
+            <div role="status" aria-label={headerPrimaryTitle} className="flex items-center justify-center py-10 text-[var(--mute)]">
               <Loader2 className="size-5 animate-spin" />
             </div>
           ) : error ? (
-            <div className="rounded-xl bg-[var(--danger-tint)] p-3 text-xs text-[var(--danger)]">
+            <div role="alert" className="nw-swap-in rounded-xl bg-[var(--danger-tint)] p-3 text-xs text-[var(--danger)]">
               {error}
             </div>
           ) : (
@@ -465,10 +502,11 @@ function SourceSession({
               )}
               {page && <Suspense fallback={<Loader2 className="size-5 animate-spin" />}>
                 <SourceReader
-                  key={pageKey + ':' + reloadTick}
+                  key={pageEntry?.key}
                   course={course}
                   page={page}
-                  image={imgUrl}
+                  image={imgUrl ?? null}
+                  imageSize={pageEntry?.image}
                   lang={lang}
                   origin={origin!}
                   region={showContext ? (checkLink ? verifiedCardLink?.region : region) : null}
@@ -498,7 +536,7 @@ function SourceSession({
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {mediaList.map((m) => {
-                      const url = getMediaUrl(pageCourse, m.id);
+                      const url = getMediaUrl(course, m.id);
                       return (
                         <button
                           key={m.id}

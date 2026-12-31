@@ -802,7 +802,7 @@ def ingest(
     # Direct library callers may supply their own all-or-nothing transaction.
     # The service and progress-aware callers publish validated files separately.
     managed = check_publish is not None or progress is not None
-    version_sql = "SELECT token FROM course_revisions WHERE course=?"
+    version_sql = "SELECT source_token FROM course_revisions WHERE course=?"
     version = None
 
     def before_io():

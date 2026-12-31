@@ -28,7 +28,7 @@ describe('v7.0.1-prism · Composer frosted glass & placeholder focus CSS guardra
     expect(workspaceCss).toContain('.nw-sheet.nw-composer-dock');
     expect(workspaceCss).toContain('backdrop-filter: blur(28px) saturate(1.55)');
     expect(workspaceCss).toContain('.nw-composer-input:focus::placeholder');
-    expect(workspaceCss).toContain('transition: opacity 120ms');
+    expect(workspaceCss).toContain('transition: opacity var(--motion-quick)');
 
     // All 4 Prism themes define dedicated smoked composer tint
     const composerVars = themesCss.match(/--composer-glass-bg:/g) ?? [];

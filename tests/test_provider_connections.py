@@ -150,12 +150,13 @@ def test_agy_stream_and_plain_final_match_with_trailing_logs(monkeypatch):
     parts = []
     assert backend.complete("question", Event(), on_delta=parts.append) == "OK"
     assert "".join(parts) == "OK" and backend.response_model == "team/alpha:low"
-    assert cli._agy_response(AGY_EVENTS) == "OK"
+    assert backend.complete("question", Event()) == "OK"
+    response = '{"event":"result","result":{"status":"ERROR","error":"quota exhausted PRIVATE"}}\nLOG'
+    monkeypatch.setattr(cli, "invoke", lambda *args, **kwargs: response)
     with pytest.raises(cli.Failed, match="quota"):
-        cli._agy_response(
-            '{"event":"result","result":{"status":"ERROR","error":"quota exhausted PRIVATE"}}\nLOG'
-        )
-    assert cli._agy_response(AGY_EVENTS.partition('{"event":"result"')[0]) == "O"
+        backend.complete("question", Event())
+    response = AGY_EVENTS.partition('{"event":"result"')[0]
+    assert backend.complete("question", Event()) == "O"
 
 
 def test_agy_explicit_signout_and_cancelled_refresh_do_not_replace_profile(monkeypatch):

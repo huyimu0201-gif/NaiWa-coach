@@ -41,7 +41,7 @@ export function ClozeRecall({ item, lang, busy, onSkip, onReview, closedBook = t
   }
 
   return (
-    <div className="study-stack">
+    <div className="study-stack nw-step-in">
       <div className="study-between">
         <span className="study-eyebrow">
           {zh ? `回忆 ${item.answers.length} 个采分点` : item.answers.length === 1 ? 'Recall 1 key point' : `Recall ${item.answers.length} key points`}
@@ -97,7 +97,7 @@ export function ClozeRecall({ item, lang, busy, onSkip, onReview, closedBook = t
           );
         })}
       </div>
-      {!checked && !peeked && <ConfidencePicker lang={lang} value={confidence} onChange={setConfidence} />}
+      {!checked && !peeked && <ConfidencePicker lang={lang} value={confidence} onChange={setConfidence} disabled={busy} />}
       {assisted && (
         <span className="study-assistance" role="status">
           {peeked ? zh ? '已看答案，本次不计闭卷通过' : 'Revealed · assisted attempt'
@@ -106,7 +106,7 @@ export function ClozeRecall({ item, lang, busy, onSkip, onReview, closedBook = t
       )}
       <div className="study-between">
         {checked ? (
-          <strong role="status" className="study-score" data-perfect={checked.perfect && !assisted}>
+          <strong role="status" className="study-score nw-swap-in" data-perfect={checked.perfect && !assisted}>
             {checked.correct}/{checked.total} · {checked.score}%
           </strong>
         ) : (

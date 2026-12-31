@@ -3,6 +3,7 @@
 import json
 import re
 
+from .. import operations
 from .capabilities import MODEL_ID_RE
 from .privacy import safe_output
 
@@ -283,6 +284,23 @@ def _check_status(record):
         raise failure(record)
 
 
+def _complete_snapshot(value):
+    """Accept a standalone message, but never an explicitly streaming fragment."""
+    if isinstance(value, list):
+        return all(_complete_snapshot(item) for item in value)
+    if not isinstance(value, dict):
+        return True
+    return (
+        value.get("type") != "text_delta"
+        and not value.get("delta")
+        and value.get("final") is not False
+        and value.get("is_final") is not False
+        and str(value.get("status", "")).strip().casefold() in ("", "success", "ok", "completed")
+        and _complete_snapshot(value.get("content"))
+        and _complete_snapshot(value.get("response"))
+    )
+
+
 class AnswerStream:
     """Decode CLI JSONL. Ignore all frames outside the assistant-text allowlist."""
 
@@ -291,12 +309,17 @@ class AnswerStream:
         self.emit = emit
         self.connection_probe = connection_probe
         self.confirmed = False
+        # A delta establishes reachability only, even when it happens to spell OK.
+        self.complete_reply = None
         self.terminal = TextFilter()
         self.content = TextFilter()
         self.partial = []
+        self._codex_tail_tries = 0
         self.pieces = []
         self.final = False
         self.seen = False
+        self.input_seen = False
+        self.answer_seen = False
         self.model = ""
         # Item updates are replaceable snapshots. Text deltas remain live.
         self.items = {}
@@ -327,7 +350,7 @@ class AnswerStream:
             self.partial.append(line)
             self._frame("".join(self.partial))
             self.partial.clear()
-            if self.confirmed:
+            if self.confirmed and self.name != "agy":
                 return
         self.partial.append(lines[-1])
         # A print runner can flush a complete object before its newline, and
@@ -336,6 +359,18 @@ class AnswerStream:
         if self.name == "agy" and lines[-1].rstrip().endswith("}"):
             if self._frame("".join(self.partial)):
                 self.partial.clear()
+        elif self.name == "codex":
+            if len(lines) > 1:
+                self._codex_tail_tries = 0
+            # A pipe read can stop at the inner item's closing brace. Allow
+            # one more try for the envelope, then wait for JSONL or EOF to
+            # avoid repeatedly decoding a growing string containing braces.
+            if self._codex_tail_tries < 2 and lines[-1].rstrip().endswith("}"):
+                if self._frame("".join(self.partial), codex_tail=True):
+                    self.partial.clear()
+                    self._codex_tail_tries = 0
+                else:
+                    self._codex_tail_tries += 1
 
     def _append(self, text, snapshot=False):
         if not text:
@@ -350,8 +385,10 @@ class AnswerStream:
                 return
             text = text[len(current) :]
         visible = self.content.feed(text)
-        if visible and not self.pieces:
+        if not self.answer_seen and visible.strip():
             check_text_error(visible)
+            self.answer_seen = True
+            operations.trace("first_answer_frame", size=len(visible))
         if self.connection_probe:
             if not visible.strip():
                 return
@@ -367,7 +404,7 @@ class AnswerStream:
             self.pieces.append(visible)
             self.emit(visible)
 
-    def _frame(self, line):
+    def _frame(self, line, *, codex_tail=False):
         # Runtime banners, malformed records and session headers are never prose.
         if not line.lstrip().startswith("{"):
             return
@@ -377,6 +414,14 @@ class AnswerStream:
             return
         if not isinstance(packet, dict):
             return
+        if codex_tail and packet.get("type") not in (
+            "turn.started", "item.completed", "response.output_text.delta", "agent_message_delta"
+        ):
+            return
+        if not self.seen:
+            operations.trace("first_cli_frame")
+            if self.name == "agy":
+                operations.lesson_stage("waiting_response")
         self.seen = True
         self._packet(packet)
         return True
@@ -411,13 +456,14 @@ class AnswerStream:
             # including a possible last newline alongside duration/usage.
             # The same field also occurs on tool and reasoning steps.
             step = packet.get("step_update") or packet.get("stepUpdate")
-            if (
-                kind in ("step_update", "stepUpdate") and isinstance(step, dict)
-                and (step.get("step_type") or step.get("stepType")) == "agent_response"
-                and step.get("role") in (None, "assistant", "model")
-            ):
-                _check_status(step)
-                self._append(_text(step.get("text_delta") or step.get("textDelta")))
+            if kind in ("step_update", "stepUpdate") and isinstance(step, dict):
+                step_type = step.get("step_type") or step.get("stepType")
+                if step_type == "user_input" and not self.input_seen and not self.answer_seen:
+                    self.input_seen = True
+                    operations.lesson_stage("cli_input_seen")
+                if step_type == "agent_response" and step.get("role") in (None, "assistant", "model"):
+                    _check_status(step)
+                    self._append(_text(step.get("text_delta") or step.get("textDelta")))
                 return
             # Some wrappers emit assistant messages or typed text frames.
             # Generic text, progress, tools and reasoning are never answers.
@@ -428,6 +474,11 @@ class AnswerStream:
                 return
         for key in ("message", "result", "delta"):
             _check_status(packet.get(key))
+        if self.name == "codex" and kind == "turn.started":
+            if not self.input_seen and not self.answer_seen:
+                self.input_seen = True
+                operations.lesson_stage("cli_input_seen")
+            return
         if self.connection_probe:
             # A generic progress delta has no guaranteed author. Require an
             # assistant role or a typed text block to treat it as an answer.
@@ -453,6 +504,8 @@ class AnswerStream:
                     if isinstance(result, dict) and result.get("role") in (None, "assistant", "model")
                     else ""
                 )
+                if text.strip() and _complete_snapshot(packet) and _complete_snapshot(result):
+                    self.complete_reply = text
             else:
                 text = _text(result)
             self._append(text, snapshot=True)
@@ -485,7 +538,13 @@ class AnswerStream:
             "delta",
             "text",
         ):
-            delta = _text(packet.get("delta") or packet.get("text") or packet.get("content"))
+            payload = packet.get("delta") or packet.get("text") or packet.get("content")
+            if self.name == "codex" and (
+                packet.get("phase") not in (None, "final_answer")
+                or isinstance(payload, dict) and payload.get("phase") not in (None, "final_answer")
+            ):
+                return
+            delta = _text(payload)
             self.unclaimed.append(delta)
             self._append(delta)
         elif kind in ("assistant", "message"):
@@ -496,7 +555,10 @@ class AnswerStream:
                 and message.get("role") in ("assistant", "model")
             ):
                 return
-            self._append(_text(message), snapshot=not packet.get("delta"))
+            text = _text(message)
+            if self.name == "agy" and text.strip() and _complete_snapshot(packet) and _complete_snapshot(message):
+                self.complete_reply = text
+            self._append(text, snapshot=not packet.get("delta"))
 
     def finish(self):
         """Called after a clean process exit or an explicitly confirmed probe.
@@ -508,6 +570,8 @@ class AnswerStream:
             self._frame("".join(self.partial))
             self.partial.clear()
         if self.confirmed:
+            if self.name == "agy":
+                return self.complete_reply or "".join(self.pieces)
             return self.pieces[0]
         self._flush_items(final=True)
         answer = "".join(self.pieces)

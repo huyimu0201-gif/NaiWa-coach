@@ -1,10 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { useLayoutEffect, useState } from 'react';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import { DiscardDialog } from './ui/DiscardDialog';
 import { Loader2, Lock, Star, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { apiPost } from '@/lib/api';
-import { useOverlayLayer } from '@/lib/overlayStack';
 import type { ConceptSummary, Lang } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
@@ -35,7 +34,6 @@ export function ConceptEditModal({
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const dialog = useRef<HTMLDivElement>(null);
   const dirty = concept && (chapter !== (concept.chapter || '') || section !== (concept.section || concept.chapter || '') ||
     title !== (concept.title || '') || stars !== Math.max(1, Math.min(3, concept.stars || 1)) ||
     prereqs.length !== (concept.prereqs?.length ?? 0) || prereqs.some(id => !concept.prereqs?.includes(id)));
@@ -44,8 +42,6 @@ export function ConceptEditModal({
     if (dirty) setConfirm(true);
     else onClose();
   };
-  useDialogFocus(dialog, open && Boolean(concept));
-  const { zClass } = useOverlayLayer('concept-edit', 'concept-edit', open && Boolean(concept), close);
 
   useLayoutEffect(() => {
     if (open && concept) {
@@ -99,18 +95,11 @@ export function ConceptEditModal({
 
   return (
     <>
-    {open && confirm && <DiscardDialog lang={lang} name="concept" onCancel={() => setConfirm(false)} onDiscard={onClose} />}
+    <DiscardDialog open={open && confirm} lang={lang} name="concept" onCancel={() => setConfirm(false)} onDiscard={onClose} />
     <AnimatePresence>
       {open && concept ? (
-        <div className={cn('fixed inset-0 flex items-center justify-center p-4', zClass)}>
-          <div className="fixed inset-0 bg-black/45" data-modal-scrim="1" onClick={close} />
-          <motion.div
-            ref={dialog} role="dialog" aria-modal="true"
+          <DialogSurface overlayId="concept-edit" layer="concept-edit" onClose={close} scrim="bg-black/45"
             data-testid="concept-edit-modal"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 6 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
             className="glass-panel relative z-10 flex max-h-[86vh] w-full max-w-lg flex-col rounded-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-3.5">
@@ -257,8 +246,7 @@ export function ConceptEditModal({
                 <span>{lang === 'zh' ? '保存并锁定' : 'Save & Lock'}</span>
               </button>
             </div>
-          </motion.div>
-        </div>
+          </DialogSurface>
       ) : null}
     </AnimatePresence>
     </>

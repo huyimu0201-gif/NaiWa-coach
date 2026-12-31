@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type Ref } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, Clock3, Eye, ShieldAlert } from 'lucide-react';
 import { pocketEvidence } from '@/lib/recallAnswer';
 import { savePocketDraft, type PocketDraft } from '@/lib/offlinePwa';
@@ -8,7 +8,7 @@ import type { Lang, MobileEventInput } from '@/lib/types';
 import { getLocalTimezone } from '@/lib/utils';
 import { StreamMarkdown } from './ui/StreamMarkdown';
 import { useRecallClock } from './RecallControls';
-import { displayedResponse, rememberResponse, singleChoices, swipeRating, type PocketCard } from './PocketCards';
+import { displayedResponse, rememberResponse, singleChoices, swipeOffset, swipeRating, type PocketCard } from './PocketCards';
 
 type Rating = 1 | 2 | 3 | 4;
 type Props = {
@@ -19,6 +19,7 @@ type Props = {
   lang: Lang;
   closed: boolean;
   initial?: PocketDraft;
+  promptRef?: Ref<HTMLDivElement>;
   recorded: boolean;
   onRate: (event: MobileEventInput, missed?: PocketDraft) => Promise<void>;
   onAdvance: () => void;
@@ -51,13 +52,13 @@ function ReviewFace({ encoded, label }: { encoded: string; label: string }) {
 }
 
 /** Persist evidence before exposing any reference. Never serialize typed text into a mobile event. */
-export function PocketRecall({ card, course, scope, date, lang, closed, initial, recorded, onRate, onAdvance, onError }: Props) {
+export function PocketRecall({ card, course, scope, date, lang, closed, initial, promptRef, recorded, onRate, onAdvance, onError }: Props) {
   const zh = lang === 'zh';
   const [draft, setDraft] = useState<PocketDraft>(initial ?? { response: '', confidence: null });
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const edited = useRef(false);
-  const drag = useRef<{ id: number; x: number; y: number; at: number } | null>(null);
+  const drag = useRef<{ id: number; x: number; y: number; at: number; offset?: number } | null>(null);
   const panel = useRef<HTMLElement>(null);
   const verdict = useRef<HTMLDivElement>(null);
   const { evidence, confidence } = draft;
@@ -72,7 +73,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
     if (!evidence && initial && (initial.evidence || !edited.current)) setDraft(initial);
   }, [initial, evidence]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (evidence) verdict.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   }, [evidence]);
 
@@ -174,12 +175,19 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
     const start = drag.current;
     if (!start || start.id !== e.pointerId) return;
     const dx = e.clientX - start.x;
-    if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(e.clientY - start.y)) return;
     const element = e.currentTarget;
-    element.dataset.drag = dx > 0 && evidence?.score !== 0 ? 'right' : 'left';
+    if (start.offset === undefined) {
+      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(e.clientY - start.y) * 1.6) return;
+      // A second gesture can catch a card partway through its return.
+      const transform = getComputedStyle(element).transform;
+      start.offset = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41;
+    }
+    const result = swipeRating(dx, e.clientY - start.y, e.timeStamp - start.at);
+    const direction = !result || recorded || !levels.includes(result) ? 'neutral' : result === 4 ? 'right' : 'left';
+    if (element.dataset.drag !== direction) element.dataset.drag = direction;
     if (!isMotionReduced()) {
-      const x = Math.sign(dx) * Math.min(72, Math.sqrt(Math.abs(dx)) * 5);
-      element.style.transform = 'translate3d(' + x + 'px,0,0) rotate(' + (x / 34) + 'deg)';
+      const x = swipeOffset(dx + start.offset);
+      element.style.transform = `translate3d(${x}px,0,0)`;
     }
   }
 
@@ -187,11 +195,14 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
     const start = drag.current;
     if (!start || start.id !== e.pointerId) return;
     drag.current = null;
-    e.currentTarget.style.removeProperty('transform');
-    delete e.currentTarget.dataset.drag;
-    if (e.type !== 'pointerup') return;
-    const result = swipeRating(e.clientX - start.x, e.clientY - start.y, e.timeStamp - start.at);
-    if (result && (recorded || levels.includes(result))) void rate(result);
+    const element = e.currentTarget;
+    const reset = () => {
+      delete element.dataset.drag;
+      element.style.removeProperty('transform');
+    };
+    const result = e.type === 'pointerup' && swipeRating(e.clientX - start.x, e.clientY - start.y, e.timeStamp - start.at);
+    if (result && (recorded || levels.includes(result))) void rate(result).finally(reset);
+    else reset();
   }
 
   const hasAnswer = Boolean(response.trim());
@@ -220,7 +231,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
         <span>{closed && !draft.openBook ? (zh ? '闭卷' : 'Closed book') : (zh ? '开卷 · 不计独立通过' : 'Open book')}</span>
         {card.minutes && <span className="pocket-time"><Clock3 size={14} />{card.minutes} {zh ? '分钟' : 'min'}</span>}
       </div>
-      <div className="pocket-prompt" data-short={short} data-testid="pocket-stem">
+      <div className="pocket-prompt" ref={promptRef} data-short={short} data-testid="pocket-stem">
         <StreamMarkdown content={card.stem} lang={lang} />
         {card.faces && <ReviewFace key={Number(!!evidence)} encoded={card.faces[evidence ? 1 : 0]}
           label={zh ? (evidence ? '核对高亮处' : '回忆问号处') : (evidence ? 'Highlighted answer' : 'Recall the marked area')} />}
@@ -279,7 +290,7 @@ export function PocketRecall({ card, course, scope, date, lang, closed, initial,
         </form>
       ) : (
         <>
-          <div ref={verdict} className="pocket-result" data-testid="pocket-result" data-compact={sideBySide} aria-live="polite">
+          <div ref={verdict} className="pocket-result nw-swap-in" data-testid="pocket-result" data-compact={sideBySide} aria-live="polite">
             <div className="pocket-your" data-missed={evidence.score === 0}>
               <span>{zh ? '我的作答' : 'My answer'}</span>
               {choices.length && mine ? <StreamMarkdown content={mine} lang={lang} /> : <p>{mine || (zh ? '未作答' : 'No response')}</p>}

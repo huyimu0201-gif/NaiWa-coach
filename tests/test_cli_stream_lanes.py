@@ -55,7 +55,9 @@ def test_agy_snapshot_never_erases_or_repeats_text(status, response, expected):
     for offset in range(0, len(data), 7):
         stream.feed(data[offset : offset + 7])
     assert stream.finish() == "".join(chunks) == expected
-    assert cli._agy_response(data) == expected
+    whole = wire.AnswerStream("agy", lambda _: None)
+    whole.feed(data)
+    assert whole.finish() == expected
 
 
 @pytest.mark.parametrize(

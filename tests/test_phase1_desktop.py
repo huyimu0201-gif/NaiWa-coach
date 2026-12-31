@@ -91,6 +91,20 @@ def test_manifest_binds_source_version_and_built_assets(tmp_path, monkeypatch):
         cram_coach, "__file__", str(tmp_path / "cram_coach/__init__.py")
     )
     assert service.handle(tmp_path, "settings")["build_identity"] == current
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+
+    git("init", "-q")
+    git("add", "cram_coach", "web", "packaging", "pyproject.toml")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture")
+    version = cram_coach.__version__
+    git("tag", f"v{version}-preview")
+    assert script["identity"](tmp_path, host)["channel"] == "test"
+    git("tag", f"v{version}-prism")
+    assert script["identity"](tmp_path, host)["channel"] == "release"
+    (static / "index.html").write_text("modified")
+    assert script["identity"](tmp_path, host)["channel"] == "test"
     (tmp_path / "web/package.json").write_text('{"version":"0.0.1"}')
     with pytest.raises(ValueError, match="Inconsistent version"):
         script["identity"](tmp_path, host)

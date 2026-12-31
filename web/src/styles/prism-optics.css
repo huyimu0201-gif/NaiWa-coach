@@ -54,76 +54,6 @@
   48% { transform: scale(1.12); opacity: 0.82; }
 }
 
-/* 2. Pure CSS Border Beam (.prism-border-beam) */
-.prism-border-beam {
-  display: none;
-  overflow: clip;
-  pointer-events: none;
-}
-
-[data-state="running"] > .prism-border-beam,
-[data-state="streaming"] > .prism-border-beam {
-  display: block;
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  padding: 1.5px;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-
-.prism-border-beam::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto auto 0;
-  /* Keep the original ~59px falloff. A radial gradient on this moving layer
-     delayed the first WebView2 frames. The mask and lap stay unchanged. */
-  width: 6px;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow:
-    0 0 9px 7px rgba(255, 255, 255, 0.96),
-    0 0 12px 24px var(--aperture-c, var(--accent)),
-    0 0 14px 45px var(--aperture-a, var(--accent));
-  offset-path: inset(0 round var(--beam-radius, 34px));
-  animation: prism-beam-lap var(--beam-period, 4.4s) linear infinite;
-}
-
-[data-state="paused"] > .prism-border-beam {
-  display: block;
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  border: 1.5px solid color-mix(in srgb, var(--warn) 55%, transparent);
-}
-
-[data-state="paused"] > .prism-border-beam::before {
-  display: none;
-}
-
-:root[data-theme] .cc-island-shell[data-expanded="true"] {
-  --beam-radius: 26px;
-  max-width: min(960px, calc(100vw - 12px));
-  background: color-mix(in srgb, var(--card) 98%, transparent);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  max-height: calc(100dvh - 24px);
-  overflow-y: auto;
-}
-
-@keyframes prism-beam-lap {
-  to { offset-distance: 100%; }
-}
-
-.prism-border-trail {
-  animation: prism-beam-lap 4.5s linear infinite;
-}
-
 /* 3. Per-Digit Spring Ticker (.prism-ticker) */
 .prism-ticker {
   display: inline-flex;
@@ -141,7 +71,7 @@
 
 .prism-ticker [data-roll] {
   --roll-from: 100%;
-  animation: prism-ticker-roll var(--prism-dur-micro, 360ms) var(--prism-spring-micro, cubic-bezier(0.2, 0.9, 0.25, 1.12));
+  animation: prism-ticker-roll var(--motion-enter) var(--ease-out);
 }
 
 .prism-ticker [data-roll="down"] {
@@ -188,7 +118,7 @@
   pointer-events: none;
   border-radius: inherit;
   opacity: 0;
-  transition: opacity 220ms ease;
+  transition: opacity var(--motion-swap) var(--ease-out);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
   z-index: 0;
 }
@@ -203,11 +133,11 @@
 
 /* 5. Subtle 3D Holographic Micro-Tilt */
 .prism-holo {
-  transition: transform 240ms var(--prism-spring-snappy, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: transform var(--motion-enter) var(--ease-out);
 }
 
 .prism-holo:hover {
-  transition: transform 70ms linear;
+  transition: none;
 }
 
 .prism-holo > .prism-spot {
@@ -244,7 +174,7 @@
   transform: scaleX(var(--bar-scale, 0));
   border-radius: 9999px;
   background: var(--accent);
-  transition: transform 280ms var(--prism-spring-snappy, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: transform var(--motion-enter) var(--ease-out);
 }
 
 .cc-bar-fill--good   { background: var(--good); }
@@ -297,20 +227,20 @@
   );
 }
 
-.cc-swatch-alabaster-0 { background-color: #f2f1e8; }
+.cc-swatch-alabaster-0 { background-color: #f3f1e9; }
 .cc-swatch-alabaster-1 { background-color: #fffefa; }
-.cc-swatch-alabaster-2 { background-color: #0f6253; }
+.cc-swatch-alabaster-2 { background-color: #0d6253; }
 
-.cc-swatch-obsidian-0  { background-color: #0c1114; }
-.cc-swatch-obsidian-1  { background-color: #172125; }
-.cc-swatch-obsidian-2  { background-color: #7ed4c0; }
+.cc-swatch-obsidian-0  { background-color: #090e11; }
+.cc-swatch-obsidian-1  { background-color: #152026; }
+.cc-swatch-obsidian-2  { background-color: #7ce0c8; }
 
-.cc-swatch-crystal-0   { background-color: #ecf2fc; }
+.cc-swatch-crystal-0   { background-color: #ebf2fc; }
 .cc-swatch-crystal-1   { background-color: #ffffff; }
-.cc-swatch-crystal-2   { background-color: #2557b0; }
+.cc-swatch-crystal-2   { background-color: #2456af; }
 
-.cc-swatch-warm-0      { background-color: #161310; }
-.cc-swatch-warm-1      { background-color: #25201b; }
+.cc-swatch-warm-0      { background-color: #14110e; }
+.cc-swatch-warm-1      { background-color: #241e19; }
 .cc-swatch-warm-2      { background-color: #f1c17d; }
 
 /* 8. Little Tutor Floating Selection Action Pill (CSSOM --lt-x / --lt-y) */
@@ -327,7 +257,7 @@
   fill: var(--card);
   stroke: var(--accent);
   stroke-width: 1.5;
-  transition: fill 160ms ease, stroke-width 160ms ease;
+  transition: fill var(--motion-swap) var(--ease-out), stroke-width var(--motion-swap) var(--ease-out);
 }
 
 .cc-mermaid-node-group {
@@ -386,30 +316,18 @@
 }
 
 :root[data-prism-win-blur="1"] .prism-orb::after,
-:root[data-prism-win-blur="1"] .prism-border-beam::before,
+:root[data-prism-win-blur="1"] .nw-aperture-ring,
 :root[data-prism-win-blur="1"] .prism-ticker [data-roll],
 :root[data-prism-win-blur="1"] .cc-bar-fill--indeterminate,
-:root[data-prism-win-blur="1"] .animate-shimmer,
-:root[data-prism-win-blur="1"] .sui-agent-orb-layer-1,
-:root[data-prism-win-blur="1"] .sui-agent-orb-layer-2,
-:root[data-prism-win-blur="1"] .sui-agent-orb,
-:root[data-prism-win-blur="1"] .sui-agent-orb-face-gaze {
+:root[data-prism-win-blur="1"] .animate-shimmer {
   animation-play-state: paused !important;
 }
 
 :root[data-prism-motion="off"] .prism-orb::after,
 :root[data-prism-motion="off"] .prism-ticker [data-roll],
 :root[data-prism-motion="off"] .cc-bar-fill--indeterminate,
-:root[data-prism-motion="off"] .animate-shimmer,
-:root[data-prism-motion="off"] .sui-agent-orb-layer-1,
-:root[data-prism-motion="off"] .sui-agent-orb-layer-2,
-:root[data-prism-motion="off"] .sui-agent-orb,
-:root[data-prism-motion="off"] .sui-agent-orb-face-gaze {
+:root[data-prism-motion="off"] .animate-shimmer {
   animation: none !important;
-}
-
-:root[data-prism-motion="off"] .prism-border-beam::before {
-  display: none !important;
 }
 
 :root[data-prism-motion="off"] .prism-holo {
@@ -423,12 +341,8 @@
 @media (prefers-reduced-motion: reduce) {
   .prism-orb::after,
   .prism-ticker [data-roll],
-  .cc-bar-fill--indeterminate,
-  .prism-border-beam::before {
+  .cc-bar-fill--indeterminate {
     animation: none !important;
-  }
-  .prism-border-beam::before {
-    display: none !important;
   }
   .prism-holo {
     transform: none !important;
@@ -570,7 +484,7 @@
     transparent 56%
   );
   transform: translateX(-120%);
-  transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--motion-panel) var(--ease-out);
 }
 .cc-glare-hover:hover::before {
   transform: translateX(120%);
@@ -593,11 +507,6 @@
 }
 :root[data-theme-vt="active"]::view-transition-new(root) {
   clip-path: var(--theme-vt-clip-from, circle(0% at 50% 50%));
-}
-
-/* Subtle active press micro-feedback (Emil UI polish) */
-.cc-press:active:not(:disabled) {
-  transform: scale(0.97);
 }
 
 /* 14. Semantic High-Contrast Badges (WCAG >= 4.5:1 across all 4 themes) */
@@ -633,10 +542,10 @@
   position: relative;
 }
 .cc-number-flow-part[data-roll="up"] {
-  animation: cc-nf-up var(--prism-dur-micro, 300ms) var(--prism-spring-micro, cubic-bezier(0.2, 0.9, 0.25, 1.08));
+  animation: cc-nf-up var(--motion-enter) var(--ease-out);
 }
 .cc-number-flow-part[data-roll="down"] {
-  animation: cc-nf-down var(--prism-dur-micro, 300ms) var(--prism-spring-micro, cubic-bezier(0.2, 0.9, 0.25, 1.08));
+  animation: cc-nf-down var(--motion-enter) var(--ease-out);
 }
 @keyframes cc-nf-up {
   from { transform: translateY(82%); opacity: 0.35; }
@@ -689,7 +598,7 @@
   font-size: 0.8rem;
   color: var(--ink);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--motion-quick) var(--ease-out), color var(--motion-quick) var(--ease-out);
 }
 .cc-cmdk-root [cmdk-item][data-selected="true"] {
   background: var(--tint);
@@ -709,23 +618,6 @@
   height: 1px;
   margin: 0.35rem 0.5rem;
   background: var(--line);
-}
-
-/* 18. react-day-picker theme alignment */
-.cc-day-picker {
-  --rdp-day-height: 2rem;
-  --rdp-day-width: 2rem;
-  --rdp-today-color: var(--accent);
-  color: var(--ink);
-  font-size: 0.78rem;
-}
-.cc-day-picker .rdp-chevron {
-  fill: var(--accent);
-}
-.cc-day-picker .rdp-selected .rdp-day_button {
-  background-color: var(--solid);
-  color: var(--solid-ink);
-  border-color: var(--solid);
 }
 
 /* 19. Island narrow-screen fit (P1-13) */
@@ -764,25 +656,33 @@
 }
 
 :root[data-prism-reduced-trans="1"] [data-prism-refract="1"],
-:root[data-prism-reduced-trans="1"] .glass-island,
 :root[data-prism-reduced-trans="1"] .glass-panel {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  background: var(--card) !important;
+  background: var(--opaque-l2) !important;
+}
+:root[data-prism-reduced-trans="1"] .glass-island {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--opaque-l3) !important;
 }
 
 @media (prefers-reduced-transparency: reduce) {
   [data-prism-refract="1"],
-  .glass-island,
   .glass-panel {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    background: var(--card) !important;
+    background: var(--opaque-l2) !important;
+  }
+  .glass-island {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--opaque-l3) !important;
   }
 }
 
 .prism-rim-cv {
-  --rim-spectrum: rgba(15, 98, 83, 0.72), rgba(16, 185, 129, 0.45) 35%, rgba(232, 179, 107, 0.28) 72%, rgba(232, 179, 107, 0);
+  --rim-spectrum: rgba(13, 98, 83, 0.56), rgba(16, 185, 129, 0.34) 36%, rgba(232, 179, 107, 0.22) 72%, rgba(232, 179, 107, 0);
   position: absolute;
   inset: -1px;
   z-index: 12;
@@ -790,23 +690,23 @@
   pointer-events: none;
   contain: layout paint style;
   opacity: 0;
-  transition: opacity 180ms ease;
+  transition: opacity var(--motion-swap) var(--ease-out);
 }
 
 :root[data-theme="crystal"] .prism-rim-cv {
-  --rim-spectrum: rgba(44, 91, 176, 0.78), rgba(56, 189, 248, 0.50) 38%, rgba(165, 216, 255, 0.28) 74%, rgba(165, 216, 255, 0);
+  --rim-spectrum: rgba(36, 86, 175, 0.62), rgba(56, 189, 248, 0.38) 38%, rgba(165, 216, 255, 0.22) 74%, rgba(165, 216, 255, 0);
 }
 
 :root[data-theme="obsidian"] .prism-rim-cv {
-  --rim-spectrum: rgba(255, 255, 255, 0.92), rgba(126, 212, 192, 0.78) 26%, rgba(45, 212, 191, 0.46) 56%, rgba(245, 206, 147, 0.22) 84%, rgba(45, 212, 191, 0);
+  --rim-spectrum: rgba(236, 255, 250, 0.72), rgba(124, 224, 200, 0.58) 28%, rgba(45, 212, 191, 0.32) 56%, rgba(245, 206, 147, 0.14) 84%, rgba(45, 212, 191, 0);
 }
 
 :root[data-theme="warm"] .prism-rim-cv {
-  --rim-spectrum: rgba(255, 244, 223, 0.90), rgba(241, 193, 125, 0.72) 30%, rgba(217, 119, 6, 0.36) 65%, rgba(217, 119, 6, 0);
+  --rim-spectrum: rgba(255, 244, 223, 0.72), rgba(241, 193, 125, 0.54) 30%, rgba(217, 119, 6, 0.28) 65%, rgba(217, 119, 6, 0);
 }
 
 .prism-rim-cv {
-  padding: 1.6px;
+  padding: 1.25px;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask-composite: exclude;
 }
@@ -866,11 +766,28 @@
 }
 
 [data-sonner-toast][data-styled="true"] {
-  border-radius: 15px !important;
-  border: 1px solid var(--glass-border) !important;
-  background: var(--card) !important;
+  border-radius: 16px !important;
+  border: 1px solid var(--glass-hairline-strong) !important;
+  background: var(--glass-surface-3) !important;
+  backdrop-filter: blur(22px) saturate(1.42) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.42) !important;
   color: var(--ink) !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-highlight),
+    inset 0 -1px 0 var(--glass-bevel-bottom),
+    var(--glass-shadow-float) !important;
+}
+:root[data-prism-reduced-trans="1"] [data-sonner-toast][data-styled="true"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--opaque-l3) !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-sonner-toast][data-styled="true"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--opaque-l3) !important;
+  }
 }
 
 [data-sonner-toast][data-styled="true"][data-type="success"] {
@@ -885,17 +802,11 @@
   border-color: color-mix(in srgb, var(--danger) 48%, var(--glass-border)) !important;
 }
 
-/* 24. MIT Primitive Polish: Dropzone Magnetic Glow, Keycaps, Sortable Lift & Sticky Table */
-@keyframes cc-drop-pulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.008); }
-}
-
+/* Drop target stays under the pointer. */
 .cc-dropzone--active {
   border-color: var(--accent) !important;
   background: color-mix(in srgb, var(--tint) 70%, transparent) !important;
-  transform: scale(1.008);
-  animation: cc-drop-pulse 1.5s ease-in-out infinite;
+
 }
 
 .cc-sortable-dragging {
@@ -912,15 +823,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 1.25rem;
-  height: 1.25rem;
-  padding: 0 0.35rem;
-  border-radius: 0.375rem;
-  border: 1px solid var(--line-strong);
-  background: var(--card);
-  box-shadow: 0 1px 0 var(--line);
+  min-width: 1.3rem;
+  height: 1.3rem;
+  padding: 0 0.38rem;
+  border-radius: 0.42rem;
+  border: 1px solid var(--glass-hairline-strong);
+  background: color-mix(in srgb, var(--elevated) 78%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-rim-soft), 0 1px 0 var(--glass-bevel-bottom);
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: 0.65rem;
   font-weight: 600;
   color: var(--mute);
 }
@@ -1016,7 +927,7 @@
   font-size: 0.85em;
   vertical-align: baseline;
   cursor: pointer;
-  transition: background-color 180ms ease-out, border-color 180ms ease-out, transform 140ms ease-out;
+  transition: background-color var(--motion-quick) var(--ease-out), border-color var(--motion-quick) var(--ease-out), scale var(--motion-quick) var(--ease-out);
 }
 .cc-cloze-capsule[data-revealed="true"] {
   background: color-mix(in srgb, var(--good-tint) 85%, transparent);
@@ -1031,7 +942,7 @@
   border-radius: 1rem;
   border: 1px solid rgba(255, 255, 255, 0.09);
   background: color-mix(in srgb, var(--card) 92%, #090b10);
-  transition: border-color 180ms ease-out, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease-out;
+  transition: border-color var(--motion-quick) var(--ease-out), transform var(--motion-swap) var(--ease-out);
 }
 :root[data-theme="alabaster"] .cc-lens-tile,
 :root[data-theme="crystal"] .cc-lens-tile {
@@ -1184,31 +1095,20 @@
   bottom: calc(var(--cc-pocket-dock-h, 76px) + env(safe-area-inset-bottom, 0px) + 16px) !important;
 }
 
-/* Ensure reduced transparency disables L2 glass cleanly */
+/* Ensure reduced transparency disables L3 glass cleanly */
 :root[data-prism-reduced-trans="1"] .glass-drawer,
 :root[data-prism-reduced-trans="1"] .glass-dock {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  background: var(--card) !important;
+  background: var(--opaque-l3) !important;
 }
 @media (prefers-reduced-transparency: reduce) {
   .glass-drawer,
   .glass-dock {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    background: var(--card) !important;
+    background: var(--opaque-l3) !important;
   }
-}
-
-.cc-day-picker .rdp-day_button {
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform var(--prism-dur-micro, 180ms) var(--prism-spring-micro, cubic-bezier(0.2, 0.9, 0.25, 1.1));
-}
-
-.cc-day-picker .rdp-day_button:hover {
-  transform: scale(1.06);
 }
 
 /* 25. Extended 0fps Blur / Reduced Motion Hibernation */
@@ -1301,7 +1201,7 @@
     transparent 88%
   );
   opacity: 0.92;
-  transition: opacity 220ms var(--ease-out);
+  transition: opacity var(--motion-swap) var(--ease-out);
 }
 
 .nw-aperture-ring {
@@ -1352,19 +1252,12 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-ring {
+  :root[data-prism-motion=standard] .nw-aperture[data-state="active"] .nw-aperture-ring {
     animation: nw-aperture-spin 2.6s linear infinite;
-  }
-  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-halo {
-    animation: nw-aperture-breathe 2.2s ease-in-out infinite;
-  }
-  :root:not([data-prism-motion="off"]) .nw-aperture[data-state="active"] .nw-aperture-iris {
-    animation: nw-aperture-spark 1.8s ease-in-out infinite;
   }
 }
 
-/* The two scaling jewel layers have the same cold first-frame cost as the
-   beam. Keep the static aperture, other surfaces and contrast modes intact. */
+/* Only the small ring moves during a job. Keep its halo and core static. */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   :root:not([data-prism-motion="off"]) .nw-activity .nw-aperture[data-state="active"] .nw-aperture-halo {
     inset: 8%;
@@ -1382,16 +1275,6 @@
   to { transform: rotate(360deg); }
 }
 
-@keyframes nw-aperture-breathe {
-  0%, 100% { transform: scale(0.92); opacity: 0.65; }
-  50% { transform: scale(1.22); opacity: 1; }
-}
-
-@keyframes nw-aperture-spark {
-  0%, 100% { transform: scale(0.86); opacity: 0.78; }
-  50% { transform: scale(1.16); opacity: 1; }
-}
-
 @media (forced-colors: active) {
   .nw-aperture-ring { background: Highlight; box-shadow: none; }
   .nw-aperture-core { background: Canvas; box-shadow: none; }
@@ -1399,7 +1282,7 @@
   .nw-aperture-halo { display: none; }
 }
 
-/* 27. Live Cursor-Tracking Prism Rim Canvas & Optical Click Ripple (0 idle rAF, strict CSP) */
+/* 27. Live Cursor-Tracking Prism Rim Canvas (0 idle rAF, strict CSP) */
 [data-prism-rim-host="1"] {
   position: relative;
 }
@@ -1418,46 +1301,14 @@
   contain: strict;
 }
 
-[data-prism-ripple-host="1"] {
-  position: relative;
-  overflow: hidden;
-}
-
-.nw-prism-ripple {
-  position: absolute;
-  left: var(--rx, 50%);
-  top: var(--ry, 50%);
-  width: var(--rs, 96px);
-  height: var(--rs, 96px);
-  border-radius: 9999px;
-  pointer-events: none;
-  z-index: 5;
-  transform: translate(-50%, -50%) scale(0);
-  background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--aperture-c, var(--accent)) 46%, rgba(255, 255, 255, 0.35)) 0%,
-    color-mix(in srgb, var(--aperture-b, var(--accent)) 22%, transparent) 48%,
-    transparent 74%
-  );
-  animation: nw-ripple-wave 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes nw-ripple-wave {
-  0%   { transform: translate(-50%, -50%) scale(0.08); opacity: 0.78; }
-  70%  { opacity: 0.32; }
-  100% { transform: translate(-50%, -50%) scale(1.05); opacity: 0; }
-}
-
 :root[data-prism-motion="off"] .nw-prism-rim-cv,
-:root[data-prism-motion="off"] .nw-prism-ripple,
 :root[data-prism-win-blur="1"] .nw-prism-rim-cv,
 :root[data-prism-reduced-trans="1"] .nw-prism-rim-cv {
   display: none !important;
 }
 
 @media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .nw-prism-rim-cv,
-  .nw-prism-ripple {
+  .nw-prism-rim-cv {
     display: none !important;
   }
 }

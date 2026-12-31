@@ -200,3 +200,64 @@ def test_job_failures_are_actionable_without_exposing_input(tmp_path, monkeypatc
     operations._records.join()
     events = jobs.log_path.read_text()
     assert "PRIVATE" not in events and "failure-test-01" in events
+
+
+def test_long_session_retires_old_receipts_but_protects_attached_jobs(tmp_path):
+    jobs = web.Jobs(tmp_path)
+    jobs.MAX_JOBS = 3
+    jobs.MAX_EXPIRED = 8
+
+    def withdrawn(op):
+        jobs.poll(None, True, operation_id=op)
+        return jobs.start(dict(task="test", operation_id=op))["job"]
+
+    attached = withdrawn("attached-1")
+    jobs.table[attached].listeners = 1
+    for n in range(40):
+        withdrawn(f"operation-{n}")
+    assert len(jobs.ids) == len(jobs.table) == 3
+    assert len(jobs.expired) == 8
+    assert jobs.poll(None, False, operation_id="attached-1")["job"] == attached
+    with pytest.raises(LookupError, match="expired"):
+        jobs.start(dict(task="test", operation_id="operation-37"))
+    jobs.detach(jobs.table[attached])
+    with jobs.exclusive():
+        pass
+    assert not jobs.ids and not jobs.table
+    with pytest.raises(LookupError, match="expired"):
+        jobs.start(dict(task="test", operation_id="attached-1"))
+
+
+def test_alias_pressure_preserves_active_owner_and_accepted_withdrawals(tmp_path, monkeypatch):
+    release = Event()
+
+    def index(data, **kwargs):
+        assert release.wait(5)
+        return {"ok": True}
+
+    monkeypatch.setattr(web, "run_index", index)
+    jobs = web.Jobs(tmp_path)
+    jobs.MAX_ALIASES = jobs.MAX_WITHDRAWN = jobs.MAX_JOBS = 1
+    owner = jobs.start(dict(task="index", operation_id="owner-ticket"))
+    key = owner["job"]
+    alias = dict(task="index", operation_id="alias-ticket")
+    try:
+        assert jobs.start(alias)["job"] == key
+        with pytest.raises(web.JobsBusy):
+            jobs.start(dict(task="index", operation_id="more-aliases"))
+        assert jobs.start(alias)["job"] == key
+        assert jobs.poll(None, True, operation_id="alias-ticket")["shared"]
+        assert not jobs.table[key].stop.is_set()
+        for _ in range(2):
+            jobs.poll(None, True, operation_id="withdraw-ticket")
+        with pytest.raises(web.JobsBusy):
+            jobs.poll(None, True, operation_id="more-cancels")
+        with pytest.raises(web.JobsBusy):
+            jobs.start(dict(task="test", operation_id="withdraw-ticket"))
+    finally:
+        release.set()
+    assert wait(jobs, key)["state"] == "completed"
+    assert jobs.start(dict(task="test", operation_id="withdraw-ticket"))["state"] == "cancelled"
+    assert not jobs.withdrawn and set(jobs.ids) == {"withdraw-ticket"}
+    with pytest.raises(LookupError, match="expired"):
+        jobs.start(alias)

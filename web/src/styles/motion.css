@@ -1,0 +1,101 @@
+/* Durations and curves are published by prismMotion before first paint. */
+button, summary, [role=button] {
+  transition-property: color, background-color, border-color, opacity, scale;
+  transition-duration: var(--motion-quick);
+  transition-timing-function: var(--ease-out);
+}
+:root[data-prism-motion=standard] :where(button:enabled, summary, [role=button]):active:not([aria-disabled=true], [draggable=true], [aria-grabbed], [data-no-press], [role=switch]) {
+  scale: .985;
+  transition-duration: var(--motion-press);
+}
+:root[data-prism-motion=standard] :is(.nw-icon, .nw-segment button, .pocket-more):enabled:active:not([data-no-press]) {
+  scale: .95;
+}
+:is([aria-expanded], summary) .nw-disclosure,
+.nw-course-trigger > svg:last-child {
+  transition: transform var(--motion-swap) var(--ease-out);
+}
+[aria-expanded=true] .nw-disclosure,
+details[open] > summary .nw-disclosure { transform: rotate(90deg); }
+.nw-course-trigger[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+
+@keyframes nw-swap {
+  from { opacity: .62; }
+}
+@keyframes nw-step {
+  from { opacity: .66; transform: translateX(calc(var(--step-direction, 1) * 6px)); }
+}
+@keyframes nw-confirm {
+  from { opacity: .25; transform: scale(.78); }
+}
+@keyframes nw-report {
+  from { opacity: .45; transform: translateY(-3px); }
+}
+.nw-swap-in, .nw-step-in, .nw-view {
+  animation: nw-swap var(--motion-swap) var(--ease-out);
+}
+details[open]::details-content { animation: nw-swap var(--motion-quick) var(--ease-out); }
+.nw-score-arc { transition: stroke-dashoffset var(--motion-enter) var(--ease-out); }
+.nw-copy-icon {
+  display: inline-flex;
+  grid-area: 1 / 1;
+  transition: opacity var(--motion-quick) var(--ease-out), transform var(--motion-swap) var(--ease-out);
+}
+.nw-copy-icon[data-visible=false] { opacity: 0; }
+:root[data-prism-motion=standard] .nw-copy-icon[data-visible=false] { transform: scale(.78); }
+:root[data-prism-motion=standard] .nw-step-in { animation-name: nw-step; }
+:root[data-prism-motion=standard] :where(
+  button[aria-pressed=true] > .lucide-check, button > .lucide-circle-check,
+  .nw-island-trigger > .lucide-check, .nw-state-icon, .nw-time-state > svg
+) {
+  animation: nw-confirm var(--motion-swap) var(--ease-out);
+}
+:where(.nw-form, .study-space, .pocket-shell, .nw-page) :where(p[role=alert], .nw-notice[role=alert]) {
+  animation: nw-swap var(--motion-quick) var(--ease-out);
+}
+:root[data-prism-motion=standard] :where(.nw-form, .study-space, .pocket-shell, .nw-page) :where(p[role=alert], .nw-notice[role=alert]) {
+  animation-name: nw-report;
+}
+
+/* Delay only the visual cue. Fast data and all live regions are available immediately. */
+@keyframes nw-pending {
+  from { opacity: 0; }
+}
+.nw-loading[role=status] {
+  animation: nw-pending var(--motion-quick) var(--ease-out) 90ms backwards;
+}
+
+/* A closed surface is inert before it fades. No item-level cascade or layout animation. */
+.nw-bar .nw-popover {
+  transition: opacity var(--motion-quick) var(--ease-out), transform var(--motion-swap) var(--ease-out);
+}
+:root[data-prism-motion=standard] .nw-bar .nw-popover { --pop-from: translateY(-4px); }
+.nw-bar .nw-popover[inert] {
+  pointer-events: none;
+  opacity: 0;
+  transform: var(--pop-from, none);
+  transition-duration: var(--motion-exit);
+  transition-timing-function: var(--ease-in);
+}
+@starting-style {
+  .nw-bar .nw-popover { opacity: 0; transform: var(--pop-from, none); }
+}
+
+/* Clear delays as well as durations. Preserve final state transforms, e.g. open chevrons. */
+:root[data-theme-switching="1"] *,
+:root[data-theme-switching="1"] *::before, :root[data-theme-switching="1"] *::after {
+  transition: none !important;
+}
+:root[data-prism-motion=off] *,
+:root[data-prism-motion=off] *::before, :root[data-prism-motion=off] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

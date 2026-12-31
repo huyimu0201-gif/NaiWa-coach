@@ -313,6 +313,44 @@ def test_no_remote_discovery_or_vector_wait_under_a_writer(tmp_path, monkeypatch
         assert not (tmp_path / "cache" / "embeddings.sqlite").exists()
 
 
+def test_warm_passages_skip_bodies_and_recover_only_missing_vectors(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRAM_COACH_EMBEDDING_PROVIDER", "local")
+    monkeypatch.setenv("CRAM_COACH_EMBEDDING_MODEL", "demo-embed")
+    with closing(db.connect(tmp_path)) as conn, gateway() as (url, seen):
+        monkeypatch.setenv("CRAM_COACH_LOCAL_URL", url)
+        pid = page(conn, "x" * 1100 + " ballistic")
+        page(conn, "ordinary")
+        conn.commit()
+
+        def query(word):
+            offsets = {}
+            assert embeddings.rank(conn, "A", word, passages=offsets) == {pid: 1}
+            assert offsets == {pid: 960}
+
+        query("trajectory")
+        queries = []
+        conn.set_trace_callback(queries.append)
+        query("ballistic")
+        query("trajectory")
+        assert not any("active_pages" in sql for sql in queries)
+        assert [item[2]["input"] for item in seen] == [
+            ["trajectory", "x" * 1056, "x" * 140 + " ballistic", "ordinary"],
+            ["ballistic"],
+        ]
+        chunk = "x" * 140 + " ballistic"
+        key = embeddings.sha256(embeddings._route(tmp_path).namespace + chunk.encode()).digest()
+        with closing(embeddings._cache(tmp_path)) as cache, cache:
+            cache.execute("DELETE FROM vectors WHERE key=?", (key,))
+        query("trajectory")
+        assert seen[-1][2]["input"] == [chunk]
+        conn.execute("INSERT INTO paper_sealed VALUES(?,0)", (pid,))
+        conn.commit()
+        assert embeddings.rank(conn, "A", "trajectory") == {}
+        monkeypatch.setenv("CRAM_COACH_EMBEDDING_MODEL", "other-embed")
+        assert embeddings.rank(conn, "A", "trajectory") == {}
+        assert seen[-1][2]["input"] == ["trajectory", "ordinary"]
+
+
 def test_identical_concurrent_semantic_hits_share_batch_and_show_tail(
     tmp_path, monkeypatch
 ):

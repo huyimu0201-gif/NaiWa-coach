@@ -146,6 +146,42 @@ export function resumeStreamFollow(metrics: ScrollMetrics): StreamScrollState {
   };
 }
 
+export function answerTurn(turns: readonly { id: number; role: string; content: string }[], prior?: number) {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.id <= (prior ?? 0)) break;
+    if (turn.role === 'assistant' && turn.content.trim()) return turn.id;
+  }
+}
+
+export function readableLine(rect: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>,
+  top: number, bottom: number, width: number) {
+  return rect.bottom > rect.top && rect.right > rect.left &&
+    rect.top >= top && rect.bottom <= bottom && rect.left >= 0 && rect.right <= width;
+}
+
+// Only rendered answer text counts. A formatting hint may be the only node
+// while Markdown waits for a complete formula, table, or fenced block.
+export function firstAnswerVisible(body: HTMLElement, dock: HTMLElement | null) {
+  if (document.hidden || !body.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? '';
+    const index = text.search(/\S/);
+    if (index < 0 || node.parentElement?.closest('[role="status"], .katex-mathml')) continue;
+    const range = document.createRange();
+    range.setStart(node, index);
+    range.setEnd(node, index + (text.codePointAt(index)! > 0xffff ? 2 : 1));
+    const rect = range.getBoundingClientRect();
+    if (!rect.width || !rect.height) continue;
+    const header = document.querySelector('.nw-bar')?.getBoundingClientRect().bottom ?? 0;
+    const bottom = dock?.getBoundingClientRect().top ?? innerHeight;
+    if (!readableLine(rect, Math.max(0, header), Math.min(innerHeight, bottom), innerWidth)) return false;
+    return body.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }
+  return false;
+}
+
 /**
  * Stabilizes streaming Markdown so incomplete display math (`$$`), tables,
  * fenced code blocks, and images wait until structurally closed before rendering.

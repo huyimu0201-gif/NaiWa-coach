@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
+import { FloatingPopover } from '../ui/FloatingPopover';
 import { Check, ChevronDown, Sparkles } from 'lucide-react';
 import type { DoctorEntry, Lang, ProviderPreset } from '@/lib/types';
 import { detectedEmbeddings, modelOptions, recommendedModel } from '@/lib/teacherSetup';
@@ -29,20 +29,7 @@ export function ModelCombobox({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [active, setActive] = useState(-1);
-  const { refs, floatingStyles } = useFloating({
-    open,
-    whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(6), flip({ padding: 6 }), shift({ padding: 6 }),
-      size({
-        padding: 6,
-        apply: ({ rects, elements, availableHeight }) => {
-          elements.floating.style.width = `${rects.reference.width}px`;
-          elements.floating.style.setProperty('--list-space', `${Math.max(0, availableHeight)}px`);
-        },
-      }),
-    ],
-  });
+  const anchor = useRef<HTMLDivElement>(null);
   const suggestions = embeddingsOnly
     ? detectedEmbeddings(info).map(id => ({ id, tag: zh ? '嵌入模型' : 'Embedding' }))
     : modelOptions(provider, info, preset, lang);
@@ -95,7 +82,7 @@ export function ModelCombobox({
   return (
     <div className="nw-form-field nw-model" data-open={expanded || undefined}>
       <label htmlFor={id}>{label}</label>
-      <div className="nw-model-input" ref={refs.setReference}>
+      <div className="nw-model-input" ref={anchor}>
         <input ref={input} id={id} className="nw-form-input" data-testid={testId}
           type="text" role="combobox" autoComplete="off" spellCheck={false} disabled={disabled}
           aria-expanded={expanded} aria-autocomplete="list" aria-controls={expanded ? `${id}-list` : undefined}
@@ -120,8 +107,8 @@ export function ModelCombobox({
           <ChevronDown size={16} aria-hidden />
         </button>
       </div>
-      {expanded && (
-        <div className="nw-model-list" ref={refs.setFloating} style={floatingStyles}
+        <FloatingPopover open={expanded} className="nw-model-list" reference={anchor.current}
+          placement="bottom" offsetPx={6} paddingPx={6} matchInput
           id={`${id}-list`} role="listbox" aria-label={label} onMouseDown={event => event.preventDefault()}>
           {options.map(({ id: model, tag }, i) => (
             <div key={model} id={`${id}-option-${i}`} role="option" aria-selected={model === value}
@@ -135,8 +122,7 @@ export function ModelCombobox({
             {required ? (zh ? '请选择模型，也可以直接输入。' : 'Choose a model or type a name.')
               : zh ? '留空自动选择，也可以直接输入。' : 'Leave blank for automatic selection or type a name.'}
           </div>
-        </div>
-      )}
+        </FloatingPopover>
     </div>
   );
 }

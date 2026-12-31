@@ -1,0 +1,1 @@
+const e=new Map;let r=0;function o(t){var s;r-=((s=e.get(t))==null?void 0:s.length)??0,e.delete(t)}const a={get(t){const s=e.get(t);return s!==void 0&&(e.delete(t),e.set(t,s)),s},clear(){e.clear(),r=0}};function i(t,s,n){const c=`${t}:${s}`;if(o(c),!(!n||n.length>2e6))for(e.set(c,n),r+=n.length;e.size>256||r>2e6;)o(e.keys().next().value)}export{i as r,a as s};

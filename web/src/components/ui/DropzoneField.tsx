@@ -65,7 +65,7 @@ export function DropzoneField({
       {...getRootProps()}
       data-testid={testId}
       className={cn(
-        'group rounded-2xl border-2 border-dashed transition-all duration-200 cursor-pointer select-none',
+        'group rounded-2xl border-2 border-dashed transition-colors cursor-pointer select-none',
         compact ? 'px-3 py-2.5' : 'px-4 py-6 text-center',
         isDragActive
           ? 'cc-dropzone--active'

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type PointerEvent } from 'react';
 import 'konva/lib/shapes/Line.js';
+import type { Line as KonvaLine } from 'konva/lib/shapes/Line.js';
 import { Layer, Line, Stage } from 'react-konva/es/ReactKonvaCore.js';
 import { Eraser, Highlighter, Pencil, Redo2, Trash2, Undo2 } from 'lucide-react';
 import type { Lang } from '@/lib/types';
@@ -15,10 +16,16 @@ const blank: Sketch = { strokes: [], cursor: 0 };
 const colors = ['#144572', '#ad2b49', '#086455'];
 const max = 400;
 
+function strokeAttrs(line: Stroke) {
+  return {
+    points: line.points, stroke: line.color, strokeWidth: line.size,
+    opacity: line.tool === 'mark' ? .38 : 1,
+    globalCompositeOperation: line.tool === 'erase' ? 'destination-out' : 'source-over',
+  } as const;
+}
+
 const StrokePath = memo(function StrokePath({ line }: { line: Stroke }) {
-  return <Line points={line.points} stroke={line.color} strokeWidth={line.size}
-    lineCap="round" lineJoin="round" opacity={line.tool === 'mark' ? .38 : 1}
-    globalCompositeOperation={line.tool === 'erase' ? 'destination-out' : 'source-over'}
+  return <Line {...strokeAttrs(line)} lineCap="round" lineJoin="round"
     perfectDrawEnabled={false} listening={false} />;
 });
 
@@ -29,7 +36,7 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
   const [size, setSize] = useState(1);
   const [failed, setFailed] = useState(false);
   const [sketch, setSketch] = useState<Sketch | null>(null);
-  const [current, setCurrent] = useState<Stroke | null>(null);
+  const activeLine = useRef<KonvaLine>(null);
   const key = useRef<string[] | null>(null);
   const pointer = useRef<{ id: number; stroke: Stroke } | null>(null);
   const board = useBoardWidth();
@@ -45,7 +52,7 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
     let active = true;
     key.current = null;
     setSketch(null);
-    setCurrent(null);
+    activeLine.current?.points([]);
     pointer.current = null;
     setFailed(false);
     void fingerprint(version).then(async hash => {
@@ -101,10 +108,12 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
     }
     if (e.type === 'pointerup' || points.length >= 8192) {
       pointer.current = null;
-      setCurrent(null);
+      activeLine.current?.points([]);
       push(session.stroke);
     } else {
-      setCurrent({ ...session.stroke, points: points.slice() });
+      // Konva batches the active path into the next draw. Leave the React
+      // history and its point arrays untouched until the stroke is complete.
+      activeLine.current?.points(points);
     }
   }
 
@@ -118,6 +127,7 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
       stroke: { points: [], tool: pen, color: pen === 'mark' ? '#ffb21e' : colors[color],
         size: (pen === 'pen' ? 3.5 : pen === 'mark' ? 24 : 34) * size },
     };
+    activeLine.current?.setAttrs(strokeAttrs(pointer.current.stroke));
     draw(e);
   }
 
@@ -158,11 +168,15 @@ export default function Scratchpad({ scopeId, item, version, lang, image }: Prop
         <div role="group" aria-label={zh ? '手写区域' : 'Drawing area'} className="nw-canvas" data-editing="true"
           tabIndex={0} data-testid="ink-surface" data-strokes={cursor - from}
           onPointerDown={begin} onPointerMove={draw} onPointerUp={draw}
-          onLostPointerCapture={() => { pointer.current = null; setCurrent(null); }}>
+          onLostPointerCapture={e => {
+            if (pointer.current?.id !== e.pointerId) return;
+            pointer.current = null;
+            activeLine.current?.points([]);
+          }}>
           {ready && <Stage width={width} height={height} scaleX={width / 1000} scaleY={width / 1000} listening={false}>
             <Layer listening={false}>
               {visible.slice(from).map((line, i) => line && <StrokePath key={i} line={line} />)}
-              {current && <StrokePath line={current} />}
+              <Line ref={activeLine} lineCap="round" lineJoin="round" perfectDrawEnabled={false} listening={false} />
             </Layer>
           </Stage>}
         </div>

@@ -4,6 +4,7 @@ import { useOverlayGuard } from '@/lib/overlayStack';
 import { DraftSlot } from '@/components/ui/DraftSlot';
 import { createStore, useStore, useWorkspace } from '@/lib/workspaceStore';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStepMotion } from '@/lib/prismMotion';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   AlertCircle,
@@ -23,8 +24,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { apiPost, ApiError, getMediaUrl, MockSaveQueue, uploadMedia } from '@/lib/api';
-import { ExamDraftBook, readExamDrafts, submissionRevision } from '@/lib/examDrafts';
+import { apiPost, ApiError, getMediaUrl, uploadMedia } from '@/lib/api';
+import { ExamDraftBook, MockSaveQueue, readExamDrafts, submissionRevision } from '@/lib/examDrafts';
 import {
   canReadScans, examSubmission, hasModel, type GradingTier,
 } from '@/components/preferences/modelPrivacy';
@@ -127,7 +128,7 @@ const TimeWarning = memo(function TimeWarning({ lang }: { lang: Lang }) {
   const remainingSec = useStore(useWorkspace().clock.remaining);
   if (remainingSec === null || remainingSec > 60) return null;
   return (
-    <div className="flex items-center gap-1.5 text-sm text-[var(--danger)]">
+    <div className="nw-swap-in flex items-center gap-1.5 text-sm text-[var(--danger)]" role="status">
       <AlertCircle className="size-3.5" />
       <span>{lang === 'zh' ? '不足 1 分钟，倒计时结束将自动交卷结算。' : 'Less than 1 min left — auto-submits at 0:00.'}</span>
     </div>
@@ -174,6 +175,7 @@ function CourseExam({
   );
   const [restoring, setRestoring] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
+  const questionMotion = useStepMotion<HTMLDivElement>(activeIdx, 'auto');
   const [drafts, setDrafts] = useState(() => examDrafts());
   const [failedItems, setFailedItems] = useState<Map<number, string>>(new Map());
   const [submitting, setSubmitting] = useState(false);
@@ -1268,7 +1270,7 @@ function CourseExam({
           <ExamDeadline onTimeout={onTimeout} />
           <div className="text-sm text-[var(--mute)]">
             <span className="font-semibold text-[var(--ink)]"><DraftSlot store={drafts.filled}>{filled =>
-              exam.items.filter(it => filled.has(it.item_id) || it.media_id).length
+              <NumberFlow value={exam.items.filter(it => filled.has(it.item_id) || it.media_id).length} />
             }</DraftSlot></span>/{exam.items.length}{' '}
             {lang === 'zh' ? '已答' : 'answered'}
           </div>
@@ -1276,14 +1278,14 @@ function CourseExam({
             <span
               data-testid="mock-sync-rev"
               className={cn(
-                'inline-flex items-center gap-1 text-[13px] font-mono',
+                'nw-exam-save inline-flex items-center gap-1 text-[13px] font-mono',
                 hasAnyUnsynced ? 'text-[var(--danger)] font-bold' : 'text-[var(--mute)]',
               )}
             >
               {pending > 0 ? (
                 <Loader2 className="size-3 animate-spin" />
               ) : hasAnyUnsynced ? (
-                <AlertTriangle className="size-3 text-[var(--danger)]" />
+                <AlertTriangle className="nw-swap-in size-3 text-[var(--danger)]" />
               ) : (
                 <CheckCircle2 className="size-3 text-[var(--good)]" />
               )}
@@ -1395,9 +1397,10 @@ function CourseExam({
                 key={it.item_id}
                 type="button"
                 data-testid={`mock-sheet-btn-${idx + 1}`}
+                aria-current={active ? 'step' : undefined}
                 onClick={() => setActiveIdx(idx)}
                 className={cn(
-                  'relative flex size-9 items-center justify-center rounded-xl border font-mono text-sm font-semibold transition-all cursor-pointer',
+                  'relative flex size-9 items-center justify-center rounded-xl border font-mono text-sm font-semibold cursor-pointer',
                   failed
                     ? 'border-[var(--danger)] bg-[var(--danger-tint)] text-[var(--danger)]'
                     : active
@@ -1409,10 +1412,10 @@ function CourseExam({
               >
                 {it.position}
                 {it.flagged ? (
-                  <span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-[var(--warn)] ring-2 ring-[var(--card)]" />
+                  <span className="nw-swap-in absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-[var(--warn)] ring-2 ring-[var(--card)]" />
                 ) : null}
                 {it.guessed ? (
-                  <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-[var(--danger)] ring-2 ring-[var(--card)]" />
+                  <span className="nw-swap-in absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-[var(--danger)] ring-2 ring-[var(--card)]" />
                 ) : null}
               </button>
             );
@@ -1440,7 +1443,7 @@ function CourseExam({
             </span>
           </div>
 
-          <div className="rounded-2xl border border-[var(--line)] bg-[var(--paper)]/70 p-4 space-y-3">
+          <div ref={questionMotion} className="rounded-2xl border border-[var(--line)] bg-[var(--paper)]/70 p-4 space-y-3">
             <StreamMarkdown content={currentItem.stem} lang={lang} />
             {currentItem.media && currentItem.media.length > 0 ? (
               <div className="flex flex-wrap gap-2">
@@ -1577,6 +1580,7 @@ function CourseExam({
               <button
                 type="button"
                 data-testid="mock-flag-btn"
+                aria-pressed={currentItem.flagged}
                 disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { flagged: !currentItem.flagged })}
                 className={cn(
@@ -1592,6 +1596,7 @@ function CourseExam({
               <button
                 type="button"
                 data-testid="mock-guess-btn"
+                aria-pressed={currentItem.guessed}
                 disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { guessed: !currentItem.guessed })}
                 className={cn(

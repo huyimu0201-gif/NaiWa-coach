@@ -9,7 +9,7 @@ import unicodedata
 
 from . import content_hygiene as hygiene, course_cache, material_tier, operations, outline
 from . import providers, public_text, source_refs, sprint, structured, verification
-from .cheatsheet import _FOCUS
+from .lexical import EXAM_FOCUS as _FOCUS
 from .graph import graph
 from .graph_trace import _STOP
 from .providers.response_cache import digest
@@ -79,19 +79,21 @@ def _passage(body, title):
 
 
 def _sources(db, course, topics):
-    pool = verification.Pool(db, course)
+    pool = verification.teaching_pool(db, course)
     layers = material_tier.source_layers(db, course)
     focus = _public(db.execute("SELECT focus FROM courses WHERE name=?", (course,)).fetchone()[0])
     marked, points = set(), set()
     evidence = defaultdict(lambda: dict(questions=0, t0=0, source_ref=None))
     revisions = []
     for row in db.execute(
-        """SELECT p.*,m.concept_id cid,f.hash,coalesce(t.tier,'T2') tier,
+        """SELECT p.id,p.file_id,p.filename,p.title,p.ocr,x.revision,x.may_focus,
+                  m.concept_id cid,f.hash,coalesce(t.tier,'T2') tier,
                   (SELECT count(*) FROM active_questions q WHERE q.page_id=p.id
                    AND q.course=c.course AND q.parent IS NULL AND q.label=''
                    AND (q.concept_id IS NULL OR q.concept_id=c.id)) practice
            FROM concepts c JOIN concept_pages m ON m.concept_id=c.id
            JOIN active_pages p ON p.id=m.page_id AND p.course=c.course
+           JOIN page_signals x ON x.page_id=p.id
            LEFT JOIN files f ON f.id=p.file_id AND f.course=p.course
            LEFT JOIN file_tiers t ON t.file_id=p.file_id AND t.course=p.course
            WHERE c.course=? AND c.active
@@ -103,15 +105,20 @@ def _sources(db, course, topics):
             continue
         protected = pid in pool.pages or pid in pool.invalid_pages
         revisions.append((cid, pid, row["file_id"], row["filename"], row["hash"], row["title"],
-                          source_refs.revision(row), row["tier"], row["practice"], protected))
+                          row["revision"], row["tier"], row["practice"], protected))
         info = evidence[cid]
         info["questions"] += row["practice"]
         info["t0"] += row["tier"] == "T0"
         if protected or row["ocr"]:
             continue
-        body = _public(source_refs.public_body(row))
-        title = topics[cid]["title"]
         named = _FOCUS.search(row["filename"] or "")
+        if info["source_ref"] is not None and not named and not row["may_focus"]:
+            continue
+        page = db.execute(
+            "SELECT filename,body,anchor FROM active_pages WHERE course=? AND id=?", (course, pid)
+        ).fetchone()
+        body = _public(source_refs.public_body(page))
+        title = topics[cid]["title"]
         if named or _FOCUS.search(body):
             marked.add(cid)
             # A dedicated exam outline can name concepts on different pages.
@@ -122,7 +129,7 @@ def _sources(db, course, topics):
         if info["source_ref"] is not None:
             continue
         quote = _passage(body, title)
-        if (not quote and body == row["body"] and title == _public(row["anchor"])
+        if (not quote and body == page["body"] and title == _public(page["anchor"])
                 and len(title) <= 160 and hygiene.symbolic_formula(title)):
             # Question-only slides sometimes have a separate public formula.
             # bind() verifies the anchor field alongside body/OCR restrictions.

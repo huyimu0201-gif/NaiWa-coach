@@ -46,7 +46,14 @@ class DelayedModel(BaseHTTPRequestHandler):
 def exercise(page, url, model):
     w = Workspace(page, url, None)
     t = w.tid
-    w.post("study_feedback", course="Orbit", concept_id=1, mastery_level=1)
+    # A self-rating alone cannot create remediation debt. Grade a real miss
+    # in the disposable demo so the Dashboard reminder is present.
+    w.post("drill", course="Orbit", question_id=1)
+    w.post("next", course="Orbit")
+    w.post("next", course="Orbit")
+    w.post("submit-intuition", course="Orbit", intuition="guess")
+    w.post("grade", course="Orbit", answer="0")
+    assert w.post("remediation_queue", course="Orbit")["total"] == 1
     page.goto(url + "/?no_onboarding=1", wait_until="networkidle")
     avatar = t("today-remediation-strip").locator(".nw-coach-avatar")
     for width in (1440, 900):

@@ -177,19 +177,57 @@ def _chains(db, course, rows=None, topology=None, *, counts=None):
 
 
 def graph(db, course, args=None, *, structure_only=False):
-    from .graph_trace import mistake_topics, trace
     from .study_cards import scope
 
     args = args or {}
+    scope_id = scope(db, course)
+    if mastery.flag(args, "trace"):
+        return _structure(db, course, scope_id, trace_args=args)
+    # The graph and its embedded canvas share the same evidence snapshot.
+    # Deadlines and conversations are live and must not enter that snapshot.
+    result = course_cache.snapshot(
+        db, course, "graph.structure", scope_id, lambda: _structure(db, course, scope_id)
+    )
+    due = dict(
+        db.execute(
+            """SELECT concept_id,count(*) FROM scheduled_cards
+           WHERE course=? AND due_at<=? GROUP BY concept_id""",
+            (course, datetime.now(timezone.utc).isoformat()),
+        )
+    )
+    nodes, edges = result["nodes"], result["edges"]
+    for node in nodes:
+        node["fsrs_due_count"] = due.get(node["id"], 0)
+    if structure_only:
+        result.pop("weak_chains")
+        return result
+
+    discussions = conversation.summaries(db, course, scope_id)
+    chapters = defaultdict(list)
+    lines = ["flowchart TD"]
+    for node in nodes:
+        cid = node["id"]
+        node.update(discussions.get(cid, {}))
+        lines.append(f'  n{cid}["{mermaid_label(node["title"])}"]')
+        chapters[node["chapter"]].append(node["title"])
+    lines.extend(f"  n{e['source']} --> n{e['target']}" for e in edges)
+    mind = ["# " + markdown(course)]
+    for chapter, titles in chapters.items():
+        mind.append("## " + markdown(chapter))
+        mind.extend("### " + markdown(t) for t in titles)
+    return dict(result, mermaid="\n".join(lines), markmap_md="\n".join(mind))
+
+
+def _structure(db, course, scope_id, *, trace_args=None):
+    from .graph_trace import mistake_topics, trace
+
     rows = _rows(db, course)
     topology = _dependencies(rows)
     missed = mistake_topics(db, course)
     states = learning_evidence.states(db, course)
     counts = _weaknesses(db, course, rows, states, missed)
-    scope_id = scope(db, course)
-    if mastery.flag(args, "trace"):
-        return trace(db, course, args, scope_id, rows, topology, counts, missed)
-    discussions = {} if structure_only else conversation.summaries(db, course, scope_id)
+    if trace_args is not None:
+        return trace(db, course, trace_args, scope_id, rows, topology, counts, missed)
     deps, _ = topology
     sessions = {
         cid: (step, bool(completed))
@@ -204,16 +242,7 @@ def graph(db, course, args=None, *, structure_only=False):
             (course,),
         )
     }
-    due = dict(
-        db.execute(
-            """SELECT concept_id,count(*) FROM scheduled_cards
-           WHERE course=? AND due_at<=? GROUP BY concept_id""",
-            (course, datetime.now(timezone.utc).isoformat()),
-        )
-    )
     nodes, edges = [], []
-    chapters = defaultdict(list)
-    lines = ["flowchart TD"]
     for row in rows:
         cid = row["id"]
         step, completed = sessions.get(cid, (0, False))
@@ -241,32 +270,15 @@ def graph(db, course, args=None, *, structure_only=False):
                 mastery_level=level,
                 tutor_step=step,
                 tutor_completed=completed,
-                fsrs_due_count=due.get(cid, 0),
+                fsrs_due_count=0,
                 t0_red=signals.get("t0_red", 0),
                 review_red=signals.get("review_red", 0),
                 fsrs_lapses=signals.get("fsrs_lapses", 0),
                 status=status,
-                **discussions.get(cid, conversation.empty(scope_id, cid)),
+                **conversation.empty(scope_id, cid),
                 **state,
             )
         )
         edges.extend(dict(source=p, target=cid) for p in deps[cid])
-        if structure_only:
-            continue
-        lines.append(f'  n{cid}["{mermaid_label(row["title"])}"]')
-        chapters[row["chapter"]].append(row["title"])
-    if structure_only:
-        return dict(scope_id=scope_id, nodes=nodes, edges=edges)
-    lines.extend(f"  n{e['source']} --> n{e['target']}" for e in edges)
-    mind = ["# " + markdown(course)]
-    for chapter, titles in chapters.items():
-        mind.append("## " + markdown(chapter))
-        mind.extend("### " + markdown(t) for t in titles)
-    return dict(
-        scope_id=scope_id,
-        nodes=nodes,
-        edges=edges,
-        mermaid="\n".join(lines),
-        markmap_md="\n".join(mind),
-        weak_chains=weak_chains(db, course, rows, topology, counts=counts),
-    )
+    return dict(scope_id=scope_id, nodes=nodes, edges=edges,
+                weak_chains=weak_chains(db, course, rows, topology, counts=counts))

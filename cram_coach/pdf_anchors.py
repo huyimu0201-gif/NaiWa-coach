@@ -1,11 +1,13 @@
 """Resolve in-course citations and read a single, permitted source page locally."""
 
 from base64 import b64encode
+from collections import OrderedDict
 from contextlib import closing
 from io import BytesIO
 import re
+from threading import Lock
 
-from . import mastery, material_health, media, search, verification
+from . import mastery, material_health, media, search, sprint, verification
 from .documents import PDF_LOCK
 
 
@@ -104,6 +106,40 @@ def _render(raw, number, glyphs):
     return "image/png", buf.getvalue()
 
 
+# Each entry is capped at media.MAX_BYTES and 12,000 glyphs. Only the verified
+# PDF's pixels and immutable boxes are reusable. Never cache a permission.
+_rasters = OrderedDict()
+_raster_lock = Lock()
+
+
+def _preview(data, source):
+    key = None
+    cached = None
+    if source.path.suffix.lower() == ".pdf" and len(source.digest) == 64:
+        key = source.digest, source.number
+        with _raster_lock:
+            cached = _rasters.get(key)
+            if cached:
+                _rasters.move_to_end(key)
+    glyphs = []
+    image = search.render_preview(
+        data, source,
+        pdf_reader=lambda raw, number: _render(raw, number, glyphs),
+        cached_pdf=cached[0] if cached else None,
+    )
+    if not image:
+        return None, []
+    if cached:
+        glyphs = list(cached[1])
+    elif key:
+        with _raster_lock:
+            _rasters[key] = image, tuple(glyphs)
+            if len(_rasters) > 4:
+                _rasters.popitem(last=False)
+    mime, raw = image
+    return {"mime": mime, "data": b64encode(raw).decode("ascii")}, glyphs
+
+
 def _neighbor(db, page, forward):
     # _save_pages inserts a file's folios in source order. The printed number
     # is a label and can repeat or restart at a chapter boundary.
@@ -116,26 +152,19 @@ def _neighbor(db, page, forward):
     return dict(row) if row else None
 
 
-def dispatch(db, data, course, action, args):
-    """Called under the service's course/exam guard and a single read snapshot."""
-    if action == "resolve_citation":
-        return _resolve(db, course, args)
-
-    from .study_cards import page_context
-    pid = args["id"]
-    reveal = mastery.flag(args, "reveal")
-    if type(pid) is not int or not 0 < pid < 2**63:
-        raise ValueError("Invalid page id")
-    page = search.page(db, course, pid)
+def _context(db, course, pid, reveal):
+    pool = None
+    if not reveal and db.execute(
+        "SELECT 1 FROM questions WHERE course=? AND page_id=? LIMIT 1", (course, pid)
+    ).fetchone():
+        pool = verification.teaching_pool(db, course)
+    protected = pool is not None and pid in pool.pages
+    page = search.page(db, course, pid, include_cards=not protected)
     page.update(image=None, glyphs=[], previous=None, following=None, can_edit=False, can_transcribe=False)
     if not page["current"]:
-        return page
-    pool = verification.Pool(db, course)
-    if reveal:
-        verification.expose_page(db, course, pid)
-    elif pid in pool.pages:
-        return pool.sanitize(db, [page])[0]
-    page.update(page_context(db, course, pid))
+        return page, None
+    if protected:
+        return verification.sanitize(pool, db, [page])[0], None
     page.update(
         previous=_neighbor(db, page, False),
         following=_neighbor(db, page, True),
@@ -147,16 +176,34 @@ def dispatch(db, data, course, action, args):
             ).fetchone()
         ),
     )
-    glyphs = []
-    image = search.preview(
-        db,
-        data,
-        course,
-        pid,
-        pdf_reader=lambda raw, number: _render(raw, number, glyphs),
-    )
-    if image:
-        mime, raw = image
-        page["image"] = {"mime": mime, "data": b64encode(raw).decode("ascii")}
-        page["glyphs"] = glyphs
+    return page, search.preview_source(db, course, pid)
+
+
+def dispatch(db, data, course, action, args):
+    if action == "resolve_citation":
+        return _resolve(db, course, args)
+    pid = args["id"]
+    reveal = mastery.flag(args, "reveal")
+    if type(pid) is not int or not 0 < pid < 2**63:
+        raise ValueError("Invalid page id")
+    version = db.execute("PRAGMA data_version").fetchone()[0]
+    page, source = _context(db, course, pid, reveal)
+    if not page["current"] or (not source and not reveal):
+        return page
+    # Release even the read snapshot while waiting for PDFium. If another
+    # connection commits, refresh all disclosure checks before using the image.
+    db.commit()
+    image, glyphs = _preview(data, source) if source else (None, [])
+    db.execute("BEGIN IMMEDIATE" if reveal else "BEGIN")
+    sprint.guard(db, course, action, args)
+    if db.execute("PRAGMA data_version").fetchone()[0] != version:
+        fresh, origin = _context(db, course, pid, reveal)
+        if not fresh["current"] or fresh.get("partial"):
+            return fresh
+        if origin != source or any(fresh[k] != page[k] for k in ("scope_id", "page_version", "source_revision")):
+            raise LookupError("Source changed")
+        page = fresh
+    if reveal:
+        verification.expose_page(db, course, pid)
+    page.update(image=image, glyphs=glyphs)
     return page

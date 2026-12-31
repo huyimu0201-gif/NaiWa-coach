@@ -64,6 +64,38 @@ def node(run, cid=1):
     return next(n for n in run("outline")["concepts"] if n["id"] == cid)
 
 
+def test_shared_page_does_not_multiply_owned_question_checks(course, tmp_path, monkeypatch):
+    with closing(connect(tmp_path)) as db, db:
+        before = verification.Pool(db, "Lab")
+        for i in range(80):
+            cid = db.execute(
+                "INSERT INTO concepts(course,chapter,title,active) VALUES('Lab','More',?,?)",
+                (str(i), i % 2),
+            ).lastrowid
+            db.execute("INSERT INTO concept_pages VALUES(?,1,1)", (cid,))
+        seen = []
+        valid = verification.question_quality.valid
+
+        def record(row):
+            seen.append(row["id"])
+            return valid(row)
+
+        monkeypatch.setattr(verification.question_quality, "valid", record)
+        after = verification.Pool(db, "Lab")
+        assert after.held == before.held == {2, 4}
+        assert after.ambiguous == before.ambiguous == set()
+        assert sorted(seen) == [1, 2, 3, 4]
+
+        # Without an explicit owner the other active mappings still count.
+        db.execute("UPDATE questions SET concept_id=NULL WHERE id=2")
+        db.execute("UPDATE questions SET concept_id=2 WHERE id=1")
+        unbound = verification.Pool(db, "Lab")
+        assert verification.fingerprint("71 × 3") in unbound.ambiguous
+        assert verification.fingerprint("2 × 4") in unbound.keys
+        assert verification.fingerprint("2 × 4") not in unbound.by_topic[2]
+        assert 2 not in unbound.held
+
+
 def test_disjoint_training_sources_cards_mock_and_pocket(course, tmp_path, monkeypatch):
     from cram_coach import learning_path
 

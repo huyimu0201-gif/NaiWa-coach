@@ -50,6 +50,22 @@ describe('Live classroom', () => {
     expect(unsavedStream(partial, { raw_output: partial } as TutorResponse)).toBe('');
   });
 
+  it('shows the first answer with its status even if the next animation frame is late', () => {
+    const log: string[] = [];
+    const frames = new Map<number, FrameRequestCallback>();
+    const pacer = livePacer(text => log.push(text), false,
+      cb => { frames.set(1, cb); return 1; }, id => frames.delete(id));
+    pacer.push(' ');
+    pacer.push('开头', false, true);
+    expect(log).toEqual([' 开头']);
+    expect(frames.size).toBe(0);
+    pacer.push('后续');
+    pacer.push('文字');
+    expect(frames.size).toBe(1);
+    pacer.finish(() => log.push('done'));
+    expect(log).toEqual([' 开头', ' 开头后续文字', 'done']);
+  });
+
   it('respects reduced motion without scheduling a single frame', () => {
     const log: string[] = [];
     const pacer = livePacer(s => log.push(s), true, () => { throw new Error('unexpected animation'); }, () => {});

@@ -37,6 +37,7 @@ import { HandwritingInput, StudyComparison, StudySteps } from '@/components/Stud
 import { PracticeChoices, ReviewNotes, Timing } from '@/components/PracticeControls';
 import { PracticeGrade } from '@/components/PracticeGrade';
 import { playSound } from '@/lib/prismSound';
+import { useStepMotion } from '@/lib/prismMotion';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { SourcePane } from '@/components/SourcePane';
 import { useSourceLayout } from '@/lib/useSourceLayout';
@@ -165,6 +166,7 @@ export function PracticeView({
 
   // Six-step practice state
   const [state, setState] = useState<PracticeState | null>(null);
+  const questionMotion = useStepMotion<HTMLElement>(state?.id ?? '', 1);
   const [loadingPractice, setLoadingPractice] = useState(false);
   const [busyPractice, setBusyPractice] = useState(false);
   const [intuitionTextDraft, setIntuitionText] = useDraft('');
@@ -653,7 +655,7 @@ export function PracticeView({
     if (step === 0) {
       const hasQuestions = state.total_count > 0;
       return (
-        <article className="study-stack study-start">
+        <article className="study-stack study-start nw-swap-in">
           <div className="study-start-intro">
             <div className="study-row study-eyebrow">
               <BookOpenCheck size={18} />
@@ -691,7 +693,7 @@ export function PracticeView({
     return (
       <div className="study-stack">
         <StudySteps labels={PRACTICE_STEPS} current={step} lang={lang} />
-        <article className="study-problem" data-testid="practice-stem">
+        <article className="study-problem" data-testid="practice-stem" ref={questionMotion}>
           <div className="study-between">
             <div className="study-row">
               <span className="study-eyebrow">{state.chapter}</span>
@@ -724,7 +726,7 @@ export function PracticeView({
             <DraftSlot store={answerTextDraft}>
               {value => (
                 <PracticeChoices
-                  options={retest.options} interactive={step === 4 && !busy}
+                  options={retest.options} interactive={step === 4} disabled={busy}
                   answer={value} onChange={setAnswerText} lang={lang}
                   gradedKey={step >= 5 ? retest.toDisplay(state.answer) : undefined}
                 />
@@ -732,7 +734,7 @@ export function PracticeView({
             </DraftSlot>
           )}
           {step >= 2 && step <= 3 && state.keywords.length > 0 && (
-            <div className="study-keywords">
+            <div className="study-keywords nw-swap-in">
               {state.keywords.map((kw, index) => <span key={index}>{kw}</span>)}
             </div>
           )}
@@ -749,7 +751,7 @@ export function PracticeView({
           </span>
         )}
         {step === 3 && (
-          <div className="study-composer">
+          <div className="study-composer nw-swap-in">
             <label className="study-prompt" htmlFor="study-intuition">{zh ? '你会从哪里入手？' : 'Where would you start?'}</label>
             <DraftSlot store={intuitionTextDraft}>
               {value => (
@@ -780,7 +782,7 @@ export function PracticeView({
           </div>
         )}
         {step === 4 && (
-          <div className="study-composer">
+          <div className="study-composer nw-swap-in">
             <label className="study-prompt" htmlFor="study-answer">
               {state.derivation[0]?.replace(state.cite, '').trim() || (zh ? '写下推导与结论' : 'Show your work')}
             </label>
@@ -829,13 +831,13 @@ export function PracticeView({
               )}
             </DraftSlot>
             <div className="study-between study-options-row">
-              <ConfidencePicker lang={lang} value={confidence} onChange={setConfidence} />
+              <ConfidencePicker lang={lang} value={confidence} onChange={setConfidence} disabled={busy} />
               <ReviewNotes lang={lang} tag={selectedTag} note={gradeNoteDraft} setTag={setSelectedTag} setNote={setGradeNote} />
             </div>
           </div>
         )}
         {step >= 5 && (
-          <section data-testid="practice-grade-result" className="study-stack study-grade" ref={gradeRef}>
+          <section data-testid="practice-grade-result" className="study-stack study-grade nw-swap-in" ref={gradeRef}>
             <PracticeGrade
               key={state.id}
               state={state}
@@ -1013,7 +1015,7 @@ export function PracticeView({
           </div>}
         </header>
         {planId && reviewedPlanCard ? (
-          <div className="study-empty" role="status">
+          <div className="study-empty nw-swap-in" role="status">
             <CheckCircle2 size={34} className="text-[var(--good)]" />
             <h2>{zh ? '已记录本次回忆' : 'Review saved'}</h2>
             <button type="button" className="study-primary" data-testid="card-plan-next" disabled={cardBusy} onClick={onPlanNext}>
@@ -1021,7 +1023,7 @@ export function PracticeView({
             </button>
           </div>
         ) : queueFailed ? (
-          <div className="study-empty" role="alert">
+          <div className="study-empty nw-swap-in" role="alert">
             <h2>{zh ? '无法读取复习卡片' : 'Could not load cards'}</h2>
             <button className="study-secondary" type="button" onClick={() => void loadFsrs()}>{zh ? '重试' : 'Retry'}</button>
           </div>
@@ -1082,7 +1084,7 @@ export function PracticeView({
             }}
           />
         ) : (
-          <article data-testid="fsrs-card" className="study-stack" key={currentCard.id}>
+          <article data-testid="fsrs-card" className="study-stack nw-step-in" key={currentCard.id}>
             <div className="study-between">
               <div className="study-row study-caption">
                 <strong>{reviewKind(currentCard, lang)}</strong>
@@ -1123,7 +1125,7 @@ export function PracticeView({
                     {value => (
                       <textarea
                         rows={2}
-                        value={value}
+                        value={submittingReview ? '' : value}
                         placeholder={occlusion && currentCard.recall_target
                           ? (zh ? '输入问号处的答案，留空会记为未答出。' : 'Enter the hidden label. Blank counts as missed.')
                           : zh ? '先回忆。可写下答案作对照，评分后清空。' : 'Recall first. Type an optional answer to compare. It clears after rating.'}
@@ -1156,11 +1158,11 @@ export function PracticeView({
                     </button>
                   </div>
                 </div>
-                <ConfidencePicker lang={lang} value={reviewConfidence} onChange={setReviewConfidence} />
+                <ConfidencePicker lang={lang} value={submittingReview ? null : reviewConfidence} onChange={setReviewConfidence} disabled={cardBusy} />
                 {!closedBook && <p className="study-assistance">{zh ? '开卷复习按辅助回忆记录。' : 'Open-book review counts as assisted.'}</p>}
               </div>
             ) : (
-              <div className="study-stack" data-testid="fsrs-card-back">
+              <div className="study-stack nw-swap-in" data-testid="fsrs-card-back">
                 {checked !== undefined && <strong data-testid="occlusion-verdict" className={checked ? 'study-verified' : 'study-assistance'}>
                   {checked ? (zh ? '核对一致' : 'Match') : (zh ? '未答出或与标签不符' : 'Missed or different label')}
                 </strong>}
@@ -1223,6 +1225,9 @@ export function PracticeView({
     );
   }
 
+  const hasGraph = Boolean(embeddedGraph || onOpenGraph);
+  const modeLocked = editing || busyPractice || planBusy || submittingReview || uploadingPhoto;
+  const keyboardTab = subTab === 'graph' || subTab === 'mock' ? 'fsrs' : subTab;
   return (
     <CitationScope course={subTab === 'drill' || (subTab === 'fsrs' && flipped) ? course : ''} onOpenPage={openCitation}>
     <div className="study-space study-practice" data-split={split}>
@@ -1237,7 +1242,8 @@ export function PracticeView({
       )}
       <section className="study-practice-main">
         <header className="study-practice-header">
-          <div className="study-review-strip" data-testid="review-mode-rail" data-has-mock={Boolean(onOpenMock)}>
+          <div className="study-review-strip" data-testid="review-mode-rail"
+            data-primary-count={2 + Number(Boolean(onOpenMock)) + Number(hasGraph)}>
           <div role="tablist" aria-label={zh ? '练习方式' : 'Practice mode'} className="study-tabs">
             {tabs.map(({ id, Icon, tier, ...tab }, index) => (
               <button
@@ -1251,8 +1257,8 @@ export function PracticeView({
                 role="tab"
                 aria-selected={subTab === id}
                 aria-controls="practice-content"
-                disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
-                tabIndex={subTab === id ? 0 : -1}
+                disabled={modeLocked}
+                tabIndex={keyboardTab === id ? 0 : -1}
                 onClick={() => selectSubTab(id)}
                 onKeyDown={event => {
                   if (event.isDefaultPrevented() || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -1278,17 +1284,34 @@ export function PracticeView({
             {onOpenMock && (
               <button
                 type="button"
-                className="study-review-mock nw-review-primary-tab"
+                className="nw-review-primary-tab"
                 data-tier="primary"
-                data-active={subTab === 'mock' ? 'true' : undefined}
+                aria-pressed={subTab === 'mock'}
                 data-testid="review-open-mock"
-                disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
+                disabled={modeLocked}
                 onClick={() => {
                   if (embeddedMock) selectSubTab('mock');
                   else onOpenMock();
                 }}
               >
                 <ClipboardCheck size={16} aria-hidden /><span>{zh ? '模拟考场' : 'Mock exam'}</span>
+              </button>
+            )}
+            {hasGraph && (
+              <button
+                type="button"
+                className="nw-review-primary-tab"
+                data-tier="primary"
+                data-testid="review-open-graph"
+                aria-label={zh ? '知识图谱与先修补救' : 'Knowledge graph & repair'}
+                aria-pressed={subTab === 'graph'}
+                disabled={modeLocked}
+                onClick={() => {
+                  if (embeddedGraph) selectSubTab('graph');
+                  else onOpenGraph?.();
+                }}
+              >
+                <Network size={16} aria-hidden /><span>{zh ? '知识图谱' : 'Graph'}</span>
               </button>
             )}
           </div>
@@ -1299,23 +1322,6 @@ export function PracticeView({
             </p>
           )}
         </header>
-        {(onOpenGraph || embeddedGraph) && (
-          <div className="nw-subtabs" role="group" aria-label={zh ? '复习扩展视图' : 'Review sub-views'}>
-            <button
-              type="button"
-              data-testid="review-open-graph"
-              aria-pressed={subTab === 'graph'}
-              disabled={editing || busyPractice || planBusy || submittingReview || uploadingPhoto}
-              onClick={() => {
-                if (embeddedGraph) selectSubTab('graph');
-                else onOpenGraph?.();
-              }}
-            >
-              <Network size={14} aria-hidden />
-              <span>{zh ? '知识图谱与先修补救' : 'Knowledge map & repair'}</span>
-            </button>
-          </div>
-        )}
         {filters && <aside className="study-plan study-between" data-testid="review-filters">
           <strong>{zh ? '复习筛选 · ' : 'Review filters · '}{filters}</strong>
           {!filteredEmpty && <button type="button" className="study-secondary" disabled={cardBusy} onClick={clearFilters}>

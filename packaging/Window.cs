@@ -38,7 +38,7 @@ sealed partial class CoachWindow : Form
     [DllImport("kernel32.dll")]
     static extern uint GetCurrentThreadId();
     static readonly Regex Operation = new Regex(
-        @"^\{""type"":""operation"",""operation_id"":""([a-zA-Z0-9_-]{1,96})""(?:,""phase"":""(start|accepted|visible|completed|failed|cancelled|detached)"")?\}$");
+        @"^\{""type"":""operation"",""operation_id"":""([a-zA-Z0-9_-]{1,96})""(?:,""phase"":""(start|accepted|received|visible|readable|completed|failed|cancelled|detached)"")?\}$");
     static readonly Regex RenderTiming = new Regex(@"^""naiwa\.(frame_gap|long_task):([0-9]{1,9})""$");
 
     // No disk, pipe or synchronous window calls in a WebView/WinForms callback.
@@ -81,10 +81,13 @@ sealed partial class CoachWindow : Form
         var match = Operation.Match(message);
         if (match.Success) {
             string phase = match.Groups[2].Success ? match.Groups[2].Value : "start";
+            string prior = operation;
             operation = match.Groups[1].Value;
             TraceEvent(phase);
-            if (phase == "completed" || phase == "failed" || phase == "cancelled" || phase == "detached")
-                operation = "";
+            if (phase == "received" || phase == "visible" || phase == "readable")
+                operation = prior;
+            else if (phase == "completed" || phase == "failed" || phase == "cancelled" || phase == "detached")
+                operation = prior == operation ? "" : prior;
             return true;
         }
         match = RenderTiming.Match(message);

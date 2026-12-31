@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize2, Minimize2, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { createFrameTask, gateCssMotion } from '@/lib/frameClock';
 import { isMotionReduced, isWindowBlurred } from '@/lib/prismMotion';
-import { emitLightboxOpen, useOverlayLayer } from '@/lib/overlayStack';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { emitLightboxOpen } from '@/lib/overlayStack';
+import { DialogSurface } from './VaulDrawerShell';
 import type { Lang } from '@/lib/types';
 
 /* 1. Breathing Orb (.prism-orb) */
@@ -58,7 +58,7 @@ export function PrismTicker({
       ? String(Math.max(0, Math.floor(value))).padStart(padStart, '0')
       : String(value);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = ref.current;
     if (!host) return;
     const prev = prevRef.current;
@@ -124,7 +124,7 @@ export function PrismProgressBar({
   const fillRef = useRef<HTMLDivElement>(null);
   const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((value / max) * 100))) : 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = fillRef.current;
     if (!el) return;
     if (indeterminate) {
@@ -248,11 +248,8 @@ export function PrismImageLightbox({
   lang?: Lang;
 }) {
   const [zoomed, setZoomed] = useState(false);
-  const { zClass } = useOverlayLayer('global-lightbox', 'lightbox', Boolean(src), onClose);
-  const dialog = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialog, Boolean(src));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setZoomed(false);
     if (src) {
       // V5-09: Force-close all hover/selection popovers immediately on lightbox open.
@@ -263,24 +260,10 @@ export function PrismImageLightbox({
   const content = (
     <AnimatePresence>
       {src ? (
-        <div
-          data-testid="media-lightbox"
-          className={cn('fixed inset-0 flex items-center justify-center p-4', zClass)}
-        >
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/78"
-            onClick={onClose}
-          />
-          <motion.div
-            ref={dialog} role="dialog" aria-modal="true" aria-label={alt || (lang === 'zh' ? '图片预览' : 'Image preview')}
-            initial={{ opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-            className="relative z-10 flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[var(--card)] shadow-2xl"
+          <DialogSurface overlayId="global-lightbox" layer="lightbox" onClose={onClose}
+            frameTestId="media-lightbox" scrim="bg-black/78"
+            aria-label={alt || (lang === 'zh' ? '图片预览' : 'Image preview')}
+            className="relative z-10 flex max-h-[90dvh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[var(--card)] shadow-2xl"
           >
             <div className="flex items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-2.5 text-xs">
               <div className="min-w-0">
@@ -291,6 +274,7 @@ export function PrismImageLightbox({
                 <button
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
+                  aria-pressed={zoomed}
                   className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--line)] text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
                   aria-label={zoomed ? (lang === 'zh' ? '缩小' : 'Zoom out') : lang === 'zh' ? '放大' : 'Zoom in'}
                 >
@@ -306,20 +290,19 @@ export function PrismImageLightbox({
                 </button>
               </div>
             </div>
-            <div className="overflow-auto bg-black/20 p-3 flex items-center justify-center">
+            <div className="min-h-0 overflow-auto overscroll-contain bg-black/20 p-3 [scrollbar-gutter:stable]">
               <img
                 decoding="async"
                 src={src}
                 alt={alt || 'Preview'}
                 onClick={() => setZoomed((z) => !z)}
                 className={cn(
-                  'rounded-lg object-contain transition-transform duration-200 cursor-zoom-in',
-                  zoomed ? 'max-w-none w-[150%] cursor-zoom-out' : 'max-h-[76vh] max-w-full',
+                  'mx-auto max-h-[76dvh] max-w-full origin-top-left rounded-lg object-contain transition-[scale] duration-(--motion-enter) ease-(--ease-out)',
+                  zoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in',
                 )}
               />
             </div>
-          </motion.div>
-        </div>
+          </DialogSurface>
       ) : null}
     </AnimatePresence>
   );

@@ -149,6 +149,7 @@ export interface DashboardDueCard {
 }
 
 export interface DashboardResume {
+  concept_id?: number | null;
   kind: 'practice' | 'tutor' | 'review';
   target_id: number;
   updated_at: string | null;
@@ -938,6 +939,7 @@ export interface MistakeRecall {
 }
 
 export interface TutorResponse extends ModelOutcome {
+  scope_id?: string;
   recall_miss?: boolean;
   can_reveal_step?: boolean;
   tutor_mode?: 'gated' | 'speedrun';
@@ -1635,6 +1637,7 @@ export interface LocalSnapshot {
 }
 export interface BackupHealth {
   healthy: boolean;
+  checking?: boolean;
   error_code: string | null;
   last_attempt_at: string | null;
   latest_daily: string | null;

@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { useReducedMotion } from 'motion/react';
+import { useMotionTier } from '@/lib/prismMotion';
 import { cn } from '@/lib/utils';
 
 // Ported from liquid-glass-react (MIT) shader-utils.ts
@@ -86,7 +86,7 @@ export function LiquidGlassRim({
   children: React.ReactNode;
 }) {
   const filterId = useId().replace(/:/g, '');
-  const reduced = useReducedMotion();
+  const reduced = useMotionTier() !== 'standard';
   const image = useRef<SVGFEImageElement>(null);
 
   useEffect(() => {

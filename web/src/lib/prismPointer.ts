@@ -1,20 +1,8 @@
-/* NaiWa Coach Flagship · Event-Driven Prism Rim, Localized Hover Sheen,
- * Optical Click Ripple & Second-Order Damped Spring Micro-Physics.
- *
- * Adapted from Obsidian Prism (`prism-rim-canvas.js`, `motion-engine.js`, `ripple-core.js`).
- * Invariants:
- * - Strict CSP: zero inline HTML `style=""` attributes, zero `data:` URLs; Canvas 2D + CSSOM setProperty only.
- * - Strict Zero Idle rAF: `raf` is scheduled ONLY on `pointermove`, cleared to 0 immediately on flush,
- *   and never self-loops. Auto-hibernates on window blur, hidden tab, `prefers-reduced-motion`,
- *   `prefers-reduced-transparency`, `forced-colors`, and `data-prism-motion="off"`.
- */
-
 import {
   getPrismPrefs,
   isMotionReduced,
   isWindowBlurred,
   prefersReducedTransparency,
-  springAnimate,
   subscribePrismPrefs,
 } from './prismMotion';
 import {
@@ -126,32 +114,6 @@ const RIM_SURFACE_SELECTOR = [
   '.nw-review-primary-tab',
 ].join(',');
 
-const PRESS_SPRING_SELECTOR = [
-  '.nw-btn',
-  '.nw-nav > button',
-  '.nw-island-trigger',
-  '.nw-island-links button',
-  '.nw-segment button',
-  '.study-primary',
-  '.study-secondary',
-  '.study-review-strip button',
-  '.nw-rail-tools-toggle',
-  '.nw-rail-tool-btn',
-  '.nw-cockpit-tile',
-].join(',');
-
-const RIPPLE_SELECTOR = [
-  '.nw-btn',
-  '.nw-island-trigger',
-  '.nw-island-links button',
-  '.nw-nav > button',
-  '.nw-segment button',
-  '.study-primary',
-  '.study-secondary',
-  '.study-review-strip button',
-  '.nw-cockpit-tile',
-].join(',');
-
 interface SurfaceEntry {
   host: HTMLElement;
   cv: HTMLCanvasElement;
@@ -180,7 +142,7 @@ function isForcedColors(): boolean {
 function canRunPrismPointer(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (isWindowBlurred() || isMotionReduced() || prefersReducedTransparency() || isForcedColors()) return false;
-  return getPrismPrefs().motion !== 'off';
+  return getPrismPrefs().motion === 'standard';
 }
 
 function strokeRoundedRect(
@@ -209,47 +171,6 @@ function distanceToRect(x: number, y: number, w: number, h: number): number {
   const dx = x < 0 ? -x : x > w ? x - w : 0;
   const dy = y < 0 ? -y : y > h ? y - h : 0;
   return Math.hypot(dx, dy);
-}
-
-function isEditableElement(el: Element | null): boolean {
-  if (!el) return false;
-  const tag = el.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return (el as HTMLElement).isContentEditable;
-}
-
-function spawnOpticalRipple(target: HTMLElement, clientX: number, clientY: number) {
-  if (!target.isConnected || isMotionReduced() || isWindowBlurred() || isForcedColors()) return;
-  const rect = target.getBoundingClientRect();
-  if (rect.width < 18 || rect.height < 18) return;
-
-  // Ensure clipping host without breaking overflow popovers
-  if (!target.hasAttribute('data-prism-ripple-host')) {
-    target.setAttribute('data-prism-ripple-host', '1');
-  }
-
-  const wave = document.createElement('span');
-  wave.className = 'nw-prism-ripple';
-  wave.setAttribute('aria-hidden', 'true');
-  const lx = clientX - rect.left;
-  const ly = clientY - rect.top;
-  const maxDist = Math.max(
-    Math.hypot(lx, ly),
-    Math.hypot(rect.width - lx, ly),
-    Math.hypot(lx, rect.height - ly),
-    Math.hypot(rect.width - lx, rect.height - ly),
-  );
-  wave.style.setProperty('--rx', `${lx.toFixed(1)}px`);
-  wave.style.setProperty('--ry', `${ly.toFixed(1)}px`);
-  wave.style.setProperty('--rs', `${Math.max(36, Math.ceil(maxDist * 2.1))}px`);
-  target.appendChild(wave);
-
-  const cleanup = () => {
-    wave.remove();
-  };
-  wave.addEventListener('animationend', cleanup, { once: true });
-  wave.addEventListener('animationcancel', cleanup, { once: true });
-  window.setTimeout(cleanup, 520);
 }
 
 let initialized = false;
@@ -527,7 +448,8 @@ export function initPrismPointerEngine(): () => void {
         continue;
       }
       const { rect, radius } = rectCache.get(host);
-      if (rect.width < 12 || rect.height < 12) continue;
+      // Never allocate a document-sized backing store for a long lesson.
+      if (rect.width < 12 || rect.height < 12 || rect.height > window.innerHeight || rect.width * rect.height > 640_000) continue;
       measurements.push({ host, rect, radius });
     }
 
@@ -560,7 +482,7 @@ export function initPrismPointerEngine(): () => void {
   };
 
   const onPointerMove = (ev: PointerEvent) => {
-    if (ev.pointerType === 'touch') return;
+    if (ev.pointerType === 'touch' || ev.buttons) return;
     if (!canRunPrismPointer()) return;
     ptrX = ev.clientX;
     ptrY = ev.clientY;
@@ -582,24 +504,6 @@ export function initPrismPointerEngine(): () => void {
         if (!host.isConnected) removeEntry(host);
       }
     }, PRISM_IDLE_STOP_MS);
-  };
-
-  const onPointerDown = (ev: PointerEvent) => {
-    if (ev.button !== 0 || !canRunPrismPointer()) return;
-    const raw = ev.target instanceof Element ? ev.target : null;
-    if (!raw || isEditableElement(raw)) return;
-
-    const btn = raw.closest?.(PRESS_SPRING_SELECTOR);
-    if (btn instanceof HTMLElement && !btn.hasAttribute('disabled') && btn.getAttribute('aria-disabled') !== 'true') {
-      springAnimate(
-        btn,
-        [{ transform: 'scale(1)' }, { transform: 'scale(0.972)' }, { transform: 'scale(1)' }],
-        { preset: 'micro', slot: 'prism-press' },
-      );
-      if (btn.matches(RIPPLE_SELECTOR)) {
-        spawnOpticalRipple(btn, ev.clientX, ev.clientY);
-      }
-    }
   };
 
   const onPointerLeave = () => {
@@ -637,12 +541,10 @@ export function initPrismPointerEngine(): () => void {
 
   const passive = { passive: true } as const;
   document.addEventListener('pointermove', onPointerMove, passive);
-  document.addEventListener('pointerdown', onPointerDown, passive);
   document.documentElement.addEventListener('pointerleave', onPointerLeave, passive);
   window.addEventListener('blur', onHibernate);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) onHibernate();
-  });
+  const onVisibility = () => { if (document.hidden) onHibernate(); };
+  document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('resize', onResize, passive);
   window.addEventListener('scroll', onScroll, { passive: true, capture: true });
 
@@ -651,9 +553,9 @@ export function initPrismPointerEngine(): () => void {
     cancelPending();
     unsubPrefs();
     document.removeEventListener('pointermove', onPointerMove);
-    document.removeEventListener('pointerdown', onPointerDown);
     document.documentElement.removeEventListener('pointerleave', onPointerLeave);
     window.removeEventListener('blur', onHibernate);
+    document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('resize', onResize);
     window.removeEventListener('scroll', onScroll, true);
     for (const host of [...entries.keys()]) removeEntry(host);

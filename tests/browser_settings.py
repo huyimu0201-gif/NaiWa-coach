@@ -239,7 +239,7 @@ class Drawers:
         # An untranscribed image still opens in the reader, without a fake
         # checkpoint or any automatic image upload.
         topics = self.page.locator('[data-testid^="outline-concept-"]')
-        topics.filter(has_text="question").first.click()
+        topics.filter(has_text="待核对的原页").first.click()
         expect(tid("lesson-reading")).to_contain_text("question.png")
         tid("lesson-reading").get_by_role("button", name="查看原页").click()
         expect(tid("source-split-pane")).to_be_visible()
@@ -248,7 +248,7 @@ class Drawers:
         topics.filter(has_text="Kinematics").first.click()
         expect(tid("live-transcript")).to_be_visible()
         self.open_import()
-        expect(tid("import-append")).to_contain_text("Nova")
+        expect(tid("import-append")).to_be_enabled()
         self.click("import-tab-folders")
         tid("file-tiers-panel").locator(
             'button[data-testid$="-T0"][aria-pressed="false"]'
@@ -271,6 +271,7 @@ class Drawers:
         tid("import-folder-0").fill(str(self.root / "later"))
         tid("ingest-recognize-scans").check()
         request = self.job("import-submit-btn", "ingest", recognize=True)
+        assert request["course"] == "Nova"
         assert "template" not in request and "new_only" not in request
         expect(tid("scan-recognition")).to_contain_text("已识别 1 页")
         print(

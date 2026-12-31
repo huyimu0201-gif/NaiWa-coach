@@ -707,7 +707,7 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     """Build one plan before assigning any source. A rerun can change provider."""
     progress("map", 0, 1, "")
     scope = None if local else index_scope.current()
-    version = db.execute("PRAGMA data_version").fetchone()[0]
+    version = scope.revision if scope else index_scope._version(db, course)
     sources = scope.source if scope else _collect(db, course, cancel, local=local)
     units = list(sources.units.values())
     total = len(units)
@@ -838,8 +838,11 @@ def compile_course(db, data, course, args, progress, cancel, *, local=False):
     try:
         if scope:
             scope.check(route=False)
-        elif db.execute("PRAGMA data_version").fetchone()[0] != version:
-            if _collect(db, course, cancel, local=local) != sources:
+        else:
+            from . import sprint
+
+            sprint.guard(db, course, "index", {})
+            if index_scope._version(db, course) != version:
                 raise ValueError("Sources changed while indexing")
         prior = db.execute(
             """SELECT count(*) n, max(origin='model') compiled FROM concepts

@@ -11,6 +11,7 @@ import {
 import { buildPageSelectionReference, isPlaceholderSourceText } from '@/lib/tutorStudio';
 import type { CardAnchor, Lang, PageRecord } from '@/lib/types';
 import { CodeSnippetCard } from './ui/CodeSnippetCard';
+import { previewRegion, RegionPreview } from './canvas/RegionPreview';
 import '@/styles/source.css';
 
 const OcclusionEditor = lazy(() => import('./canvas/OcclusionEditor'));
@@ -29,12 +30,14 @@ export type SourcePage = PageRecord & {
   previous: Neighbor;
   following: Neighbor;
 };
+export type CardSave = { card_ids: number[] } & Pick<SourcePage, 'scope_id' | 'page_version' | 'linked_cards'>;
 type Selection = { box: Region | null; text: string; before?: string };
 type Edit = { mode: 'excerpt' } | { mode: 'occlusion'; image: Blob; region: Region };
 type Props = {
   course: string;
   page: SourcePage;
   image: string | null;
+  imageSize?: { width: number; height: number } | null;
   quote?: string;
   region?: Region | null;
   lang: Lang;
@@ -143,7 +146,7 @@ const Transcript = memo(function Transcript({ page, lang, quote, onPick }: {
 });
 
 export default function SourceReader({
-  course, page, image, quote = '', region, lang, onInspect, onNavigate, onQuoteSelection, origin,
+  course, page, image, imageSize, quote = '', region, lang, onInspect, onNavigate, onQuoteSelection, origin,
 }: Props) {
   const zh = lang === 'zh';
   const posKey = `naiwa.source.pos:${course}:${page.id}${image ? '' : ':text'}`;
@@ -165,9 +168,9 @@ export default function SourceReader({
       ? window.matchMedia('(pointer: fine)').matches
       : false,
   );
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!!imageSize);
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [dragging, setDragging] = useState<Region | null>(null);
+  const preview = useRef<SVGRectElement>(null);
   const [editing, setEditing] = useState<Edit | null>(null);
   const [front, setFront] = useState('');
   const [back, setBack] = useState('');
@@ -177,6 +180,7 @@ export default function SourceReader({
   const [saved, setSaved] = useState(0);
   const alive = useRef(true);
   const viewport = useRef<HTMLDivElement>(null);
+  const zoomAnchor = useRef<Point | null>(null);
   const illustration = useRef<HTMLImageElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const occlusionTrigger = useRef<HTMLButtonElement>(null);
@@ -229,13 +233,25 @@ export default function SourceReader({
     return { marker: null, phrase: '', matched: false };
   }, [region, page, quote, hasRealText, savedPos]);
 
-  const box = dragging || (selection ? selection.box : marker);
+  const box = selection ? selection.box : marker;
   const excerpt = useMemo(() => {
     const candidate = selection?.text ?? (marker ? regionText(page.glyphs, marker) : '');
     return isPlaceholderSourceText(candidate) ? '' : candidate;
   }, [selection, marker, page.glyphs]);
   const canExcerpt = hasRealText || Boolean(excerpt);
   const canSelect = isPdf && !locked && !!editable && ready;
+
+  function zoomTo(next: number) {
+    if (zoom === next) return;
+    const el = viewport.current;
+    if (el && ready) {
+      zoomAnchor.current = {
+        x: (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth,
+        y: (el.scrollTop + el.clientHeight / 2) / el.scrollHeight,
+      };
+    }
+    setZoom(next);
+  }
 
   useEffect(() => {
     alive.current = true;
@@ -256,8 +272,19 @@ export default function SourceReader({
       else if (first) el.scrollTop = savedPos?.top ?? 0;
       return;
     }
+    if (zoomAnchor.current) {
+      const { x, y } = zoomAnchor.current;
+      zoomAnchor.current = null;
+      el.scrollTo({ left: x * el.scrollWidth - el.clientWidth / 2, top: y * el.scrollHeight - el.clientHeight / 2, behavior: 'instant' });
+      return;
+    }
     const explicitFocus = selection ? selection.box : (region || matched ? marker : null);
     if (explicitFocus) {
+      // Do not move the page underneath a just-finished pointer selection.
+      if (selection && explicitFocus.x * el.scrollWidth >= el.scrollLeft &&
+          (explicitFocus.x + explicitFocus.w) * el.scrollWidth <= el.scrollLeft + el.clientWidth &&
+          explicitFocus.y * el.scrollHeight >= el.scrollTop &&
+          (explicitFocus.y + explicitFocus.h) * el.scrollHeight <= el.scrollTop + el.clientHeight) return;
       el.scrollLeft = (explicitFocus.x + explicitFocus.w / 2) * el.scrollWidth - el.clientWidth / 2;
       el.scrollTop = (explicitFocus.y + explicitFocus.h / 2) * el.scrollHeight - el.clientHeight / 2;
       return;
@@ -287,9 +314,20 @@ export default function SourceReader({
         }));
       } catch { /* ignore */ }
     };
+    let pending: number | undefined;
+    const scheduleSave = () => {
+      window.clearTimeout(pending);
+      pending = window.setTimeout(savePos, 120);
+    };
     savePos();
-    el.addEventListener('scroll', savePos, { passive: true });
-    return () => el.removeEventListener('scroll', savePos);
+    el.addEventListener('scroll', scheduleSave, { passive: true });
+    window.addEventListener('pagehide', savePos);
+    return () => {
+      window.clearTimeout(pending);
+      el.removeEventListener('scroll', scheduleSave);
+      window.removeEventListener('pagehide', savePos);
+      savePos();
+    };
   }, [image, posKey, zoom, ready]);
 
   useEffect(() => {
@@ -324,11 +362,11 @@ export default function SourceReader({
     if (!state || event.pointerId !== state.id) return;
     const area = rectangle(state.start, point(event, state.bounds));
     if (!finish) {
-      setDragging(area);
+      previewRegion(preview.current, area);
       return;
     }
     drag.current = null;
-    setDragging(null);
+    previewRegion(preview.current, null);
     if (area.w * state.bounds.width >= 3 && area.h * state.bounds.height >= 3) select(area);
   }
 
@@ -375,17 +413,14 @@ export default function SourceReader({
     window.getSelection()?.removeAllRanges();
   }
 
-  async function added(ids: number[]) {
+  function added(ids: number[], receipt: CardSave) {
     if (!alive.current) return;
     setEditing(null);
     setSaved(ids.length);
-    try {
-      const current = await apiPost<SourcePage>('source_context', { course, id: page.id });
-      if (alive.current && current.scope_id === page.scope_id && current.page_version === page.page_version) {
-        setLinks(current.linked_cards || []);
-      }
-    } catch {
-      if (alive.current) setError(zh ? '请重新打开原页以刷新关联卡片。' : 'Reopen the page to refresh its linked cards.');
+    if (receipt.scope_id === page.scope_id && receipt.page_version === page.page_version && receipt.linked_cards) {
+      setLinks(receipt.linked_cards);
+    } else {
+      setError(zh ? '请重新打开原页以刷新关联卡片。' : 'Reopen the page to refresh its linked cards.');
     }
   }
 
@@ -397,11 +432,11 @@ export default function SourceReader({
     setBusy(true);
     setError('');
     try {
-      const { card_ids } = await apiPost<{ card_ids: number[] }>('study_cards', {
+      const receipt = await apiPost<CardSave>('study_cards', {
         course, scope_id: page.scope_id, page_id: page.id, page_version: page.page_version,
-        region: selection ? selection.box : marker, mode: 'excerpt', front, back,
+        region: selection ? selection.box : marker, mode: 'excerpt', front, back, include_links: true,
       });
-      await added(card_ids);
+      added(receipt.card_ids, receipt);
     } catch {
       setError(zh ? '未保存。请检查课程和原页版本，再重试。' : 'Not saved. Check the course and source version before retrying.');
     } finally {
@@ -437,11 +472,11 @@ export default function SourceReader({
           )}
           {image && <div className="source-zoom-group">
             <button type="button" className="nw-icon" aria-label={zh ? '缩小' : 'Zoom out'} disabled={zoom === 1}
-              onClick={() => setZoom(zoom - .5)}><Minus /></button>
+              onClick={() => zoomTo(zoom - .5)}><Minus /></button>
             <button type="button" className="nw-btn quiet" aria-label={zh ? '适应宽度' : 'Fit width'}
-              onClick={() => setZoom(1)}>{zoom * 100}%</button>
+              onClick={() => zoomTo(1)}>{zoom * 100}%</button>
             <button type="button" className="nw-icon" aria-label={zh ? '放大' : 'Zoom in'} disabled={zoom === 4}
-              onClick={() => setZoom(zoom + .5)}><Plus /></button>
+              onClick={() => zoomTo(zoom + .5)}><Plus /></button>
             <button type="button" className="nw-icon" aria-label={zh ? '查看大图' : 'Enlarge image'} onClick={onInspect}><Maximize2 /></button>
           </div>}
         </div>
@@ -458,12 +493,16 @@ export default function SourceReader({
               if (!canSelect || !selecting || !e.isPrimary || e.button !== 0 || drag.current) return;
               const bounds = e.currentTarget.getBoundingClientRect();
               e.currentTarget.setPointerCapture(e.pointerId);
+              e.currentTarget.dataset.dragging = 'true';
               drag.current = { id: e.pointerId, start: point(e, bounds), bounds };
             }}
             onPointerMove={e => move(e)}
             onPointerUp={e => move(e, true)}
             onLostPointerCapture={e => {
-              if (drag.current?.id === e.pointerId) { drag.current = null; setDragging(null); }
+              if (drag.current && drag.current.id !== e.pointerId) return;
+              delete e.currentTarget.dataset.dragging;
+              drag.current = null;
+              previewRegion(preview.current, null);
             }}
             onKeyDown={e => {
               if (!canSelect || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -475,8 +514,10 @@ export default function SourceReader({
               setSelecting(true);
             }}
           >
-            <img ref={illustration} src={image} alt={page.filename + ' p.' + page.num} draggable={false} onLoad={() => setReady(true)} />
-            {box && <span className="source-mark" data-testid="source-highlight" data-picked={!!(selection || dragging)}
+            <img ref={illustration} src={image} width={imageSize?.width} height={imageSize?.height}
+              alt={page.filename + ' p.' + page.num} draggable={false} onLoad={() => setReady(true)} />
+            <RegionPreview ref={preview} />
+            {box && <span className="source-mark" data-testid="source-highlight" data-picked={!!selection}
               style={position(box)} aria-hidden />}
           </div>
         </div>
@@ -498,7 +539,7 @@ export default function SourceReader({
 
       {/* Selection bar: ask teacher directly (#47) + clear */}
       {selection && !editing && (
-        <div className="source-picked" data-testid="source-selection-bar">
+        <div className="source-picked nw-swap-in" data-testid="source-selection-bar">
           <span data-testid="source-selected-text">
             {selection.text || (zh ? '选区无可提取文字，可制作遮挡卡。' : 'No text in region. Create an occlusion card instead.')}
           </span>
@@ -540,7 +581,7 @@ export default function SourceReader({
       )}
       <div ref={panel} className="source-editor">
         {editing?.mode === 'excerpt' && (
-          <form onSubmit={e => { e.preventDefault(); void saveExcerpt(); }}>
+          <form className="nw-swap-in" onSubmit={e => { e.preventDefault(); void saveExcerpt(); }}>
             <label>{zh ? '卡片正面' : 'Prompt'}
               <input type="text" required maxLength={1000} value={front} data-testid="excerpt-front" onChange={e => setFront(e.target.value)} />
             </label>
@@ -567,7 +608,7 @@ export default function SourceReader({
             />
           </Suspense>
         )}
-        {!!saved && <p role="status" className="source-caption" data-testid="source-saved">
+        {!!saved && <p role="status" className="source-caption nw-swap-in" data-testid="source-saved">
           {zh ? saved + ' 张卡已加入复习，保留本页出处。' : 'Cards in review with a source link · ' + saved}
         </p>}
         {error && <p className="nw-error" role="alert">{error}</p>}

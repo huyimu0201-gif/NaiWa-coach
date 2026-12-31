@@ -1,8 +1,8 @@
-/* NaiWa Coach v4 · Second-Order Damped Spring Motion Engine & Hibernation Controller
+/* NaiWa Coach · shared timings, motion preferences and visibility
  * Adapted from Conductor prism-motion.js — strictly CSP-compliant (CSSOM setProperty only).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { MotionTier } from './types';
 
 export interface PrismPrefs {
@@ -18,6 +18,79 @@ const DEFAULTS: PrismPrefs = {
   glassRefraction: false,
 };
 
+// One clock for CSS, Motion, WAAPI and controls with a millisecond API.
+const timings = { press: 80, quick: 120, swap: 160, enter: 200, exit: 120, panel: 240 };
+type MotionKind = keyof typeof timings;
+const settle: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const leave: [number, number, number, number] = [0.4, 0, 0.8, 0.4];
+export const settleEasing = `cubic-bezier(${settle})`;
+
+export function motionDuration(kind: MotionKind, tier: MotionTier) {
+  if (tier === 'off') return 0;
+  return tier === 'subtle' ? Math.min(100, timings[kind]) : timings[kind];
+}
+
+export function motionTiming(kind: MotionKind, tier: MotionTier) {
+  return { type: 'tween' as const, duration: motionDuration(kind, tier) / 1000, ease: kind === 'exit' ? leave : settle };
+}
+
+function effectiveTier(): MotionTier {
+  return isMotionReduced() ? 'off' : currentPrefs.motion;
+}
+
+export function useMotionTier() {
+  return useSyncExternalStore(subscribePrismPrefs, effectiveTier, () => 'off' as const);
+}
+
+// Keep editors, scroll offsets and focus alive when only the item changes.
+export function useStepMotion<T extends HTMLElement>(identity: string | number, direction: number | 'auto' = 0) {
+  const ref = useRef<T>(null);
+  const previous = useRef(identity);
+  const running = useRef<Animation | null>(null);
+  const tier = useMotionTier();
+  useLayoutEffect(() => () => {
+    running.current?.cancel();
+    running.current = null;
+  }, [tier]);
+  useLayoutEffect(() => {
+    if (previous.current === identity) return;
+    const movement = direction === 'auto' ? Number(identity) - Number(previous.current) : direction;
+    previous.current = identity;
+    const node = ref.current;
+    if (!node?.animate || tier === 'off' || isWindowBlurred()) return;
+    // Rapid stepping replaces content immediately. Let the current frame settle
+    // once instead of dimming or pulling the same surface sideways on every tap.
+    const active = running.current;
+    if (active?.playState === 'running' && (active.effect as KeyframeEffect)?.target === node) return;
+    const delta = tier === 'standard' ? Math.sign(movement) * 6 : 0;
+    running.current = node.animate(
+      delta
+        ? [{ opacity: 0.66, transform: `translateX(${delta}px)` }, { opacity: 1, transform: 'none' }]
+        : [{ opacity: 0.66 }, { opacity: 1 }],
+      { duration: motionDuration('swap', tier), easing: settleEasing },
+    );
+  }, [identity, tier, direction]);
+  return ref;
+}
+
+// CSS takes over the current interpolated value if a menu reopens mid-exit.
+// Its owner drops all interaction and focus handling on the first close frame.
+export function usePopoverPresence(open: boolean) {
+  const tier = useMotionTier();
+  const [retained, setRetained] = useState(false);
+  useEffect(() => {
+    if (open || tier === 'off') {
+      setRetained(open);
+      return;
+    }
+    if (!retained) return;
+    const timeout = window.setTimeout(() => setRetained(false), motionDuration('exit', tier));
+    return () => window.clearTimeout(timeout);
+  }, [open, retained, tier]);
+  return open || (retained && tier !== 'off');
+}
+
+// Retained for the legacy primitive API. Active surfaces use the timing map above.
 export interface SpringSpec {
   stiffness: number;
   damping: number;
@@ -175,90 +248,22 @@ export function getMotionTransition(
   };
 }
 
-const animSlots = new WeakMap<Element, Map<string, Animation>>();
-
-export function springAnimate(
-  el: Element | null | undefined,
-  keyframes: Keyframe[] | PropertyIndexedKeyframes,
-  opts: {
-    preset?: keyof typeof SPRING_PRESETS;
-    slot?: string;
-    delay?: number;
-    durationMs?: number;
-    fill?: FillMode;
-  } = {},
-): { finished: Promise<unknown>; cancel: () => void } {
-  if (!el || typeof el.animate !== 'function' || isMotionReduced() || isWindowBlurred()) {
-    return { finished: Promise.resolve(), cancel() {} };
-  }
-  const slot = opts.slot || 'default';
-  let map = animSlots.get(el);
-  if (!map) {
-    map = new Map();
-    animSlots.set(el, map);
-  }
-  const prev = map.get(slot);
-  if (prev) {
-    try {
-      prev.cancel();
-    } catch {
-      // ignore
-    }
-  }
-  const solved = solveSpring(opts.preset || 'snappy');
-  const subtle = currentPrefs.motion === 'subtle';
-  const duration = subtle ? Math.min(150, solved.durationMs) : opts.durationMs || solved.durationMs;
-  const easing = subtle ? 'ease-out' : solved.easing;
-  try {
-    const anim = el.animate(keyframes, {
-      duration,
-      delay: opts.delay || 0,
-      easing,
-      fill: opts.fill || 'none',
-    });
-    map.set(slot, anim);
-    anim.finished.then(
-      () => {
-        if (map?.get(slot) === anim) map.delete(slot);
-      },
-      () => {},
-    );
-    return {
-      finished: anim.finished,
-      cancel: () => {
-        try {
-          anim.cancel();
-        } catch {
-          // ignore
-        }
-      },
-    };
-  } catch {
-    return { finished: Promise.resolve(), cancel() {} };
-  }
-}
-
 function applyRootMotionState() {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  const osReduced = Boolean(reducedMql?.matches);
   const osReducedTrans = Boolean(reducedTransMql?.matches);
-  const effective: MotionTier = osReduced ? 'off' : currentPrefs.motion;
+  const effective = effectiveTier();
   root.dataset.prismMotion = effective;
+  for (const kind of Object.keys(timings) as MotionKind[]) {
+    root.style.setProperty(`--motion-${kind}`, `${motionDuration(kind, effective)}ms`);
+  }
+  root.style.setProperty('--ease-out', settleEasing);
+  root.style.setProperty('--ease-in', `cubic-bezier(${leave})`);
   root.dataset.prismSound = currentPrefs.soundEnabled ? '1' : '0';
   if (osReducedTrans) {
     root.dataset.prismReducedTrans = '1';
   } else {
     delete root.dataset.prismReducedTrans;
-  }
-
-  const names = ['snappy', 'bouncy', 'gentle', 'micro', 'indicator'] as const;
-  for (const name of names) {
-    const s = solveSpring(name);
-    const dur = effective === 'off' ? 0 : effective === 'subtle' ? Math.min(180, s.durationMs) : s.durationMs;
-    const ease = effective === 'off' ? 'linear' : effective === 'subtle' ? 'cubic-bezier(0.22, 1, 0.36, 1)' : s.easing;
-    root.style.setProperty(`--prism-spring-${name}`, ease);
-    root.style.setProperty(`--prism-dur-${name}`, `${dur}ms`);
   }
 }
 

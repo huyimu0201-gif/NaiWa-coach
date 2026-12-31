@@ -5,6 +5,7 @@ Otherwise discovery only touches the configured loopback Ollama endpoint.
 Remote calls never run inside a study database write transaction.
 """
 
+from collections import OrderedDict
 from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -34,6 +35,14 @@ _EMBED_MODEL = re.compile(
 _BATCH = 16
 _MAX_BYTES = 8 * 1024**2
 _MAX_DIMS = 8192
+_MAX_VECTORS = 32768
+_CHUNK_LENGTH = 1056
+_CHUNK_REF = struct.Struct("<qq32s")
+_MANIFESTS = OrderedDict()
+_MANIFEST_LOCK = threading.Lock()
+_PAGES = """SELECT p.id,p.body FROM active_pages p
+    WHERE p.course=? AND p.body IS NOT NULL AND p.body!=''
+    AND NOT EXISTS(SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)"""
 
 
 def retrieval_policy(function):
@@ -250,23 +259,42 @@ def _cache(data):
         raise
 
 
-def _chunks(db, course):
-    rows = db.execute(
-        """SELECT p.id,p.body FROM active_pages p
-        WHERE p.course=? AND p.body IS NOT NULL AND p.body!=''
-        AND NOT EXISTS(SELECT 1 FROM paper_sealed s WHERE s.page_id=p.id)
-        ORDER BY p.id""",
-        (course,),
-    )
+def _chunks(db, course, namespace):
+    version = "SELECT source_token FROM course_revisions WHERE course=?"
+    row = db.execute(version, (course,)).fetchone()
+    identity = (course, row[0], namespace) if row and row[0] else None
+    with _MANIFEST_LOCK:
+        manifest = _MANIFESTS.get(identity)
+        if manifest is not None:
+            _MANIFESTS.move_to_end(identity)
+    if manifest is not None:
+        for pid, offset, key in _CHUNK_REF.iter_unpack(manifest):
+            yield pid, offset, key, None
+        return
+
+    # At most four 1.5 MiB manifests. Larger courses continue streaming.
+    refs = bytearray() if identity is not None else None
+    rows = db.execute(_PAGES + " ORDER BY p.id", (course,))
     for pid, body in rows:
         # Overlap preserves definitions straddling passage boundaries. No
         # filename, enclosing directory, private answer field or model key.
         for start in range(0, len(body), 960):
-            text = body[start : start + 1056].strip()
+            text = body[start : start + _CHUNK_LENGTH].strip()
             if text:
-                yield pid, text, start
-            if start + 1056 >= len(body):
+                key = sha256(namespace + text.encode()).digest()
+                if refs is not None:
+                    if len(refs) >= _CHUNK_REF.size * _MAX_VECTORS:
+                        refs = None
+                    else:
+                        refs.extend(_CHUNK_REF.pack(pid, start, key))
+                yield pid, start, key, text
+            if start + _CHUNK_LENGTH >= len(body):
                 break
+    if refs is not None and row == db.execute(version, (course,)).fetchone():
+        with _MANIFEST_LOCK:
+            _MANIFESTS[identity] = bytes(refs)
+            if len(_MANIFESTS) > 4:
+                _MANIFESTS.popitem(last=False)
 
 
 def _read(cache, keys):
@@ -313,7 +341,8 @@ def _fetch(cache, route, ids, missing, cancel, deadline):
                 )
                 cache.execute(
                     """DELETE FROM vectors WHERE rowid<=
-                    (SELECT max(rowid)-32768 FROM vectors)"""
+                    (SELECT max(rowid)-? FROM vectors)""",
+                    (_MAX_VECTORS,),
                 )
             vectors.update(zip(ids, result))
             return vectors
@@ -321,7 +350,7 @@ def _fetch(cache, route, ids, missing, cancel, deadline):
         return {}
 
 
-def _rank(cache, route, pages, query, cancel, passages, *, interactive=False):
+def _rank(db, course, cache, route, pages, query, cancel, passages, *, interactive=False):
     scores, query_vector = {}, None
     namespace = route.namespace
     # Cache each successful batch. Long courses warm incrementally across
@@ -331,14 +360,14 @@ def _rank(cache, route, pages, query, cancel, passages, *, interactive=False):
     # the first uncached batch of an interactive search a startup allowance.
     # Further batches, background evidence and remote APIs keep the normal budget.
     startup = route.provider == "local" and interactive
-    entries = chain([(None, query, 0)], pages)
+    entries = chain([(None, 0, sha256(namespace + query.encode()).digest(), query)], pages)
     while batch := list(islice(entries, 128)):
         if cancel and cancel.is_set():
             return {}
-        keys = [sha256(namespace + text.encode()).digest() for _, text, _ in batch]
+        keys = [key for _, _, key, _ in batch]
         vectors = _read(cache, keys)
         missing = {
-            key: text for key, (_, text, _) in zip(keys, batch) if key not in vectors
+            key: (pid, offset, text) for pid, offset, key, text in batch if key not in vectors
         }
         pending = iter(missing)
         while ids := list(islice(pending, _BATCH)):
@@ -348,8 +377,21 @@ def _rank(cache, route, pages, query, cancel, passages, *, interactive=False):
                 break
             batch_deadline = deadline + 7 if startup else deadline
             startup = False
-            vectors.update(_fetch(cache, route, ids, missing, cancel, batch_deadline))
-        for key, (pid, _, offset) in zip(keys, batch):
+            texts = {}
+            for key in ids:
+                pid, offset, text = missing[key]
+                if text is None:
+                    # A vector can expire independently of its manifest. Recheck
+                    # visibility and the digest before sending a replacement.
+                    row = db.execute(_PAGES + " AND p.id=?", (course, pid)).fetchone()
+                    if not row:
+                        return {}
+                    text = row[1][offset : offset + _CHUNK_LENGTH].strip()
+                    if sha256(namespace + text.encode()).digest() != key:
+                        return {}
+                texts[key] = text
+            vectors.update(_fetch(cache, route, ids, texts, cancel, batch_deadline))
+        for pid, offset, key, _ in batch:
             vector = vectors.get(key)
             if pid is None:
                 query_vector = vector
@@ -385,12 +427,14 @@ def rank(db, course, query, *, passages=None):
             return {}
         if route.provider == "openai" and destination not in (None, route.url):
             return {}
-        pages = _chunks(db, course)
+        pages = _chunks(db, course, route.namespace)
         first = next(pages, None)
         if not first:
             return {}
         with closing(_cache(data)) as cache:
             return _rank(
+                db,
+                course,
                 cache,
                 route,
                 chain([first], pages),

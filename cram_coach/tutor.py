@@ -925,6 +925,10 @@ def dispatch(
     if action == "tutor_state":
         db.execute("BEGIN")
         sprint.guard(db, course, action, args)
+        if "scope_id" in args:
+            from . import study_cards
+
+            study_cards.check_scope(db, course, args)
         if sid is None and type(args.get("id")) is int:
             latest = _latest_interactive(
                 db, course, args["id"], legacy=args.get("flow") == "practice"
@@ -932,7 +936,8 @@ def dispatch(
             if not latest:
                 raise LookupError("No interactive session")
             sid = latest[0]
-        result = public(
+        try:
+            result = public(
                 db,
                 course,
                 sid,
@@ -940,6 +945,18 @@ def dispatch(
                 args.get("compare_id"),
                 timezone=args.get("timezone"),
             )
+        except LookupError:
+            if args.get("allow_stale") is not True:
+                raise
+            row = db.execute(
+                """SELECT c.id FROM tutor_sessions s JOIN concepts c ON c.id=s.concept_id
+                   WHERE s.id=? AND s.course=? AND c.course=s.course AND c.active
+                     AND json_extract(s.lesson_json,'$.flow')='live'""",
+                (sid, course),
+            ).fetchone()
+            if not row:
+                raise
+            return dict(stale_lesson=True, concept_id=row[0])
         if result["turns"]:
             last = result["turns"][-1]
             route["context_manifest"] = last.get("context_manifest", last["meta"].get("context_manifest"))

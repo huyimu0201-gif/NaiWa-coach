@@ -33,21 +33,18 @@ export function useTeacherAccess(settings: TeacherSettingsLike | null, lang: Lan
   const { study } = useWorkspace();
   const report = useStore(study.doctor);
   const [prompt, setPrompt] = useState<TeachingTask | null>(null);
-  const [toolConnection, setToolConnection] = useState<TeacherConnection | null>(null);
   const hasSettings = !!settings;
   // Discover only local applications via studyApi.teacherTools(), merging safely so
   // binary discovery never erases a known sign-in failure (#63).
   useEffect(() => {
     if (!hasSettings || report) return;
-    let current = true;
-    void studyApi.teacherTools().then(res => {
-      if (!current) return;
+    const controller = new AbortController();
+    void studyApi.teacherTools(controller.signal).then(res => {
+      if (controller.signal.aborted) return;
       const merged = mergeLocalToolsReport(study.doctor.get(), res);
       study.doctor.set(merged);
-      const activeToolConn = Object.values(res).find(t => t?.connection)?.connection ?? null;
-      if (activeToolConn) setToolConnection(activeToolConn);
     }).catch(() => {});
-    return () => { current = false; };
+    return () => controller.abort();
   }, [hasSettings, study, report]);
 
   const request = useCallback((role: TeachingTask = 'reasoning') => {
@@ -59,12 +56,7 @@ export function useTeacherAccess(settings: TeacherSettingsLike | null, lang: Lan
 
   return useMemo(() => {
     const teacher = teacherStatus(settings, report, lang, 'reasoning');
-    const connection = deriveTeacherConnection(
-      settings,
-      report,
-      'reasoning',
-      settings?.connection ?? toolConnection,
-    );
+    const connection = deriveTeacherConnection(settings, report);
     return {
       ready: teacher.ready,
       configured: teacher.configured,
@@ -76,5 +68,5 @@ export function useTeacherAccess(settings: TeacherSettingsLike | null, lang: Lan
       open: () => setPrompt('reasoning'),
       dismiss: () => setPrompt(null),
     };
-  }, [lang, settings, report, toolConnection, prompt, request]);
+  }, [lang, settings, report, prompt, request]);
 }

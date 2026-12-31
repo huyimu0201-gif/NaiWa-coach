@@ -6,15 +6,16 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
-[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.1.1/NaiWa-Coach.exe) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.1.1)
+[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.2.0-prism/NaiWa-Coach.exe) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.2.0-prism)
 
 ![The new NaiWa Coach home screen on Windows with file, folder and offline lesson options](docs/assets/welcome-v63-zh.jpg)
 
-## What's new in v7.1.1
+## What's new in v7.2.0-prism
 
-- **Read new files immediately.** Adding files to an existing course indexes them locally without starting an AI job.
-- **Preview and merge.** AI Re-Outline sends new excerpts and the existing outline skeleton. Notes, conversations and mastery stay in place. Choose **Reorganize entire course** to include previously organized materials.
-- **Smoother Prism desktop.** Faster activity glow rendering and question bank commits complement the single-thread Ask Teacher view, Exam-Weight Logic Canvas and agy CLI support.
+- **Resume the right lesson.** Today lets you return to your last topic while the next practice set loads. If you switch topics, a late response can no longer reopen the previous lesson.
+- **Keep your drafts.** Switching lessons, retrying a failed save, or receiving a delayed reply preserves newer edits. A stale tab cannot overwrite a newer draft.
+- **Follow the teacher's reply.** The classroom distinguishes preparation from incoming text. When you scroll up to read earlier messages, a link takes you to the new answer.
+- **Check your backup.** You can read your course while the daily backup is checked. The library shows when verification is in progress and offers a retry if it fails.
 
 ![AI teacher settings with the Qwen recommendation list open and no credentials entered](docs/assets/teacher-v63-zh.jpg)
 
@@ -39,7 +40,7 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 
 ## Live tutor and course compiler
 
-This guide covers v7.1.1.
+This guide covers v7.2.0-prism.
 
 1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
 2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.

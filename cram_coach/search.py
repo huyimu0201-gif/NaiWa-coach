@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import tempfile
+from typing import NamedTuple
 
 from . import media
 from .documents import PDF_LOCK
@@ -30,10 +31,9 @@ def public_page(row):
 
 
 def search(db, course, query, limit=20, *, offset=0, counts=None):
-    from . import lexical, source_refs
+    from . import lexical, source_refs, verification
     from .content_hygiene import OCR_LABEL
     from .retrieval import rank, window
-    from .verification import Pool
 
     if not isinstance(query, str):
         raise ValueError("Expected search text")
@@ -66,12 +66,12 @@ def search(db, course, query, limit=20, *, offset=0, counts=None):
         (json.dumps(selected), course),
     )
     results = []
-    pool = Pool(db, course)
+    pool = verification.teaching_pool(db, course)
     precise = [term, *lexical.literals(term)]
     for row in rows:
         doc = public_page(row)
         if doc["id"] in pool.pages or doc["id"] in pool.invalid_pages:
-            pool.sanitize(db, [doc])
+            verification.sanitize(pool, db, [doc])
         # Legacy OCR remains findable for correction. It is not a verified
         # teacher citation and never enters retrieval.recall or lookup.
         body = doc["body"] or ""
@@ -93,15 +93,15 @@ def search(db, course, query, limit=20, *, offset=0, counts=None):
     return results
 
 
-def page(db, course, pid):
+def page(db, course, pid, *, include_cards=False):
     from . import source_refs
 
-    r = db.execute(
+    raw = db.execute(
         "SELECT * FROM pages WHERE course=? AND id=?", (course, pid)
     ).fetchone()
-    if not r:
+    if not raw:
         raise LookupError("Unknown page")
-    r = public_page(r) | dict(source_revision=source_refs.revision(r))
+    r = public_page(raw) | dict(source_revision=source_refs.revision(raw))
     if db.execute(
         "SELECT 1 FROM paper_sealed WHERE page_id=? AND hidden", (pid,)
     ).fetchone():
@@ -110,6 +110,10 @@ def page(db, course, pid):
         label = Path(r["filename"]).stem
         return dict(r, title=label, anchor=label, body="", media=[], current=False, source_revision="")
     current = db.execute("SELECT 1 FROM active_pages WHERE id=?", (pid,)).fetchone()
+    if include_cards and current:
+        from .study_cards import page_context
+
+        r.update(page_context(db, course, pid, active_page=raw))
     return dict(r, current=bool(current), media=media.for_page(db, course, pid))
 
 
@@ -128,16 +132,25 @@ def regular(root, path):
     )
 
 
-def preview(db, data, course, pid, *, pdf_reader=None):
-    """Check the same origin and disclosure rules for a bitmap and its text layer.
+class PreviewSource(NamedTuple):
+    root: Path
+    path: Path
+    digest: str
+    number: int
 
-    An optional reader renders the verified PDF bytes and positional text in one
-    pass. Do not mix a cached image, an unrelated sidecar and a new PDF layout.
-    """
+
+def preview_source(db, course, pid):
+    """Resolve an allowed origin under the caller's course and exam snapshot."""
     from . import ingest, papers
 
-    p = page(db, course, pid)
-    if not p["current"] or papers.sealed(db, pid):
+    p = db.execute(
+        "SELECT file_id,num FROM pages WHERE course=? AND id=?", (course, pid)
+    ).fetchone()
+    if not p:
+        raise LookupError("Unknown page")
+    if papers.sealed(db, pid) or not db.execute(
+        "SELECT 1 FROM active_pages WHERE id=?", (pid,)
+    ).fetchone():
         return None
     if db.execute(
         "SELECT 1 FROM questions WHERE page_id=? AND label IN ('',?) AND (answer!='' OR analysis!='')",
@@ -160,7 +173,7 @@ def preview(db, data, course, pid, *, pdf_reader=None):
             AND NOT EXISTS(SELECT 1 FROM bindings WHERE file_id=files.id)""",
             (course, p["file_id"]),
         ).fetchone()
-    if not f:
+    if not f or not f["root"] or not f["path"] or not isinstance(f["hash"], str):
         return None
     root = Path(f["root"])
     src = root / f["path"]
@@ -176,31 +189,71 @@ def preview(db, data, course, pid, *, pdf_reader=None):
             (course, f["root"], sibling),
         ).fetchone():
             return None
+        return PreviewSource(root, src, f["hash"], n)
+    except (ValueError, OSError):
+        return None
+
+
+def preview(db, data, course, pid, *, pdf_reader=None):
+    source = preview_source(db, course, pid)
+    if source:
+        return render_preview(data, source, pdf_reader=pdf_reader)
+
+
+def render_preview(data, source, *, pdf_reader=None, cached_pdf=None):
+    """Verify the origin even for a cached raster or a sibling image."""
+    root, src, digest, n = source
+    try:
         if not regular(root, src):
             return None
-        original = src.read_bytes()
-        if len(f["hash"]) == 64 and hashlib.sha256(original).hexdigest() != f["hash"]:
+        native = src.suffix.lower() == ".pdf"
+        pic = None
+        if not (pdf_reader and native):
+            for candidate in (src.with_suffix(f".p{n}.png"), src.with_suffix(f".p{n}.jpg")):
+                if candidate.exists() and regular(root, candidate):
+                    pic = candidate
+                    break
+        pdf = src if native else src.with_suffix(".pdf")
+        if not pic and not native and not (pdf.exists() and regular(root, pdf)):
             return None
-        if pdf_reader and src.suffix.lower() == ".pdf":
-            return pdf_reader(original, n)
-        for pic in (src.with_suffix(f".p{n}.png"), src.with_suffix(f".p{n}.jpg")):
-            if pic.exists() and regular(root, pic):
-                raw = pic.read_bytes()
-                mime = "image/png" if pic.suffix == ".png" else "image/jpeg"
-                return mime, media._normalize(raw, mime)[0]
-        pdf = src.with_suffix(".pdf") if src.suffix.lower() != ".pdf" else src
-        if not regular(root, pdf):
+        reuse = native and pdf_reader and cached_pdf is not None and len(digest) == 64
+        disk_hit = False
+        if not pic and not (pdf_reader and native):
+            key = hashlib.sha256(
+                f"{pdf}:{pdf.stat().st_mtime_ns}:{digest}:{n}".encode()
+            ).hexdigest()
+            folder = Path(data).resolve() / "cache"
+            if folder.resolve() != folder:
+                return None
+            cached = folder / (key + ".png")
+            disk_hit = cached.exists()
+        # Only PDFium needs the full buffer. On either cache hit, still verify
+        # all original bytes without retaining a second copy of the PDF.
+        original = src.read_bytes() if native and not (pic or reuse or disk_hit) else None
+        if len(digest) == 64:
+            if original is None:
+                with src.open("rb") as stream:
+                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            else:
+                actual = hashlib.sha256(original).hexdigest()
+            if actual != digest:
+                return None
+        if pdf_reader and native:
+            return cached_pdf if reuse else pdf_reader(original, n)
+        if pic:
+            if not regular(root, pic):
+                return None
+            mime = "image/png" if pic.suffix == ".png" else "image/jpeg"
+            return mime, media._normalize(pic.read_bytes(), mime)[0]
+        if not native and not regular(root, pdf):
             return None
-        key = hashlib.sha256(
-            f"{pdf}:{pdf.stat().st_mtime_ns}:{f['hash']}:{n}".encode()
-        ).hexdigest()
-        folder = Path(data).resolve() / "cache"
+        if disk_hit:
+            if folder.resolve() != folder or not regular(folder, cached):
+                return None
+            return "image/png", media._normalize(cached.read_bytes(), "image/png")[0]
         folder.mkdir(exist_ok=True)
         if folder.resolve() != folder:
             return None
-        cached = folder / (key + ".png")
-        if cached.exists() and regular(folder, cached):
-            return "image/png", media._normalize(cached.read_bytes(), "image/png")[0]
         import pypdfium2 as pdfium
 
         with PDF_LOCK, pdfium.PdfDocument(original if pdf == src else str(pdf)) as doc:

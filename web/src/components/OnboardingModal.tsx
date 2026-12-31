@@ -1,9 +1,8 @@
-import { useRef } from 'react';
+import { AnimatePresence } from 'motion/react';
 import { ArrowRight, BookOpen, FolderPlus, Settings2, Sparkles, X } from 'lucide-react';
 import type { Lang } from '@/lib/types';
 import { ONBOARDING_ASSETS } from '@/lib/assets';
-import { useDialogFocus } from '@/lib/dialogFocus';
-import { useOverlayLayer } from '@/lib/overlayStack';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import '@/styles/guide.css';
 
 export interface OnboardingModalProps {
@@ -22,12 +21,9 @@ export interface OnboardingModalProps {
 
 export function OnboardingModal(p: OnboardingModalProps) {
   const zh = p.lang === 'zh';
-  const root = useRef<HTMLDivElement>(null);
-  const { zClass } = useOverlayLayer('guide', 'onboarding', p.open, p.onSkip);
-  useDialogFocus(root, p.open);
-  if (!p.open) return null;
-  return <div className={'nw-shade ' + zClass} data-modal-scrim="1" onClick={e => { if (e.target === e.currentTarget) p.onSkip(); }}>
-    <div ref={root} className="nw-sheet nw-guide nw-trial-hero" role="dialog" aria-modal="true" aria-label={zh ? '60 秒上手试学' : '60-second quick trial'}>
+  return <AnimatePresence propagate>
+    {p.open && <DialogSurface overlayId="guide" layer="onboarding" onClose={p.onSkip}
+      className="nw-sheet nw-guide nw-trial-hero" aria-label={zh ? '60 秒上手试学' : '60-second quick trial'}>
       <header><img src="/assets/app-icon-192.png" alt="" width="32" height="32" /><b>NaiWa Coach</b>
         <button type="button" className="nw-icon" onClick={p.onSkip} data-testid="onboarding-skip-btn" aria-label={zh ? '关闭指南' : 'Close tour'}><X /></button>
       </header>
@@ -66,6 +62,6 @@ export function OnboardingModal(p: OnboardingModalProps) {
           <FolderPlus />{zh ? '导入自己的资料' : 'Add my materials'}
         </button>
       </footer>
-    </div>
-  </div>;
+    </DialogSurface>}
+  </AnimatePresence>;
 }

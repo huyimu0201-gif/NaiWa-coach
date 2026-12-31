@@ -61,6 +61,10 @@
 .nw-report-link b { white-space: nowrap; }
 .nw-exam-room :is(input:not([type=checkbox]), textarea) { font-size: 16px; line-height: 1.7; }
 .nw-exam-room button { min-height: var(--control-h); }
+.nw-exam-save {
+  min-inline-size: calc(1rem + max(4em, 7ch));
+  transition: color var(--motion-quick) var(--ease-out);
+}
 .nw-exam-room .nw-exam-toolbar {
   position: sticky; z-index: 10; top: calc(var(--bar-height) + 8px); background-color: var(--card);
 }

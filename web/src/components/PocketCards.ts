@@ -137,9 +137,17 @@ export function singleChoices(options?: string) {
   return choices.some(c => !c.value) ? [] : choices;
 }
 
+const swipeDistance = 72;
+
+// Match the finger up to the normal commit point, then resist over-drag.
+export function swipeOffset(dx: number) {
+  const extra = Math.abs(dx) - swipeDistance;
+  return extra <= 0 ? dx : Math.sign(dx) * (swipeDistance + 24 * extra / (24 + extra));
+}
+
 export function swipeRating(dx: number, dy: number, elapsedMs: number): 1 | 4 | undefined {
   const distance = Math.abs(dx);
   if (distance < 32 || distance < Math.abs(dy) * 1.6) return;
-  if (distance < 72 && distance / Math.max(elapsedMs, 1) < 0.5) return;
+  if (distance < swipeDistance && distance / Math.max(elapsedMs, 1) < 0.5) return;
   return dx > 0 ? 4 : 1;
 }

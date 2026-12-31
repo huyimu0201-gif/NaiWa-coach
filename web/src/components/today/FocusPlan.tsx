@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, Clock3, GripVertical, ListOrdered, Play,
   RotateCcw, SlidersHorizontal, Timer, Zap,
 } from 'lucide-react';
 import { studyApi } from '@/lib/api';
+import { motionDuration, settleEasing, useMotionTier, useStepMotion } from '@/lib/prismMotion';
 import { useWorkspace, useStore } from '@/lib/workspaceStore';
 import { itemKey, maxBudget, minBudget, moveWithinBand, percent, sourceLabel, titleOf, validMinutes, type Energy } from '@/lib/today';
 import type { Lang, PriorityItem, PriorityQueue } from '@/lib/types';
@@ -46,10 +47,38 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
   const [drag, setDrag] = useState<number>();
   const [limit, setLimit] = useState(5);
   const [expanded, setExpanded] = useState<string>();
+  const list = useRef<HTMLOListElement>(null);
+  const dropTarget = useRef<HTMLLIElement | null>(null);
+  const positions = useRef<{ row: Element; top: number }[]>([]);
+  const tier = useMotionTier();
+  function pointAt(row: HTMLLIElement | null) {
+    if (row === dropTarget.current) return;
+    if (dropTarget.current) delete dropTarget.current.dataset.drop;
+    dropTarget.current = row;
+    if (row) row.dataset.drop = 'true';
+  }
   const move = (from: number, to: number) => {
     const next = moveWithinBand(items, from, to);
-    if (items !== next) onOrder(next);
+    if (items === next) return;
+    // Capture only the swapped pair. A long drag already has a native preview.
+    if (tier === 'standard' && list.current && Math.abs(to - from) === 1) {
+      const rows = list.current.children;
+      positions.current = [rows[from], rows[to]].filter(Boolean).map(row => ({ row, top: row.getBoundingClientRect().top }));
+    }
+    onOrder(next);
   };
+  useLayoutEffect(() => {
+    const changes = positions.current;
+    positions.current = [];
+    if (!changes.length || tier !== 'standard') return;
+    const offsets = changes.filter(({ row }) => row.isConnected)
+      .map(({ row, top }) => ({ row, dy: top - row.getBoundingClientRect().top }));
+    const moves = offsets.map(({ row, dy }) => row.animate?.(
+      [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
+      { duration: motionDuration('swap', tier), easing: settleEasing },
+    ));
+    return () => moves.forEach(animation => animation?.cancel());
+  }, [items, tier]);
   const reorder = items.some((item, i) => i > 0 && !item.first_step_only && item.protected === items[i - 1].protected);
   return <>
     <div className="nw-queue-title">
@@ -64,7 +93,9 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
     </div>
     {editing && <p className="nw-caption">{zh ? '用箭头或拖动手柄调整同组顺序。仅本次计划有效，优先题和未完步骤保留位置。'
       : 'Use arrows or drag within a priority group. Order resets with the plan. Partial tasks stay last.'}</p>}
-    <ol className="nw-tasks">
+    <ol className="nw-tasks" ref={list} onDragLeave={e => {
+      if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) pointAt(null);
+    }}>
       {items.slice(0, limit).map((item, i) => {
         const key = itemKey(item);
         const title = titleOf(item, titles, zh);
@@ -72,14 +103,22 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
         const label = sourceLabel(item, zh);
         const first = item.first_step_only;
         return <li key={key} className={drag === i ? 'dragging' : ''}
-          onDragOver={e => { if (drag != null) e.preventDefault(); }}
-          onDrop={e => { e.preventDefault(); if (drag != null) move(drag, i); setDrag(undefined); }}>
+          onDragOver={e => {
+            if (drag == null) return;
+            const allowed = i !== drag && !first && !items[drag]?.first_step_only && item.protected === items[drag]?.protected;
+            pointAt(allowed ? e.currentTarget : null);
+            if (allowed) e.preventDefault();
+          }}
+          onDrop={e => { e.preventDefault(); pointAt(null); if (drag != null) move(drag, i); setDrag(undefined); }}>
           <div className="nw-task-row">
-            {editing ? <span className="nw-drag" draggable onDragStart={e => {
+            {editing ? <span className="nw-drag" draggable={!first} onDragStart={e => {
               e.dataTransfer.setData('text/plain', key);
               e.dataTransfer.effectAllowed = 'move';
+              const row = e.currentTarget.parentElement!;
+              const box = row.getBoundingClientRect();
+              e.dataTransfer.setDragImage(row, e.clientX - box.left, e.clientY - box.top);
               setDrag(i);
-            }} onDragEnd={() => setDrag(undefined)}><GripVertical /></span> :
+            }} onDragEnd={() => { pointAt(null); setDrag(undefined); }}><GripVertical /></span> :
               <span className={'nw-rank ' + (item.red_card ? 'red' : item.protected ? 'priority' : '')}>{String(i + 1).padStart(2, '0')}</span>}
             <button type="button" className="nw-task-info" aria-expanded={isOpen} aria-controls={'task-' + key}
               onClick={() => setExpanded(isOpen ? undefined : key)}>
@@ -102,7 +141,7 @@ function Tasks({ items, titles, zh, onPlan, openingPlan, onOrder, reset, manual 
               {item.minutes} {zh ? '分钟' : 'min'}<ChevronRight />
             </button>}
           </div>
-          <div id={'task-' + key} hidden={!isOpen}><Rationale zh={zh} item={item} /></div>
+          <div id={'task-' + key} hidden={!isOpen} className={isOpen ? 'nw-swap-in' : undefined}><Rationale zh={zh} item={item} /></div>
         </li>;
       })}
     </ol>
@@ -138,6 +177,7 @@ export function FocusPlan({ course, titles, lang, budget, dataVersion, onPlan, o
     due ? (zh ? '从到期卡片开始' : 'Review due cards') :
     hasConcepts ? (zh ? '从一个考点开始' : 'Start with a concept') :
     (zh ? '先加入一份资料' : 'Add your first material');
+  const titleMotion = useStepMotion<HTMLHeadingElement>(heroTitle);
   const labels = useMemo(() => [
     ['normal', Clock3, zh ? '日常计划' : 'Daily plan'],
     ['minimum', Timer, zh ? '15 分钟必胜包' : '15 min minimum'],
@@ -192,7 +232,7 @@ export function FocusPlan({ course, titles, lang, budget, dataVersion, onPlan, o
             setEditing(v => !v);
           }}><SlidersHorizontal /></button>
       </div>
-      {editing && <form className="nw-actions nw-budget" onSubmit={submit}>
+      {editing && <form className="nw-actions nw-budget nw-swap-in" onSubmit={submit}>
         <label>{zh ? '本次可用' : 'Time available'} <input className="nw-input" type="number" data-testid="budget-input" autoFocus
           value={draft} min={minBudget} max={budgetMax} required step={1} onChange={e => setDraft(e.target.value)} /> {zh ? '分钟' : 'min'}</label>
         <button className="nw-btn" disabled={openingPlan}>{zh ? '重排' : 'Replan'}</button>
@@ -208,7 +248,7 @@ export function FocusPlan({ course, titles, lang, budget, dataVersion, onPlan, o
           <div className="nw-eyebrow">{energy === 'minimum' ? (zh ? '最小必胜包' : 'Minimum set') :
             energy === 'rescue' ? (zh ? '救急包' : 'Rescue set') : (zh ? '下一步' : 'Up next')}
             {first && <span> · {first.tier} {sourceLabel(first, zh)}</span>}</div>
-          <h2 data-testid="next-topic" title={heroTitle}>{heroTitle}</h2>
+          <h2 data-testid="next-topic" title={heroTitle} ref={titleMotion}>{heroTitle}</h2>
           <p data-testid="pack-minutes">{first ? (zh ? '共 ' + items.length + ' 项 · 预计 ' + queue.planned_minutes + ' / ' + queue.minutes + ' 分钟'
             : items.length + ' tasks · ' + queue.planned_minutes + ' of ' + queue.minutes + ' min')
             : queue.postponed_count ? (zh ? '下方可查看复测时间与顺延原因。' : 'See retest times and reasons below.')

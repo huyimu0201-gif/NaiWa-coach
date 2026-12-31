@@ -1342,16 +1342,6 @@ def _cache_target(conf, values, route):
     )
 
 
-def generation_profile(data, task):
-    """Partition validated, durable job checkpoints just like transient replies."""
-    conf = config(data)
-    values = _settings(conf)
-    route, model, effort = _route(values, task, False)
-    return response_cache.digest(
-        (route, model, effort, _cache_target(conf, values, route))
-    )
-
-
 def _model_route(data, task, *, conf=None, values=None):
     """Describe the same validated route used by _request, without credentials."""
     if conf is None:
@@ -1418,6 +1408,7 @@ def run(data, task, material, cancel=None, **options):
 
         options["on_delta"] = progress
     result = _request(data, task, material, cancel, **options)
+    result.pop("_reply_complete", None)
     result["trace"] = trace(material, task)
     return result
 
@@ -1438,6 +1429,7 @@ def _complete(backend, route, prompt, image, cancel, on_delta, parts):
 
     if route in HTTP_URLS:
         content = prompt
+        operations.lesson_stage("waiting_response")
         if image is not None:
             content = [{"type": "text", "text": prompt}]
             for mime, data_bytes in image if isinstance(image, list) else [image]:
@@ -1526,7 +1518,8 @@ def test_connection(
     connected = result["provider"] != "offline"
     reply = result.get("text", "").removeprefix("⚠️ ").strip().upper()
     # Low-latency probes may stop on the first assistant fragment.
-    protocol = reply in {"OK", "OK."} if connected and reply != "O" else None
+    complete = result.get("_reply_complete", reply != "O")
+    protocol = reply in {"OK", "OK."} if connected and complete else None
     error = None if connected else _CONNECTION_ERRORS.get(
         result.get("warning"), result.get("error_code", "unavailable")
     )
@@ -1540,13 +1533,14 @@ def test_connection(
                          reachable=connected, protocol=protocol, error=error)
         state = readiness.status(data, conf, values, route, draft_key=key)
     if result["provider"] != "offline":
-        if on_delta and draft is None and protocol is not False:
+        if on_delta and draft is None and protocol is True:
             on_delta("OK")
         return dict(
             connection=state,
             provider=result["provider"],
             model=result["model"],
             model_source=result["model_source"],
+            # Legacy transport receipt. Only connection.protocol_ok confirms format.
             text="OK" if protocol is not False else "",
             cache_hit=False,
             latency_ms=latency,
@@ -1566,6 +1560,12 @@ def test_connection(
     ):
         warning = "Provider unavailable"
     diagnostic = f"{task} · {code} · {warning}"
+    if route and route[0] == "agy" and "stage=" not in result.get("diagnostic", ""):
+        stage = {
+            "queue_timeout": "queue", "not_installed": "launcher", "invalid": "launcher",
+            "not_signed_in": "login", "cli_protocol": "protocol", "timeout": "first_frame",
+        }.get(code, "request")
+        diagnostic += f" · stage={stage}"
     if code == "timeout":
         diagnostic += " · 未能连通 / 响应超时"
     if details := result.get("diagnostic"):
@@ -1632,7 +1632,8 @@ def _request(
     route = "offline"
 
     def interrupted(warning, code=None, diagnostic=""):
-        if task == "tutor_live" and route != "offline" and not cancel.is_set():
+        if (task == "tutor_live" and route != "offline" and not cancel.is_set()
+                and material.get("request") not in ("generate_check", "grade_check")):
             readiness.record(readiness.identity(data, conf, values, (route, model, effort)),
                              reachable=False, protocol=None,
                              error=_CONNECTION_ERRORS.get(warning, code or "transport"))
@@ -1672,7 +1673,7 @@ def _request(
                 raise RouteChanged()
         route, model, effort = _route(values, task, image is not None, role=role)
         # Each transport resolves its own lowest supported effort for probes.
-        extra = {"effort": effort} if effort and not testing else {}
+        extra = {"effort": effort} if effort and (not testing or route == "agy") else {}
         timeout = min(values["timeout"], cli.PROBE_TIMEOUT) if testing else values["timeout"]
         if image is not None and not values["vision"]:
             return bridge.fallback("Vision disabled")
@@ -1770,8 +1771,9 @@ def _request(
         if not isinstance(text, str) or not text.strip():
             raise Failed("Empty response")
         if task == "tutor_live" and material.get("request") not in ("generate_check", "grade_check"):
+            complete = getattr(backend, "reply_complete", None) is not False
             readiness.record(readiness.identity(data, conf, values, (route, model, effort)),
-                             reachable=True, protocol=True, lesson=True)
+                             reachable=True, protocol=True if complete else None, lesson=True)
         response = dict(
             text="⚠️ " + text.strip(),
             provider=route,
@@ -1781,6 +1783,8 @@ def _request(
         )
         if testing:
             check_text_error(text)
+            if getattr(backend, "reply_complete", None) is not None:
+                response["_reply_complete"] = backend.reply_complete and backend.probe_matches_route
             if route in PRESETS and (problem := str(failure(text, ""))):
                 raise Failed(problem)
             response.update(model="", model_source="default")

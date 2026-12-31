@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Globe, Scale } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronRight, FileText, Globe, Scale } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { CrossGradeInfo, Lang, LittleSourceRef, MemoryItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { motionTiming, useMotionTier } from '@/lib/prismMotion';
 import { emitLightboxOpen, useLightboxOpenEffect } from '@/lib/overlayStack';
+import { FloatingPopover } from './FloatingPopover';
 
 /* High-craft AI teaching & adjudication components ported from prompt-kit & kokonutui (MIT). */
 
@@ -22,6 +25,7 @@ export function ChainOfThought({
   className?: string;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const tier = useMotionTier();
   if (!steps.length) return null;
 
   return (
@@ -33,11 +37,7 @@ export function ChainOfThought({
         className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--ink)] hover:bg-[var(--side)]/50 transition-colors cursor-pointer"
       >
         <span className="flex items-center gap-2 min-w-0">
-          {open ? (
-            <ChevronDown className="size-3.5 shrink-0 text-[var(--accent)]" />
-          ) : (
-            <ChevronRight className="size-3.5 shrink-0 text-[var(--mute)]" />
-          )}
+          <ChevronRight className={cn('nw-disclosure size-3.5 shrink-0', open ? 'text-[var(--accent)]' : 'text-[var(--mute)]')} />
           <span className="truncate">{title}</span>
         </span>
         {badge ? <span className="shrink-0">{badge}</span> : null}
@@ -45,10 +45,10 @@ export function ChainOfThought({
       <AnimatePresence initial={false}>
         {open ? (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            initial={tier === 'off' ? false : { opacity: 0, transform: tier === 'standard' ? 'translateY(-4px)' : 'none' }}
+            animate={{ opacity: 1, transform: 'none' }}
+            exit={{ opacity: 0, transition: motionTiming('exit', tier) }}
+            transition={motionTiming('swap', tier)}
             className="overflow-hidden border-t border-[var(--line)]/60"
           >
             <div className="px-4 py-3 space-y-2.5">
@@ -98,11 +98,12 @@ export function AICitationsBar({
   lang?: Lang;
   className?: string;
 }) {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [preview, setPreview] = useState<{ index: number; anchor: HTMLButtonElement } | null>(null);
+  const source = preview && sources[preview.index];
 
   // V5-09: Immediately hide hover previews when any lightbox opens.
   useLightboxOpenEffect(() => {
-    setHoveredIdx(null);
+    setPreview(null);
   });
 
   if (!sources.length) return null;
@@ -110,46 +111,43 @@ export function AICitationsBar({
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
       {sources.map((src, idx) => (
-        <div
+        <button
           key={`${src.page_id}-${idx}`}
-          className="relative"
-          onMouseEnter={() => {
-            if (src.quote) setHoveredIdx(idx);
+          type="button"
+          onPointerEnter={event => {
+            if (event.pointerType !== 'touch' && src.quote) setPreview({ index: idx, anchor: event.currentTarget });
           }}
-          onMouseLeave={() => setHoveredIdx((cur) => (cur === idx ? null : cur))}
+          onPointerLeave={() => setPreview(previous => previous?.index === idx ? null : previous)}
+          onFocus={event => {
+            if (src.quote && event.currentTarget.matches(':focus-visible')) setPreview({ index: idx, anchor: event.currentTarget });
+          }}
+          onBlur={() => setPreview(previous => previous?.index === idx ? null : previous)}
+          onKeyDown={event => { if (event.key === 'Escape') setPreview(null); }}
+          onClick={() => {
+            setPreview(null);
+            emitLightboxOpen();
+            onOpenPage?.(src.page_id, src.cite, src.quote);
+          }}
+          className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)]/80 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] transition-colors cursor-pointer"
         >
-          <button
-            type="button"
-            onClick={() => {
-              setHoveredIdx(null);
-              emitLightboxOpen();
-              onOpenPage?.(src.page_id, src.cite, src.quote);
-            }}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--tint)]/80 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-          >
-            <FileText className="size-2.5 shrink-0" />
-            <span>{src.cite}</span>
-          </button>
-
-          <AnimatePresence>
-            {hoveredIdx === idx && src.quote ? (
-              <motion.div
-                initial={{ opacity: 0, y: 4, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 3, scale: 0.97 }}
-                transition={{ duration: 0.14 }}
-                className="pointer-events-none absolute bottom-full left-0 z-40 mb-1.5 w-64 max-w-[78vw] rounded-xl border border-[var(--line)] bg-[var(--card)] p-2.5 shadow-lg text-[11px] text-[var(--ink)]"
-              >
-                <div className="mb-1 flex items-center justify-between text-[9px] font-semibold uppercase text-[var(--accent)]">
-                  <span>{lang === 'zh' ? '原页摘录' : 'Excerpt'}</span>
-                  <span className="font-mono">p.{src.page_id}</span>
-                </div>
-                <p className="line-clamp-4 leading-relaxed text-[var(--mute)]">{src.quote}</p>
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </div>
+          <FileText className="size-2.5 shrink-0" />
+          <span className="truncate">{src.cite}</span>
+        </button>
       ))}
+      {typeof document !== 'undefined' && createPortal(
+        <FloatingPopover
+          open={Boolean(source?.quote)}
+          reference={preview?.anchor ?? null}
+          className="pointer-events-none z-40 w-64 max-w-[78vw] rounded-xl border border-[var(--line)] bg-[var(--card)] p-2.5 shadow-lg text-[11px] text-[var(--ink)]"
+        >
+          <div className="mb-1 flex items-center justify-between text-[9px] font-semibold uppercase text-[var(--accent)]">
+            <span>{lang === 'zh' ? '原页摘录' : 'Excerpt'}</span>
+            <span className="font-mono">p.{source?.page_id}</span>
+          </div>
+          <p className="line-clamp-4 leading-relaxed text-[var(--mute)] [overflow-wrap:anywhere]">{source?.quote}</p>
+        </FloatingPopover>,
+        document.body,
+      )}
     </div>
   );
 }
@@ -284,7 +282,7 @@ export function AICrossGradeDiff({
           disabled={adjudicating}
           onClick={() => onAdjudicate('primary')}
           className={cn(
-            'rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-all active:scale-[0.97] disabled:opacity-50',
+            'cc-press rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50',
             cg.selected === 'primary'
               ? 'border-[var(--accent)] bg-[var(--tint)] text-[var(--accent)]'
               : 'border-[var(--line)] bg-[var(--card)] text-[var(--ink)] hover:border-[var(--accent)]',
@@ -297,7 +295,7 @@ export function AICrossGradeDiff({
           disabled={adjudicating}
           onClick={() => onAdjudicate('auxiliary')}
           className={cn(
-            'rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-all active:scale-[0.97] disabled:opacity-50',
+            'cc-press rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50',
             cg.selected === 'auxiliary'
               ? 'border-[var(--accent)] bg-[var(--tint)] text-[var(--accent)]'
               : 'border-[var(--line)] bg-[var(--card)] text-[var(--ink)] hover:border-[var(--accent)]',
@@ -309,7 +307,7 @@ export function AICrossGradeDiff({
           type="button"
           disabled={adjudicating}
           onClick={() => onAdjudicate('review')}
-          className="rounded-lg border border-[var(--warn)]/45 bg-[var(--warn-tint)] px-2.5 py-1 text-[11px] font-semibold text-[var(--warn)] cursor-pointer transition-all active:scale-[0.97] disabled:opacity-50"
+          className="cc-press rounded-lg border border-[var(--warn)]/45 bg-[var(--warn-tint)] px-2.5 py-1 text-[11px] font-semibold text-[var(--warn)] cursor-pointer disabled:opacity-50"
         >
           {lang === 'zh' ? '收入争议本并置顶复习' : 'Pin to Dispute Review'}
         </button>

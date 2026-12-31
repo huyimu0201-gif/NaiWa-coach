@@ -107,7 +107,8 @@ def browser_page(pw, url, folder, host):
         context = browser.contexts[0]
         page = context.pages[0] if context.pages else context.wait_for_event("page")
         page.wait_for_url(url + "/**")
-        hwnd = next(h for h, *_ in windows({proc.pid}))
+        # WebView2 may also own visible IME indicator windows on this desktop.
+        hwnd = next(h for h, _, _, title in windows({proc.pid}) if title.startswith("NaiWa Coach"))
         yield page, hwnd
     finally:
         if hwnd and proc.poll() is None:
@@ -401,8 +402,11 @@ def test_views_and_dialog_return(page):
         expect(tab).to_have_attribute("aria-selected", "true")
     t("review-open-mock").click()
     t("practice-embedded-mock").wait_for()
-    t("review-open-graph").click()
+    graph = t("review-mode-rail").get_by_test_id("review-open-graph")
+    graph.click()
     t("graph-view").wait_for()
+    expect(graph).to_have_attribute("aria-pressed", "true")
+    expect(t("review-open-graph")).to_have_count(1)
     page.keyboard.press("Alt+4")
     t("library-view").wait_for()
     for name in ("backups", "trash", "courses"):

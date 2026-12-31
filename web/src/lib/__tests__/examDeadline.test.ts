@@ -1,6 +1,5 @@
 import { afterEach, expect, it } from 'bun:test';
-import { MockSaveQueue } from '../api';
-import { ExamDraftBook, readExamDrafts, submissionRevision } from '../examDrafts';
+import { ExamDraftBook, MockSaveQueue, readExamDrafts, submissionRevision } from '../examDrafts';
 import type { MockExam } from '../types';
 
 const originalFetch = globalThis.fetch;

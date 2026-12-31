@@ -1,14 +1,14 @@
-import type { MainView } from './types';
+import type { DrillOptions, MainView } from './types';
 
 import { prefetchView } from './api';
 import { warmView } from './viewModules';
 
 export { QueryCache } from './queryCore';
 
-export function prefetchRouteData(view: MainView | 'outline', courseId: string) {
+export function prefetchRouteData(view: MainView | 'outline', courseId: string, options?: DrillOptions) {
   // Keep mutations and exam starts out of hover handlers.
   if (view !== 'outline') warmView(view);
-  prefetchView(courseId, view);
+  prefetchView(courseId, view, options);
 }
 
 type Mutation = 'coach-mode' | 'file-tier' | 'mistake' | 'stars' | 'favorite' | 'fsrs' | 'todo';

@@ -11,6 +11,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, GripVertical, Lock, Pencil, RefreshCw, Search, Star, Wand2, X } from 'lucide-react';
 import { studyApi, type Progression } from '@/lib/api';
 import { playSound } from '@/lib/prismSound';
+import { motionDuration, settleEasing, useMotionTier } from '@/lib/prismMotion';
 import { warmOverlay } from '@/lib/overlayModules';
 import { isVerifiedMastery } from '@/lib/i18n';
 import { applySublistReorderToFlatOrder } from '@/lib/tutorStudio';
@@ -48,12 +49,13 @@ function masteryColor(summary?: ConceptSummary) {
   return 'new';
 }
 
-const ConceptRow = memo(function ConceptRow({ selected, item, summary, onChoose, onEdit, lang }: RowProps & {
+const ConceptRow = memo(function ConceptRow({ selected, item, summary, onChoose, onEdit, lang, duration }: RowProps & {
   item: Row;
   summary?: ConceptSummary;
+  duration: number;
 }) {
   const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: item.id });
+    useSortable({ id: item.id, transition: duration ? { duration, easing: settleEasing } : null });
   const zh = lang === 'zh';
   return (
     <div
@@ -68,6 +70,7 @@ const ConceptRow = memo(function ConceptRow({ selected, item, summary, onChoose,
         {...attributes}
         {...listeners}
         ref={setActivatorNodeRef}
+        data-no-press
         aria-label={`${zh ? '调整考点顺序' : 'Reorder'} ${item.title}`}
         className="study-grip"
       >
@@ -132,6 +135,7 @@ export function TutorOutline({
   onClose?: () => void;
 }) {
   const { lang } = rows;
+  const duration = motionDuration('quick', useMotionTier());
   const zh = lang === 'zh';
   const [search, setSearch] = useState('');
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -224,8 +228,14 @@ export function TutorOutline({
     const targetId = rows.selected;
     const raf = requestAnimationFrame(() => {
       const el = container.querySelector<HTMLElement>(`[data-testid="outline-concept-${targetId}"]`);
-      if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (el) {
+        // Center only within the outline. Scrolling its ancestors can pull the
+        // lesson away from an incoming reply after the tree finishes loading.
+        const box = container.getBoundingClientRect();
+        const item = el.getBoundingClientRect();
+        if (item.top < box.top || item.bottom > box.bottom) {
+          container.scrollTop += item.top - box.top + (item.height - box.height) / 2;
+        }
         lastScrolledSelected.current = targetId;
       }
     });
@@ -343,7 +353,7 @@ export function TutorOutline({
                       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => void reorder(key, concepts, event)}>
                         <SortableContext items={items} strategy={verticalListSortingStrategy}>
                           {items.map(item =>
-                            <ConceptRow {...rows} key={item.id} item={item} summary={conceptMap.get(item.id)} />,
+                            <ConceptRow {...rows} key={item.id} item={item} summary={conceptMap.get(item.id)} duration={duration} />,
                           )}
                         </SortableContext>
                       </DndContext>

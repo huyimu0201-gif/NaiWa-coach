@@ -71,10 +71,8 @@ def identity(root, host):
                 "build_exe.ps1",
             )
         )
-        release = (
-            not dirty
-            and f"v{version}" in git("tag", "--points-at", "HEAD").splitlines()
-        )
+        tags = git("tag", "--points-at", "HEAD").splitlines()
+        release = not dirty and (f"v{version}" in tags or f"v{version}-prism" in tags)
     except (OSError, subprocess.CalledProcessError):
         commit, dirty, release = "unknown", True, False
     return dict(

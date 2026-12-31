@@ -1,4 +1,5 @@
-import { QueryCache } from './queryCore';
+import { QueryCache, observe } from './queryCore';
+import { notifyTeacherConnectionChanged } from './teacherSetup';
 import { operationId, traceOperation } from './jobLifecycle';
 import { getLocalTimezone } from './utils';
 import type {
@@ -169,13 +170,13 @@ export function clearStudyCache(course?: string) {
   clearValidators(course);
 }
 
-export function prefetchView(course: string, view: string) {
+export function prefetchView(course: string, view: string, options: DrillOptions = {}) {
   if (!course) return;
   const actions = view === 'practice' ? ['review_queue', 'mistake_radar']
     : [view === 'tutor' ? 'tree' : view === 'dashboard' ? 'outline' : view];
   for (const action of actions) {
     if (!navigation.has(action)) continue;
-    const params = action === 'review_queue' ? { course, limit: 100 } : { course };
+    const params = action === 'review_queue' ? { course, limit: 100, ...options } : { course };
     const key = navKey(action, course, params);
     void navigationCache.swr(key, () => request(action, params, false)).catch(() => {});
   }
@@ -188,9 +189,7 @@ export async function apiPost<T = unknown>(
   signal?: AbortSignal,
 ): Promise<T> {
   const course = typeof params.course === 'string' ? params.course : undefined;
-  // A consumer that owns cancellation must not abort a shared prefetch or
-  // another component's navigation request. HTTP validators still apply.
-  if ((signal && navigation.has(action)) || (action === 'graph' && params.plan)) {
+  if (action === 'graph' && params.plan) {
     return request<T>(action, params, true, signal);
   }
   if (navigation.has(action) && course) {
@@ -200,6 +199,15 @@ export async function apiPost<T = unknown>(
       if (error instanceof ApiError) maybeNotifyExamLocked(error.status, error.payload, course);
     };
     try {
+      // A signalled read always revalidates. Join only an identical request
+      // still in flight, never a completed permission decision.
+      if (signal) {
+        signal.throwIfAborted();
+        const read = () => request<T>(action, params, false);
+        const data = await observe(navigationCache.load(key, read), signal);
+        signal.throwIfAborted();
+        return epoch === generation ? data : request<T>(action, params, true, signal);
+      }
       // A second tab may have started a closed exam since hover.
       if (navigationCache.peek(key)) {
         const lock = await permissions.load(prefix(course), () =>
@@ -217,8 +225,12 @@ export async function apiPost<T = unknown>(
   }
   // A mode change affects future coaching decisions, not cached navigation.
   // The courses validator still goes to the server on the next explicit read.
+  const readOnly = reads.has(action) || navigation.has(action)
+    || action === 'tutor_draft'
+    || (action === 'outline_order' && params.order === undefined)
+    || (action === 'tutor_live' && params.preview === true && params.offline === true && !params.intent);
   const writes = (action === 'source_context' && params.reveal === true) ||
-    (action !== 'coach_mode' && !reads.has(action) && !navigation.has(action));
+    (action !== 'coach_mode' && !readOnly);
   if (writes) clearStudyCache(course);
   const data = await request<T>(action, params, true, signal);
   if (writes || (action === 'poll' && ['done', 'completed'].includes((data as {state: string})?.state))) clearStudyCache(course);
@@ -359,7 +371,7 @@ export type DraftKey = Scope & { session_id: number; check_id: string; attempt: 
 export type DraftRecord = DraftKey & { text: string; revision: number; cursor: number; updated_at: string };
 export type StudyBatch = Scope & Pick<PriorityQueue, 'minutes' | 'planned_minutes' | 'queue'> & {
   goal: string; reason: string; stop_after: number; practice_available: boolean; exam_retest_card_ids: number[];
-  resume: { kind: string; target_id: number; updated_at: string } | null;
+  resume: { kind: string; target_id: number; concept_id?: number | null; updated_at: string } | null;
   drafts: Omit<DraftRecord, 'course' | 'scope_id' | 'text' | 'cursor'>[];
 };
 export type RepairPath = { scope_id: string; concept_id: number; path: number[];
@@ -393,21 +405,47 @@ export type LegalGroups = { grouped: true; anomaly_count: number; has_more: bool
   total: number; offset: number; old_syllabus: boolean;
   items: Array<Edition & { title: string; article: string; page_id: number; editions: Edition[] }> };
 
+let selectionTab: string | undefined;
+let selectionSeq = 0;
+type LessonOpen = TeacherState | { read_only: true };
+
+async function teacherState(course: string, id: number, signal?: AbortSignal, scope_id?: string) {
+  const choice = {
+    course, id, offline: true, allow_read_only: true, scope_id: scope_id || undefined,
+    selection_tab: selectionTab ??= operationId(), selection_seq: ++selectionSeq,
+  };
+  const preview = await apiPost<LessonOpen | { open_token: string; scope_id: string }>(
+    'tutor_live', { ...choice, preview: true }, undefined, signal,
+  );
+  signal?.throwIfAborted();
+  if (!('open_token' in preview)) return preview;
+  const confirmed = { ...choice, open_token: preview.open_token, scope_id: preview.scope_id };
+  const withdraw = () => {
+    // The server may still be planning the lesson after fetch is aborted.
+    void apiPost('tutor_live', { ...confirmed, withdraw_open: true }).catch(() => {});
+  };
+  signal?.addEventListener('abort', withdraw, { once: true });
+  try {
+    return await apiPost<LessonOpen>('tutor_live', confirmed, undefined, signal);
+  } finally {
+    signal?.removeEventListener('abort', withdraw);
+  }
+}
+
 export const studyApi = {
-  teacherSettings: () => apiPost<TeacherSettings>('settings'),
-  teacherTools: () => apiPost<Record<string, { binary_detected: boolean; auth_status: string;
-    connection?: TeacherConnection }>>('local_tools'),
+  teacherSettings: (signal?: AbortSignal) => apiPost<TeacherSettings>('settings', {}, undefined, signal),
+  teacherTools: (signal?: AbortSignal) => apiPost<Record<string, { binary_detected: boolean; auth_status: string;
+    connection?: TeacherConnection }>>('local_tools', {}, undefined, signal),
   testTeacher: (draft: (Partial<SettingsConfig> & { api_key?: string }) | undefined, callbacks: JobStreamCallbacks<{
     provider: string; text: string; latency_ms: number; warning: string; error_code?: string;
     connection: TeacherConnection;
   }>, opts?: JobStreamOptions) => startModelJob('test_teacher', { draft }, callbacks, opts),
   sampleTrial: () => apiPost<TeacherState>('sample_trial'),
-  teacherState: (course: string, id: number) =>
-    apiPost<TeacherState | { read_only: true }>('tutor_live', { course, id, offline: true, allow_read_only: true }),
+  teacherState,
   teacherTurn: (input: ThreadInput, callbacks: JobStreamCallbacks<TeacherResult>, opts?: JobStreamOptions) =>
     startModelJob<TeacherResult>('tutor_live', { ...input, defer_check: input.defer_check ?? true }, callbacks, opts),
-  thread: (course: string, concept_id: number, signal?: AbortSignal) =>
-    apiPost<TutorThread>('tutor_thread', { course, concept_id }, undefined, signal),
+  thread: (course: string, concept_id: number, signal?: AbortSignal, exclude_session_id?: number) =>
+    apiPost<TutorThread>('tutor_thread', { course, concept_id, exclude_session_id }, undefined, signal),
   draft: (key: DraftKey, change?: { revision: number; text: string; cursor?: number }) =>
     apiPost<Scope & { draft: Omit<DraftRecord, 'scope_id'> | null }>('tutor_draft', { ...key, ...change }),
   outlineOrder: (course: string, concept_id?: number, change?: Pick<Progression, 'order' | 'order_revision'> & { scope_id: string }) =>
@@ -609,6 +647,8 @@ export interface JobStreamCallbacks<T> {
 export interface JobStreamOptions {
   isIndexJob?: boolean;
   existingJob?: string;
+  /** A queued job can be submitted and cancelled before its predecessor releases the transcript. */
+  waitForStream?: Promise<void>;
   operationId?: string;
   onPending?: (handle: JobHandle) => void;
   signal?: AbortSignal;
@@ -643,7 +683,7 @@ export async function startModelJob<T = Record<string, unknown>>(
 ): Promise<JobHandle> {
   opts?.signal?.throwIfAborted();
   const course = typeof params.course === 'string' ? params.course : opts?.course;
-  if (opts?.existingJob) return attachJobStream<T>(opts.existingJob, callbacks, { ...opts, course });
+  if (opts?.existingJob) return attachJobStream<T>(opts.existingJob, callbacks, { ...opts, course, task });
   const id = opts?.operationId ?? (typeof params.operation_id === 'string' ? params.operation_id : operationId());
   traceOperation(id, 'start');
   let detached = false;
@@ -655,6 +695,12 @@ export async function startModelJob<T = Record<string, unknown>>(
     async cancel() {
       if (accepted) return accepted.cancel();
       const receipt = await apiPost<JobFrame<T>>('cancel', { operation_id: id });
+      // The server can already be committing a follow-up while this client is
+      // still receiving its predecessor. Keep that result attached.
+      if (opts?.waitForStream && (!('state' in receipt) ||
+          (receipt.state !== 'cancel_requested' && receipt.state !== 'cancelled'))) {
+        throw new Error('Queued cancellation not confirmed');
+      }
       // The start receipt and stream own completion, even for a job that
       // finished before the start reply reached this view.
       if (!detached && !opts.signal?.aborted && 'state' in receipt &&
@@ -700,8 +746,9 @@ export async function startModelJob<T = Record<string, unknown>>(
   if (ticket.operation_id && ticket.operation_id !== id) traceOperation(id, 'detached');
   const actual = ticket.operation_id || id;
   traceOperation(actual, 'accepted');
+  if (opts?.waitForStream) await opts.waitForStream;
   accepted = attachJobStream<T>(ticket.job, callbacks, {
-    ...opts, course, operationId: actual, signal: detached ? AbortSignal.abort() : opts?.signal,
+    ...opts, course, task, operationId: actual, signal: detached ? AbortSignal.abort() : opts?.signal,
   });
   return accepted;
 }
@@ -743,7 +790,7 @@ function resumePolls() {
 export function attachJobStream<T = Record<string, unknown>>(
   jobId: string,
   callbacks: JobStreamCallbacks<T>,
-  opts: JobStreamOptions = {},
+  opts: JobStreamOptions & { task?: string } = {},
 ): JobHandle {
   let source: EventSource | undefined;
   let closed = false;
@@ -808,6 +855,7 @@ export function attachJobStream<T = Record<string, unknown>>(
       finish('cancelled');
       callbacks.onCancelled?.();
     } else if (frame.state === 'done' || frame.state === 'completed' || frame.state === 'failed') {
+      if (opts.task === 'tutor_live') notifyTeacherConnectionChanged();
       clearStudyCache(opts.course);
       const reason = frame.error || (frame.result as { error?: string } | null)?.error ||
         (frame.state === 'failed' ? 'Job failed' : undefined);
@@ -899,146 +947,6 @@ export function attachJobStream<T = Record<string, unknown>>(
     pause: async () => { receive(await apiPost<JobFrame<T>>('pause', { job: jobId })); },
     resume: async () => { receive(await apiPost<JobFrame<T>>('resume', { job: jobId })); },
   };
-}
-
-export interface MockSavePayload {
-  course: string;
-  exam_id: number;
-  item_id: number;
-  student_answer?: string;
-  flagged?: boolean;
-  guessed?: boolean;
-  mistake_tag?: string;
-  media_id?: number | null;
-}
-
-/**
- * Serialized queue for `mock_save` requests.
- * Tracks per-item failures strictly so `mock_submit` never silently grades stale answers (P0-02).
- */
-export class MockSaveQueue {
-  private chain: Promise<boolean> = Promise.resolve(true);
-  private revision: number;
-  private failedItems = new Map<number, string>();
-  private lastPayloads = new Map<number, MockSavePayload>();
-  private frozen = false;
-  private saving = new AbortController();
-  private queued = new Map<number, MockSavePayload>();
-
-  constructor(initialRevision: number) {
-    this.revision = initialRevision;
-  }
-
-  setRevision(rev: number) {
-    this.revision = rev;
-  }
-
-  getRevision() {
-    return this.revision;
-  }
-
-  hasQueuedEdit(itemId: number) {
-    return this.queued.has(itemId);
-  }
-
-  freeze() {
-    // The receipt may have been lost. Only a fresh mock_get can decide which
-    // revision was accepted, so never wait for this fetch before settlement.
-    this.frozen = true;
-    this.saving.abort();
-  }
-
-  restore(payload: MockSavePayload, message: string) {
-    this.lastPayloads.set(payload.item_id, payload);
-    this.failedItems.set(payload.item_id, message);
-  }
-
-  hasFailedItems(): boolean {
-    return this.failedItems.size > 0;
-  }
-
-  getFailedItems(): Array<{ itemId: number; error: string }> {
-    return Array.from(this.failedItems.entries()).map(([itemId, error]) => ({ itemId, error }));
-  }
-
-  enqueue(
-    payload: MockSavePayload,
-    onSynced?: (rev: number, saved: MockSavePayload) => void,
-    onError?: (err: Error, itemId: number) => void,
-  ): Promise<boolean> {
-    if (this.frozen) return Promise.resolve(false);
-    const merged: MockSavePayload = {
-      ...(this.lastPayloads.get(payload.item_id) ?? {}),
-      ...payload,
-    };
-    this.lastPayloads.set(payload.item_id, merged);
-    // Preserve the leading request, merging subsequent keystrokes while
-    // that request is in flight. All callers await the same final receipt.
-    const queued = this.queued.get(payload.item_id);
-    if (queued && payload.student_answer !== undefined && queued.student_answer !== undefined) {
-      Object.assign(queued, payload);
-      return this.chain;
-    }
-    const outgoing = { ...payload };
-    this.queued.set(payload.item_id, outgoing);
-
-    const next = this.chain.then(async () => {
-      if (this.queued.get(payload.item_id) === outgoing) this.queued.delete(payload.item_id);
-      if (this.frozen) return false;
-      try {
-        // A later partial save (for example, toggling a flag) must not erase
-        // an earlier failed answer. Replay that item's draft through this edit.
-        const contents = this.failedItems.has(payload.item_id) ? { ...merged, ...outgoing } : outgoing;
-        const res = await apiPost<{ exam_id: number; item_id: number; revision: number }>(
-          'mock_save',
-          { ...contents, revision: this.revision },
-          undefined, this.saving.signal,
-        );
-        if (res?.exam_id !== payload.exam_id || res.item_id !== payload.item_id ||
-            res.revision !== this.revision + 1) throw new Error('Unexpected exam revision');
-        this.revision = res.revision;
-        this.failedItems.delete(payload.item_id);
-        onSynced?.(res.revision, contents);
-        return true;
-      } catch (err) {
-        const e = err instanceof Error ? err : new Error(String(err));
-        this.failedItems.set(payload.item_id, e.message);
-        if (!this.frozen) onError?.(e, payload.item_id);
-        return false;
-      }
-    });
-    this.chain = next.catch(() => false);
-    return next;
-  }
-
-  async retryFailed(
-    onSynced?: (rev: number, saved: MockSavePayload) => void,
-    onError?: (err: Error, itemId: number) => void,
-  ): Promise<{ ok: boolean; failedItemIds: number[] }> {
-    const ids = Array.from(this.failedItems.keys());
-    for (const id of ids) {
-      const payload = this.lastPayloads.get(id);
-      if (payload) {
-        await this.enqueue(payload, onSynced, onError);
-      }
-    }
-    return {
-      ok: this.failedItems.size === 0,
-      failedItemIds: Array.from(this.failedItems.keys()),
-    };
-  }
-
-  async flush(): Promise<{ ok: boolean; failedItemIds: number[] }> {
-    let tail;
-    do {
-      tail = this.chain;
-      await tail;
-    } while (tail !== this.chain);
-    return {
-      ok: this.failedItems.size === 0,
-      failedItemIds: Array.from(this.failedItems.keys()),
-    };
-  }
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string) {

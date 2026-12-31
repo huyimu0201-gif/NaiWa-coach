@@ -16,12 +16,35 @@
 .nw-course-list { display: grid; gap: var(--row-gap); min-width: 0; }
 .nw-course-details { display: grid; gap: 12px; margin-top: 14px; grid-template-columns: minmax(0, 1fr); }
 .nw-library .nw-picker-library { margin-bottom: 3px; }
+.nw-library .nw-picker-library .nw-btn.primary {
+  background: color-mix(in srgb, var(--tint) 84%, var(--glass-surface-2));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--control-border));
+  box-shadow: inset 0 1px 0 var(--glass-rim-soft);
+}
+.nw-library .nw-picker-library .nw-btn.primary:not(:disabled):hover {
+  background: var(--tint);
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--glass-rim-highlight), 0 6px 16px -10px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.nw-library .nw-heading .nw-btn.quiet.nw-library-utility {
+  border-color: var(--control-border);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-highlight) 12%, transparent), transparent 48%),
+    var(--glass-surface-2);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--glass-rim-soft);
+}
+.nw-library .nw-heading .nw-btn.quiet.nw-library-utility:not(:disabled):hover {
+  border-color: var(--control-border-hover);
+  background: var(--elevated);
+}
 .nw-course-card {
   padding: clamp(12px, 1.6cqw, 18px);
   background:
     radial-gradient(ellipse 18rem 11rem at 0 100%, color-mix(in srgb, var(--desk-amber) 16%, transparent), transparent 95%),
     var(--desk-glass);
-  transition: border-color var(--motion-short) ease;
+  transition: border-color var(--motion-quick) var(--ease-out);
 }
 .nw-course-card[aria-current] {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
@@ -68,9 +91,16 @@
 .nw-course-start { grid-area: start; }
 .nw-library .nw-course-logic {
   margin-top: 7px; max-width: 100%; white-space: normal; line-height: 1.4;
-  border: 1px solid var(--accent); box-shadow: inset 0 1px var(--glass-rim-highlight);
+  border: 1px solid var(--control-border);
+  background: color-mix(in srgb, var(--glass-surface-2) 84%, transparent);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--glass-rim-soft);
 }
-.nw-course-logic:hover { background: var(--glass-surface-3); }
+.nw-course-logic:hover {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
 @container library (max-width: 535px) {
   .nw-library .nw-course-logic { padding-inline: 6px; font-size: 12px; }
   .nw-course-logic svg { display: none; }
@@ -78,12 +108,14 @@
 .nw-course-actions { grid-area: tools; gap: 3px; min-width: 0; }
 .nw-course-actions .nw-btn { padding-inline: 8px; }
 .nw-course-actions .nw-btn[aria-expanded=true] { color: var(--accent); background: var(--tint); }
+.nw-course-actions [aria-expanded] > svg { transition: transform var(--motion-swap) var(--ease-out); }
+.nw-course-actions [aria-expanded=true] > svg { transform: rotate(180deg); }
 .nw-course-actions .nw-course-rename { margin-left: 8px; }
 .nw-course-actions .nw-icon { border-radius: 50%; }
 .nw-course-actions svg { width: 17px; height: 17px; }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :root[data-prism-motion=standard] .nw-course-art .nw-cover { transition: transform .32s var(--ease-out); }
-  :root[data-prism-motion=standard] .nw-course-summary:hover .nw-cover { transform: scale(1.04); }
+  :root[data-prism-motion=standard] .nw-course-art .nw-cover { transition: transform var(--motion-enter) var(--ease-out); }
+  :root[data-prism-motion=standard] .nw-course-summary:has(.nw-course-start:hover) .nw-cover { transform: scale(1.025); }
 }
 @container library (max-width: 934px) {
   .nw-course-summary {

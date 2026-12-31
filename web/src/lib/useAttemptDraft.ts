@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { studyApi, type DraftKey } from './api';
 import {
   codepointsToUtf16,
@@ -88,6 +88,7 @@ export interface ServerDraftHandle extends ServerDraftState {
   setText: (nextText: string, utf16Cursor?: number) => void;
   /** Flush pending draft edit immediately to server (useful before submitting or switching). */
   flush: () => Promise<number>;
+  submit: (message: string) => SubmittedDraft;
   /**
    * Clear draft ONLY on terminal success if no newer edit was typed since `submittedRevision`
    * (and text still matches `submittedText` when provided). Preserves newer edits (#49).
@@ -99,317 +100,245 @@ export interface ServerDraftHandle extends ServerDraftState {
   utf16Cursor: () => number;
 }
 
+export interface SubmittedDraft {
+  message: string;
+  matches: (displayed?: ServerDraftState) => boolean;
+  clearAfterSuccess: () => Promise<boolean>;
+}
+
 const LOCAL_DRAFT_PREFIX = 'naiwa.draft.v2:';
 
-function readLocalFallback(keyStr: string): { text: string; cursor: number; revision: number; updatedAt: string | null } | null {
+type LocalDraft = Pick<ServerDraftState, 'text' | 'cursor' | 'revision' | 'updatedAt' | 'conflict'> & { pending: boolean };
+
+function readLocalFallback(id: string): LocalDraft | undefined {
   try {
-    const raw = sessionStorage.getItem(LOCAL_DRAFT_PREFIX + keyStr);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (typeof parsed?.text === 'string') {
-      return {
-        text: parsed.text,
-        cursor: Number.isSafeInteger(parsed.cursor) ? parsed.cursor : 0,
-        revision: Number.isSafeInteger(parsed.revision) ? parsed.revision : 0,
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      };
+    const raw = id && sessionStorage.getItem(LOCAL_DRAFT_PREFIX + id);
+    if (!raw) return;
+    const value = JSON.parse(raw);
+    if (typeof value?.text !== 'string') return;
+    return {
+      text: value.text,
+      cursor: Number.isSafeInteger(value.cursor) ? value.cursor : 0,
+      revision: Number.isSafeInteger(value.revision) ? value.revision : 0,
+      updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
+      // Older records did not distinguish edits from acknowledged snapshots.
+      pending: value.pending !== false,
+      conflict: value.conflict === true,
+    };
+  } catch { return; }
+}
+
+const activeDrafts = new Map<string, ReturnType<typeof createDraft>>();
+
+// The key owns the queue. A late acknowledgement can only affect its original
+// draft, even when the classroom unmounts and reopens before the reply arrives.
+function createDraft(id: string, key: DraftKey | null, initialText = '') {
+  const server = key?.course && key.scope_id && key.session_id > 0 && key.check_id ? key : null;
+  const local = readLocalFallback(id);
+  let state: ServerDraftState = {
+    text: local?.text ?? initialText,
+    cursor: local?.cursor ?? 0,
+    revision: local?.revision ?? 0,
+    updatedAt: local?.updatedAt ?? null,
+    conflict: local?.conflict ?? false,
+    loaded: !server,
+    saving: false,
+  };
+  let pending = local?.pending ?? false;
+  let stored = true;
+  let edit = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let tail: Promise<unknown> | undefined;
+  const listeners = new Set<() => void>();
+
+  function update(change: Partial<ServerDraftState>, persist = false) {
+    state = { ...state, ...change };
+    if (id && persist) {
+      const { text, cursor, revision, updatedAt, conflict } = state;
+      try {
+        // An unsaved deletion must survive a reload as well.
+        if (!text && !pending) sessionStorage.removeItem(LOCAL_DRAFT_PREFIX + id);
+        else sessionStorage.setItem(LOCAL_DRAFT_PREFIX + id,
+          JSON.stringify({ text, cursor, revision, updatedAt, conflict, pending }));
+        stored = true;
+      } catch { stored = false; }
     }
-  } catch { /* ignore */ }
-  return null;
+    listeners.forEach(notify => notify());
+  }
+
+  function release() {
+    if (!listeners.size && !tail && (!pending || stored) && activeDrafts.get(id) === draft) {
+      activeDrafts.delete(id);
+    }
+  }
+
+  function enqueue<T>(task: () => Promise<T>) {
+    // A terminal callback may arrive after its composer has unmounted.
+    // Any remount during that request still needs to share this queue.
+    if (id && !listeners.size) activeDrafts.set(id, draft);
+    const result = (tail ?? Promise.resolve()).then(task);
+    tail = result;
+    const done = () => {
+      if (tail === result) tail = undefined;
+      release();
+    };
+    void result.then(done, done);
+    return result;
+  }
+
+  async function read(force = false) {
+    if (!server) return;
+    const start = edit;
+    try {
+      const { draft: row } = await studyApi.draft(server);
+      const revision = row?.revision ?? 0;
+      const updatedAt = row?.updated_at ?? null;
+      const text = row?.text ?? '';
+      const cursor = row?.cursor ?? utf16ToCodepoints(text, text.length);
+      if (pending && !(force && start === edit) && (text !== state.text || cursor !== state.cursor)) {
+        update({ revision, updatedAt, loaded: true, conflict: state.conflict || revision !== state.revision }, true);
+        return;
+      }
+      pending = false;
+      update({ text, cursor, revision, updatedAt, conflict: false, loaded: true }, true);
+    } catch {
+      update({ loaded: true });
+    }
+  }
+
+  async function save(clear: boolean) {
+    const { revision } = state;
+    const text = clear ? '' : state.text;
+    const cursor = clear ? 0 : state.cursor;
+    const start = edit;
+    if (!server) {
+      if (clear) {
+        pending = false;
+        update({ text, cursor, conflict: false }, true);
+      }
+      return clear;
+    }
+    update({ saving: true });
+    try {
+      const { draft: row } = await studyApi.draft(server, { text, cursor, revision });
+      if (!row || row.revision !== revision + 1 || row.text !== text) return false;
+      const unchanged = edit === start;
+      if (unchanged) pending = false;
+      update({
+        ...(unchanged && { text, cursor }),
+        revision: row.revision, updatedAt: row.updated_at, conflict: false,
+      }, true);
+      return unchanged;
+    } catch (error) {
+      if (isDraftConflictError(error)) {
+        update({ conflict: true }, true);
+        await read();
+      }
+      return false;
+    } finally {
+      update({ saving: false });
+    }
+  }
+
+  function flush() {
+    clearTimeout(timer);
+    return enqueue(async () => {
+      if (pending && !state.conflict) await save(false);
+      return state.revision;
+    });
+  }
+
+  const draft = {
+    snapshot: () => state,
+    subscribe(notify: () => void) {
+      if (id) activeDrafts.set(id, draft);
+      listeners.add(notify);
+      if (server && listeners.size === 1 && !tail) {
+        const retry = pending;
+        void enqueue(async () => {
+          await read();
+          if (retry && pending && !state.conflict) await save(false);
+        });
+      }
+      return () => {
+        listeners.delete(notify);
+        if (listeners.size) return;
+        clearTimeout(timer);
+        if (server && pending && !state.conflict) void flush();
+        else release();
+      };
+    },
+    setText(text: string, utf16Cursor: number | undefined, delay: number) {
+      edit++;
+      pending = true;
+      update({ text, cursor: utf16ToCodepoints(text, utf16Cursor ?? text.length), conflict: false }, true);
+      if (server) {
+        clearTimeout(timer);
+        timer = setTimeout(() => { void flush(); }, delay);
+      }
+    },
+    flush,
+    // Sending needs the text now. Only clearing it needs the write receipt.
+    submit(message: string): SubmittedDraft {
+      const sentEdit = edit;
+      const revision = flush();
+      const matches = (displayed = state) => displayed === state && edit === sentEdit &&
+        state.text.trim() === message && (activeDrafts.get(id) ?? draft) === draft;
+      return {
+        message, matches,
+        async clearAfterSuccess() {
+          const saved = await revision;
+          return matches() && draft.clearAfterSuccess(saved, message);
+        },
+      };
+    },
+    reload: (force = false) => enqueue(() => read(force)),
+    clearAfterSuccess(revision: number, submittedText?: string) {
+      const submittedEdit = edit;
+      if (server && (pending || (!listeners.size && readLocalFallback(id)?.pending))) return Promise.resolve(false);
+      return enqueue(async () => {
+        if (edit !== submittedEdit || state.revision !== revision || state.conflict ||
+            (submittedText !== undefined && state.text.trim() !== submittedText.trim())) return false;
+        return save(true);
+      });
+    },
+    utf16Cursor: () => codepointsToUtf16(state.text, state.cursor),
+  };
+  return draft;
 }
 
-function writeLocalFallback(keyStr: string, text: string, cursor: number, revision: number, updatedAt: string | null) {
-  try {
-    if (!text) sessionStorage.removeItem(LOCAL_DRAFT_PREFIX + keyStr);
-    else sessionStorage.setItem(LOCAL_DRAFT_PREFIX + keyStr, JSON.stringify({ text, cursor, revision, updatedAt }));
-  } catch { /* ignore */ }
+export function useServerDraftBinding(
+  key: DraftKey | null,
+  options?: { debounceMs?: number; initialText?: string },
+) {
+  const id = key ? serializeDraftKey(key) : '';
+  const delay = options?.debounceMs ?? 380;
+  return useMemo(() => {
+    let draft = activeDrafts.get(id) ?? createDraft(id, key, options?.initialText);
+    const current = () => activeDrafts.get(id) ?? draft;
+    return {
+      snapshot: () => current().snapshot(),
+      subscribe(notify: () => void) {
+        draft = current();
+        return draft.subscribe(notify);
+      },
+      actions: {
+        setText: (text: string, cursor?: number) => current().setText(text, cursor, delay),
+        flush: () => current().flush(),
+        submit: (message: string) => current().submit(message),
+        reload: (force?: boolean) => current().reload(force),
+        clearAfterSuccess: (rev: number, text?: string) => current().clearAfterSuccess(rev, text),
+        utf16Cursor: () => current().utf16Cursor(),
+      },
+    };
+  }, [id, delay]);
 }
 
-/**
- * Optimistically versioned server draft backed by `studyApi.draft(key, change?)`.
- * - Key: `{ course, scope_id, session_id, check_id, attempt, purpose, parent_turn_id?, anchor? }`
- * - Cursor stored in Unicode codepoints (`Array.from`)
- * - On conflict (409 / stale draft): re-reads server revision without overwriting newer local edits
- * - Only clears on terminal success when revision & text still match the submitted snapshot.
- */
 export function useServerDraft(
   key: DraftKey | null,
   options?: { debounceMs?: number; initialText?: string },
 ): ServerDraftHandle {
-  const debounceMs = options?.debounceMs ?? 380;
-  const keyStr = key ? serializeDraftKey(key) : '';
-  const serverEnabled = Boolean(key && key.course && key.scope_id && key.session_id > 0 && key.check_id);
-
-  const [state, setState] = useState<ServerDraftState>(() => {
-    const local = keyStr ? readLocalFallback(keyStr) : null;
-    return {
-      text: local?.text ?? options?.initialText ?? '',
-      revision: local?.revision ?? 0,
-      cursor: local?.cursor ?? 0,
-      updatedAt: local?.updatedAt ?? null,
-      loaded: !serverEnabled,
-      conflict: false,
-      saving: false,
-    };
-  });
-
-  const keyRef = useRef<DraftKey | null>(key);
-  keyRef.current = key;
-  const keyStrRef = useRef(keyStr);
-  keyStrRef.current = keyStr;
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const dirtyRef = useRef(false);
-  const localEditSeqRef = useRef(0);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightRef = useRef<Promise<number> | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  }, []);
-
-  const reload = useCallback(async (forceOverwrite = false) => {
-    const currentKey = keyRef.current;
-    const currentKeyStr = keyStrRef.current;
-    if (!currentKey || !currentKey.course || !currentKey.scope_id || !currentKey.session_id || !currentKey.check_id) {
-      return;
-    }
-    const loadSeq = localEditSeqRef.current;
-    try {
-      const res = await studyApi.draft(currentKey);
-      if (!mountedRef.current || keyStrRef.current !== currentKeyStr) return;
-      const serverDraft = res.draft;
-      const userEditedWhileLoading = localEditSeqRef.current !== loadSeq;
-      if (!forceOverwrite && (dirtyRef.current || userEditedWhileLoading)) {
-        // Keep the user's newer local text, just adopt server revision so the next save succeeds!
-        if (serverDraft) {
-          setState((prev) => ({
-            ...prev,
-            revision: serverDraft.revision,
-            updatedAt: serverDraft.updated_at,
-            loaded: true,
-            conflict: false,
-          }));
-        } else {
-          setState((prev) => ({ ...prev, loaded: true }));
-        }
-        return;
-      }
-      const nextText = serverDraft?.text ?? '';
-      const nextCursor = serverDraft?.cursor ?? utf16ToCodepoints(nextText, nextText.length);
-      const nextRev = serverDraft?.revision ?? 0;
-      const nextUpdated = serverDraft?.updated_at ?? null;
-      writeLocalFallback(currentKeyStr, nextText, nextCursor, nextRev, nextUpdated);
-      setState({
-        text: nextText,
-        revision: nextRev,
-        cursor: nextCursor,
-        updatedAt: nextUpdated,
-        loaded: true,
-        conflict: false,
-        saving: false,
-      });
-    } catch {
-      if (mountedRef.current && keyStrRef.current === currentKeyStr) {
-        setState((prev) => ({ ...prev, loaded: true }));
-      }
-    }
-  }, []);
-
-  // Load bucket whenever draft key changes
-  useEffect(() => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    dirtyRef.current = false;
-    if (!keyStr) {
-      setState({ text: '', revision: 0, cursor: 0, updatedAt: null, loaded: true, conflict: false, saving: false });
-      return;
-    }
-    const local = readLocalFallback(keyStr);
-    setState({
-      text: local?.text ?? '',
-      revision: local?.revision ?? 0,
-      cursor: local?.cursor ?? 0,
-      updatedAt: local?.updatedAt ?? null,
-      loaded: !serverEnabled,
-      conflict: false,
-      saving: false,
-    });
-    if (serverEnabled) {
-      void reload(false);
-    }
-  }, [keyStr, serverEnabled, reload]);
-
-  const flush = useCallback(async (): Promise<number> => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const currentKey = keyRef.current;
-    const currentKeyStr = keyStrRef.current;
-    if (!currentKey || !currentKey.course || !currentKey.scope_id || !currentKey.session_id || !currentKey.check_id) {
-      return stateRef.current.revision;
-    }
-    if (!dirtyRef.current) return stateRef.current.revision;
-
-    const runSave = async (): Promise<number> => {
-      const snapshotText = stateRef.current.text;
-      const snapshotCursor = stateRef.current.cursor;
-      const snapshotRev = stateRef.current.revision;
-      const snapshotEditSeq = localEditSeqRef.current;
-      setState((prev) => ({ ...prev, saving: true }));
-      try {
-        const res = await studyApi.draft(currentKey, {
-          text: snapshotText,
-          cursor: snapshotCursor,
-          revision: snapshotRev,
-        });
-        if (!mountedRef.current || keyStrRef.current !== currentKeyStr) return snapshotRev;
-        const savedRev = res.draft?.revision ?? snapshotRev + 1;
-        const updatedAt = res.draft?.updated_at ?? new Date().toISOString();
-        const stillSameEdit = localEditSeqRef.current === snapshotEditSeq;
-        if (stillSameEdit) dirtyRef.current = false;
-        writeLocalFallback(currentKeyStr, stateRef.current.text, stateRef.current.cursor, savedRev, updatedAt);
-        setState((prev) => ({
-          ...prev,
-          revision: savedRev,
-          updatedAt,
-          conflict: false,
-          saving: false,
-        }));
-        return savedRev;
-      } catch (err) {
-        if (!mountedRef.current || keyStrRef.current !== currentKeyStr) return snapshotRev;
-        if (isDraftConflictError(err)) {
-          // Re-read latest server revision WITHOUT overwriting the user's newer local text (#49).
-          try {
-            const latest = await studyApi.draft(currentKey);
-            if (!mountedRef.current || keyStrRef.current !== currentKeyStr) return snapshotRev;
-            const latestRev = latest.draft?.revision ?? snapshotRev;
-            const latestUpdated = latest.draft?.updated_at ?? null;
-            setState((prev) => ({
-              ...prev,
-              revision: latestRev,
-              updatedAt: latestUpdated,
-              conflict: true,
-              saving: false,
-            }));
-            return latestRev;
-          } catch {
-            setState((prev) => ({ ...prev, conflict: true, saving: false }));
-            return snapshotRev;
-          }
-        }
-        setState((prev) => ({ ...prev, saving: false }));
-        return snapshotRev;
-      }
-    };
-
-    const p = runSave();
-    inFlightRef.current = p;
-    try {
-      return await p;
-    } finally {
-      if (inFlightRef.current === p) inFlightRef.current = null;
-    }
-  }, []);
-
-  const setText = useCallback(
-    (nextText: string, utf16Cursor?: number) => {
-      const cpCursor = utf16Cursor !== undefined
-        ? utf16ToCodepoints(nextText, utf16Cursor)
-        : utf16ToCodepoints(nextText, nextText.length);
-      localEditSeqRef.current++;
-      dirtyRef.current = true;
-      const currentKeyStr = keyStrRef.current;
-      if (currentKeyStr) {
-        writeLocalFallback(currentKeyStr, nextText, cpCursor, stateRef.current.revision, stateRef.current.updatedAt);
-      }
-      setState((prev) => ({
-        ...prev,
-        text: nextText,
-        cursor: cpCursor,
-        conflict: false,
-      }));
-      if (serverEnabled) {
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(() => {
-          saveTimerRef.current = null;
-          void flush();
-        }, debounceMs);
-      }
-    },
-    [debounceMs, flush, serverEnabled],
-  );
-
-  const clearAfterSuccess = useCallback(
-    async (submittedRevision: number, submittedText?: string): Promise<boolean> => {
-      const currentKey = keyRef.current;
-      const currentKeyStr = keyStrRef.current;
-      const current = stateRef.current;
-      // Never erase newer text typed while the previous request was in flight!
-      if (current.revision !== submittedRevision) return false;
-      if (submittedText !== undefined && current.text.trim() !== submittedText.trim()) return false;
-
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      dirtyRef.current = false;
-      writeLocalFallback(currentKeyStr, '', 0, submittedRevision, null);
-      setState((prev) => ({
-        ...prev,
-        text: '',
-        cursor: 0,
-        conflict: false,
-      }));
-
-      if (currentKey && currentKey.course && currentKey.scope_id && currentKey.session_id > 0 && currentKey.check_id) {
-        try {
-          const res = await studyApi.draft(currentKey, {
-            text: '',
-            cursor: 0,
-            revision: submittedRevision,
-          });
-          if (mountedRef.current && keyStrRef.current === currentKeyStr) {
-            const nextRev = res.draft?.revision ?? submittedRevision + 1;
-            setState((prev) => ({
-              ...prev,
-              revision: nextRev,
-              updatedAt: res.draft?.updated_at ?? null,
-            }));
-          }
-          return true;
-        } catch (err) {
-          if (isDraftConflictError(err)) {
-            await reload(false);
-          }
-          return false;
-        }
-      }
-      return true;
-    },
-    [reload],
-  );
-
-  const utf16Cursor = useCallback(
-    () => codepointsToUtf16(stateRef.current.text, stateRef.current.cursor),
-    [],
-  );
-
-  return {
-    ...state,
-    setText,
-    flush,
-    clearAfterSuccess,
-    reload,
-    utf16Cursor,
-  };
+  const binding = useServerDraftBinding(key, options);
+  const state = useSyncExternalStore(binding.subscribe, binding.snapshot, binding.snapshot);
+  return { ...binding.actions, ...state };
 }

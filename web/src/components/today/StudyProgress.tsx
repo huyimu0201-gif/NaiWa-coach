@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Award, ChevronDown, ChevronRight, ClipboardCheck, Flag, Flame, RotateCcw, Route, Sparkles } from 'lucide-react';
 import { BADGE_ASSETS } from '@/lib/assets';
+import { StudyProgressTrack } from '../StudyProgressTrack';
 import { NumberFlow, NumberFlowGroup } from '@/components/ui/NumberFlow';
 import { readSubmittedExams } from '@/lib/v5Helpers';
 import { playSound } from '@/lib/prismSound';
@@ -55,7 +56,7 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
         <div className="nw-t0">
           <p>{t0.cram_24h_mode ? (zh ? 'T0 首次闭卷通过' : 'T0 passed once') : (zh ? 'T0 间隔复测通过' : 'T0 spaced retests passed')}
             <strong><NumberFlowGroup><NumberFlow value={t0.green} /> / <NumberFlow value={t0.total} /></NumberFlowGroup></strong></p>
-          <progress max={t0.total} value={t0.green} aria-label={zh ? 'T0 完成比例' : 'T0 progress'} />
+          <StudyProgressTrack max={t0.total} value={t0.green} label={zh ? 'T0 完成比例' : 'T0 progress'} />
           <p>
             {t0.pass_rate != null && t0.pass_rate >= 0.005
               ? <NumberFlow value={Math.round(t0.pass_rate * 100)} suffix="%" />
@@ -63,7 +64,7 @@ export function StudyProgress({ dashboard, courses, streak, lang, onSelectConcep
             <span className={t0.red_card ? 'red' : ''}><Flag />{zh ? 'T0 红牌 ' : 'Red cards '}<NumberFlow value={t0.red_card} /></span>
           </p>
         </div>
-        {cleared && <p className="nw-milestone" role="status"><span className="nw-coach-avatar" data-pose="cheer" aria-hidden="true" />
+        {cleared && <p className="nw-milestone nw-swap-in" role="status"><span className="nw-coach-avatar" data-pose="cheer" aria-hidden="true" />
           {zh ? '本课 T0 红牌清零' : 'T0 red cards cleared'}</p>}
         <details className="nw-details">
           <summary>{zh ? '真题复测' : 'Retests'}<ChevronDown /></summary>

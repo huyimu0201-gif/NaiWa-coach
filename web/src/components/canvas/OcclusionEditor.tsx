@@ -4,14 +4,16 @@ import { Eye, ImagePlus, Plus, Redo2, Trash2, Undo2, X } from 'lucide-react';
 import { apiPost, MAX_UPLOAD_BYTES } from '@/lib/api';
 import { drawingKey, fingerprint, loadDrawing, removeDrawing, saveDrawing } from '@/lib/drawingStore';
 import type { Lang, StudyBox } from '@/lib/types';
+import type { CardSave } from '../SourceReader';
 import { Board, useBoardWidth, usePicture } from './Board';
+import { previewRegion, RegionPreview } from './RegionPreview';
 import { append, intersects, moveBox, position, rasterSize, selection, start, step, type Mask, type Point, type Timeline } from './geometry';
 
 type Mode = 'all' | 'one';
 type Source = { page_id: number; page_version: string; region: StudyBox };
 type Props = {
   course: string; scopeId: string; lang: Lang; source?: Source; image?: Blob;
-  onSaved: (ids: number[]) => void; onClose: () => void;
+  onSaved: (ids: number[], receipt: CardSave) => void; onClose: () => void;
 };
 type Draft = { front: string; mode: Mode; boxes: Timeline<Mask[]> };
 type Gesture = { id: number; start: Point; hit: number; resize: boolean };
@@ -110,7 +112,8 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
   const [selected, setSelected] = useState(0);
   const [preview, setPreview] = useState(false);
   const [reveal, setReveal] = useState(false);
-  const [pending, setPending] = useState<StudyBox | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const outline = useRef<SVGRectElement>(null);
   const [error, setError] = useState('');
   const board = useBoardWidth();
   const surface = useRef<HTMLDivElement>(null);
@@ -192,6 +195,13 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
     drag.current = { id: e.pointerId, start: p, hit, resize: !!m && (e.shiftKey ||
       ((m.x + m.w - p.x) * width < 10 && (m.y + m.h - p.y) * height < 10)) };
     e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+  }
+
+  function endGesture() {
+    drag.current = null;
+    previewRegion(outline.current, null);
+    setDragging(false);
   }
 
   function move(e: PointerEvent<HTMLDivElement>) {
@@ -201,10 +211,9 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
     const dx = p.x - d.start.x, dy = p.y - d.start.y;
     const box = d.hit < 0 ? selection(d.start, p) : moveBox(masks[d.hit], dx, dy, d.resize);
     if (e.type === 'pointerup') {
-      drag.current = null;
-      setPending(null);
+      endGesture();
       if (Math.abs(dx) * width + Math.abs(dy) * height >= 3) commit(box, d.hit);
-    } else setPending(box);
+    } else previewRegion(outline.current, box);
   }
 
   function adjust(e: KeyboardEvent<HTMLDivElement>) {
@@ -230,11 +239,12 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
         reader.readAsDataURL(file);
       });
       if (!live.current) return;
-      const result = await apiPost<{ card_ids: number[] }>('study_cards', {
+      const result = await apiPost<CardSave>('study_cards', {
         course, scope_id: scopeId, ...source, front, mode, masks, lang, mime: file.type, image: encoded,
+        ...(source && { include_links: true }),
       });
       await removeDrawing(key).catch(() => {});
-      if (live.current) onSaved(result.card_ids);
+      if (live.current) onSaved(result.card_ids, result);
     } catch {
       if (live.current) setError(zh ? '未能保存。请检查课程、原页版本与连接，草稿已保留。' : 'Could not save. Check the course, source and connection. Your draft is still here.');
     } finally {
@@ -263,9 +273,10 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
         <div ref={surface} className="nw-canvas" data-testid="occlusion-board" data-editing={!preview} tabIndex={0}
           role="group" aria-label={zh ? '拖动框选，方向键移动，按住 Shift 调整大小' : 'Drag to select. Arrow keys to move. Shift with arrows to resize.'}
           onKeyDown={adjust} onPointerDown={begin} onPointerMove={move} onPointerUp={move}
-          onLostPointerCapture={() => { drag.current = null; setPending(null); }}>
+          onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) endGesture(); }}>
           <Board image={raster} width={width} height={height} masks={masks} target={target} mode={mode}
-            editing={!preview} revealed={reveal} draft={pending} />
+            editing={!preview} revealed={reveal} />
+          <RegionPreview ref={outline} />
         </div>
       </div>
       {preview ? <div className="nw-board-tools">
@@ -301,7 +312,7 @@ function EditLayer({ course, scopeId, lang, source, file, raster, identity, onSa
       {error && <p role="alert">{error}</p>}
       {failed && <small role="status">{zh ? '本机空间不足或存储不可用，关闭后草稿可能丢失。' : 'Draft storage unavailable. Save before closing.'}</small>}
       <button type="button" className="nw-board-primary" data-testid="occlusion-save"
-        disabled={!front.trim() || !masks.length || !!pending || busy} onClick={() => void save()}>
+        disabled={!front.trim() || !masks.length || dragging || busy} onClick={() => void save()}>
         {busy ? (zh ? '正在保存…' : 'Saving…') : zh ? '加入复习 · ' + masks.length + ' 张' : 'Add to review · ' + masks.length}
       </button>
     </fieldset>

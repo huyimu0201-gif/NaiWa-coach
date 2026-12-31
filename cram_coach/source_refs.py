@@ -19,7 +19,11 @@ _ROWS = """SELECT p.*,coalesce(t.tier,'T2') AS tier
 
 def revision(row):
     """Bind the source layer, independently of a local course rename or ID remap."""
-    values = [row[k] for k in ("num", "ocr", "body", "anchor")]
+    return page_revision(row["num"], row["ocr"], row["body"], row["anchor"])
+
+
+def page_revision(num, ocr, body, anchor):
+    values = [num, ocr, body, anchor]
     return sha256(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 

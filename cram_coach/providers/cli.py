@@ -303,9 +303,37 @@ class _CliProfile:
     variants: dict[str, tuple[dict[str, str], str]]
     agy_args: tuple[str, ...] | None
     effort_flag: bool = False
+    launcher: tuple | None = None
 
 
 _probed_levels: dict[tuple[str, str], _CliProfile] = {}
+
+
+def _launcher_identity(command):
+    """Stamp the executable and npm entry, never command-line arguments."""
+    files = [command[0]]
+    if len(command) == 2 and Path(command[1]).is_absolute():
+        files.append(command[1])
+    identity = []
+    for path in files:
+        try:
+            stat = os.stat(path)
+            identity.append((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            identity.append((str(path),))
+    return tuple(identity)
+
+
+def _current_profile(key, launcher=None):
+    profile = _probed_levels.get(key)
+    if not profile or profile.launcher is None:
+        return profile
+    if launcher is None:
+        try:
+            launcher = _launcher_identity(executable(*key) if key[1] else executable(key[0]))
+        except (Failed, OSError, ValueError, RuntimeError):
+            return None
+    return profile if launcher == profile.launcher else None
 
 
 def _read_metadata(path, limit):
@@ -484,7 +512,7 @@ def _agy_summary(details, default):
 def agy_wire_model(model, effort, custom_path="", *, profile=None):
     """Use one real model ID without also passing --effort."""
     base, suffix = _agy_split(model)
-    profile = profile or _probed_levels.get(("agy", custom_path))
+    profile = profile or _current_profile(("agy", custom_path))
     if profile and base in profile.variants:
         ids, default = profile.variants[base]
         level = normalize_effort(effort, ids) or suffix
@@ -652,7 +680,7 @@ def _tool_models(name, output="", listed=""):
     return model_summary(info["model_details"], default)
 
 
-def _cli_profile(key, info, help_text=""):
+def _cli_profile(key, info, help_text="", launcher=None):
     levels = {d["id"]: tuple(d["effort_levels"]) for d in info["model_details"]}
     levels[""] = levels.get(info["default_model"], tuple(info["effort_levels"]))
     variants = {
@@ -667,14 +695,15 @@ def _cli_profile(key, info, help_text=""):
         variants,
         args,
         _has_flag(help_text, "--effort"),
+        launcher,
     )
 
 
-def _cache_levels(key, info, help_text=""):
-    _probed_levels[key] = _cli_profile(key, info, help_text)
+def _cache_levels(key, info, help_text="", launcher=None):
+    _probed_levels[key] = _cli_profile(key, info, help_text, launcher)
 
 
-def _ensure_profile(name, custom_path, cancel, deadline):
+def _ensure_profile(name, custom_path, cancel, deadline, launcher=None):
     # Capability discovery is optional. Never queue a lesson behind a second
     # request's help process. Unknown optional flags are omitted for this call.
     lock = _lane_lock(name, custom_path, "discovery")
@@ -684,15 +713,15 @@ def _ensure_profile(name, custom_path, cancel, deadline):
         if cancel.is_set():
             raise Failed("Cancelled")
         key = (name, custom_path)
-        if key in _probed_levels:
+        if _current_profile(key, launcher):
             return
         timeout = min(4, deadline - time.monotonic())
         if timeout <= 0:
             raise Failed("CLI timeout")
         try:
-            output = CliSubprocessProvider(
-                name, {}, "", timeout, custom_path=custom_path
-            ).probe(["--help"], cancel)
+            operations.lesson_stage("discovery")
+            discovery = CliSubprocessProvider(name, {}, "", timeout, custom_path=custom_path)
+            output = discovery.probe(["--help"], cancel)
         except (OSError, UnicodeError, subprocess.SubprocessError, Failed):
             if cancel.is_set():
                 raise Failed("Cancelled") from None
@@ -700,7 +729,8 @@ def _ensure_profile(name, custom_path, cancel, deadline):
             return
         if cancel.is_set():
             raise Failed("Cancelled")
-        _cache_levels(key, _probe_models(name, output), output)
+        if output.strip() and (name != "agy" or _agy_args(output)):
+            _cache_levels(key, _probe_models(name, output), output, discovery.launcher)
     finally:
         lock.release()
 
@@ -742,6 +772,27 @@ _SIGN_IN = re.compile(
 )
 
 
+def _account_environment(backend):
+    """Use the same profile and network allowlist for login, pings and lessons."""
+    env = environment(
+        [
+            *backend.cfg["env_passthrough"],
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ]
+    )
+    env.update(CI="1", BROWSER="none", NO_COLOR="1", TERM="dumb")
+    return env
+
+
 def _account_command(backend, args, cancel):
     """Only fixed read-only subcommands run against the real CLI profile."""
     if cancel.is_set():
@@ -752,20 +803,7 @@ def _account_command(backend, args, cancel):
         if backend.custom_path
         else executable(name)
     )
-    env = environment(
-        [
-            *backend.cfg["env_passthrough"],
-            "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "no_proxy",
-        ]
-    )
-    env.update(CI="1", BROWSER="none", NO_COLOR="1", TERM="dumb")
+    env = _account_environment(backend)
     with tempfile.TemporaryDirectory(
         prefix="coach-status-", ignore_cleanup_errors=True
     ) as tmp:
@@ -984,7 +1022,14 @@ def _probe_cli(name, custom_path, cancel, *, list_models=False):
             return info
         backend = CliSubprocessProvider(name, {}, "", 4, custom_path=custom_path)
         help_args = {"codex": ["exec", "--help"], "opencode": ["run", "--help"]}.get(name, ["--help"])
-        output = backend.probe(help_args, cancel)
+        try:
+            output = backend.probe(help_args, cancel)
+        except Failed:
+            if backend.launcher:
+                # Resolution succeeded, even though the CLI never returned usable help.
+                info["installed"] = True
+            raise
+        launcher = backend.launcher
         info["installed"] = True
 
         found.extend(a for a in needed if _has_flag(output, a))
@@ -1043,8 +1088,8 @@ def _probe_cli(name, custom_path, cancel, *, list_models=False):
                 _account_info(backend, output, info, cancel)
             finally:
                 # Do not replace working flags and aliases with a partial or cancelled refresh.
-                if not cancel.is_set():
-                    _cache_levels(key, info, output)
+                if not cancel.is_set() and not (info.get("models_timeout") and _current_profile(key, launcher)):
+                    _cache_levels(key, info, output, launcher)
     except (OSError, UnicodeError, subprocess.SubprocessError, Failed):
         pass
     return info
@@ -1198,6 +1243,7 @@ def invoke(
     *,
     account=False,
     codex_receipt=None,
+    codex_json=False,
     agy_frames=None,
 ):
     # Reasoning may be silent for most of a turn. One deadline covers the
@@ -1218,7 +1264,7 @@ def invoke(
         ThreadPoolExecutor(max_workers=3) as pool,
         _child_group(proc),
     ):
-        operations.trace("cli_started", pid=proc.pid)
+        operations.trace("cli_started", pid=proc.pid, probe=int(probe))
         # A helper outside the job may inherit pipe handles. On timeout the
         # executor's join must not wait for that helper to close its copies.
         interruptible = agy_frames is not None
@@ -1248,6 +1294,7 @@ def invoke(
                     elif stdin:
                         proc.stdin.write(stdin)
                 stdin_eof = "sent"
+                operations.trace("stdin_sent", size=len(stdin or b""), probe=int(probe))
             except BrokenPipeError:
                 stdin_eof = "broken_pipe"
             except OSError as exc:
@@ -1278,7 +1325,7 @@ def invoke(
                 if not chunk:
                     break
                 if not output and pipe is proc.stdout:
-                    operations.trace("first_raw_byte", size=len(chunk))
+                    operations.trace("first_raw_byte", size=len(chunk), probe=int(probe))
                 if len(output) + len(chunk) > 8 * 1024 * 1024:
                     raise Failed("CLI response too large")
                 output.extend(chunk)
@@ -1300,16 +1347,23 @@ def invoke(
                     not final
                     and ready
                     and b"\n" not in ready
+                    and not ((agy_frames is not None or codex_json) and ready.endswith(b"}"))
                     and time.monotonic() - received_at < 0.015
                 ):
                     return
                 part = decoder.decode(ready, final=final)
                 ready.clear()
             if part:
-                emit(part)
+                try:
+                    emit(part)
+                except _StreamComplete:
+                    # AGY may send its result in the next read. The short grace
+                    # below bounds the wait without waiting for process exit.
+                    if agy_frames is None or not agy_frames.confirmed:
+                        raise
 
         # Drain both pipes while writing: even a blocked stdin must be cancellable.
-        writer = pool.submit(write)
+        writer = pool.submit(copy_context().run, write)
         stdout = pool.submit(copy_context().run, read, proc.stdout)
         stderr = pool.submit(read, proc.stderr)
         pending = {writer, stdout, stderr}
@@ -1329,6 +1383,13 @@ def invoke(
                 f"{' (terminated)' if forced else ''} · stdin_eof={stdin_eof}"
                 f" · stdout_eof={'missing' if missing_eof else 'received'} · stderr={summary}"
             )
+            if agy_frames is not None:
+                stage = (
+                    "final" if agy_frames.final else
+                    "stream" if agy_frames.answer_seen else
+                    "first_answer" if agy_frames.seen else "first_frame"
+                )
+                exc.details += f" · stage={stage}"
             return exc
 
         try:
@@ -1336,10 +1397,13 @@ def invoke(
                 if cancel.is_set():
                     raise Failed("Cancelled")
                 now = time.monotonic()
-                if agy_frames is not None and agy_frames.final:
+                if agy_frames is not None and (agy_frames.final or agy_frames.confirmed):
                     # One NDJSON request, one terminal result. Allow normal
                     # exit (including a failure) before reaping a stuck host.
-                    finish_by = finish_by or min(deadline, now + 0.25)
+                    # Give a trailing result a brief chance to confirm a fast ping.
+                    # A lone delta still ends the ping promptly, as reachable only.
+                    grace = 0.1 if agy_frames.confirmed else 0.25
+                    finish_by = finish_by or min(deadline, now + grace)
                     if now >= finish_by:
                         raise _StreamComplete
                 if now >= deadline:
@@ -1490,16 +1554,6 @@ class _DoubaoOutput:
         return text[start:]
 
 
-def _agy_response(text, backend=None):
-    """Discard progress, conversation IDs and diagnostics, even on failures."""
-    frames = AnswerStream("agy", lambda _: None)
-    frames.feed(text)
-    answer = frames.finish()
-    if backend is not None:
-        backend.response_model = frames.model
-    return answer.strip()
-
-
 def _restrict_tools(name, args, cwd, env):
     """Apply per-invocation restrictions before locking the disposable cwd."""
     env.update(CI="1", NO_COLOR="1", BROWSER="none", TERM="dumb", PWD=str(cwd))
@@ -1589,6 +1643,9 @@ class CliSubprocessProvider:
         if not 0 < self.timeout <= 900:
             raise Failed("Invalid timeout")
         self.model = model
+        self.launcher = None
+        self.reply_complete = None
+        self.probe_matches_route = True
         self.response_model = ""
         self._partial = []
         self.requested_model = _model_id(model)
@@ -1602,6 +1659,8 @@ class CliSubprocessProvider:
 
     def complete(self, prompt, cancel, *, image=None, on_delta=None):
         self.response_model = ""
+        self.reply_complete = None
+        self.probe_matches_route = True
         self._partial = []
         return self._run(prompt, cancel, image=image, on_delta=on_delta)
 
@@ -1617,6 +1676,12 @@ class CliSubprocessProvider:
         elif self.connection_probe:
             timeout = min(timeout, PROBE_TIMEOUT)
         key = (self.name, self.custom_path)
+        command = None
+        if self.name == "agy":
+            if cancel.is_set():
+                raise Failed("Cancelled")
+            command = executable(*key) if self.custom_path else executable(self.name)
+            self.launcher = _launcher_identity(command)
         model, effort = self.model, self.effort
         ping = (
             self.connection_probe
@@ -1626,7 +1691,7 @@ class CliSubprocessProvider:
         if (
             probe_args is None
             and not self.connection_probe
-            and key not in _probed_levels
+            and not _current_profile(key, self.launcher)
             and (
                 self.name in {"claude", "doubao"}
                 and effort
@@ -1635,7 +1700,7 @@ class CliSubprocessProvider:
             )
         ):
             _ensure_profile(
-                self.name, self.custom_path, cancel, time.monotonic() + timeout
+                self.name, self.custom_path, cancel, time.monotonic() + timeout, self.launcher
             )
         # Optional discovery has a separate short budget. A slow or missing
         # help command cannot consume the actual request's generation time.
@@ -1688,7 +1753,7 @@ class CliSubprocessProvider:
                         mode = "file"
                     if model and not _model_id(model):
                         raise Failed("Invalid CLI model")
-                    profile = _probed_levels.get(key)
+                    profile = _current_profile(key, self.launcher)
                     if ping:
                         # After a restart the saved model can contain a high
                         # suffix. Reuse local aliases without probing the CLI or
@@ -1708,6 +1773,15 @@ class CliSubprocessProvider:
                                 model, effort, self.custom_path, profile=profile
                             )
                             self.requested_model = model
+                        if ping:
+                            # A low-cost alias can prove the service is reachable
+                            # without exercising the exact saved lesson route.
+                            expected_model, expected_effort = agy_wire_model(
+                                self.model, self.effort, self.custom_path, profile=profile
+                            )
+                            self.probe_matches_route = model == expected_model and (
+                                not expected_effort or expected_effort == effort
+                            )
                     if model:
                         at = 1 if self.name in ("codex", "opencode") else 0
                         args[at:at] = ["--model", model]
@@ -1781,16 +1855,17 @@ class CliSubprocessProvider:
                     stdin = None
                 elif mode != "stdin":
                     raise Failed("Invalid CLI input mode")
-                env = environment(cfg.get("env_passthrough", []))
-                command = (
+                env = (
+                    _account_environment(self)
+                    if self.name == "agy" else environment(cfg.get("env_passthrough", []))
+                )
+                command = command or (
                     executable(cfg["command"], self.custom_path)
                     if self.custom_path
                     else executable(cfg["command"])
                 )
                 if self.name == "doubao" and sys.platform.startswith("linux"):
                     env.update(environment(["XDG_DATA_HOME"]))
-                if self.name == "agy":
-                    env.update(CI="1", BROWSER="none")
                 text_only = self.name in TEXT_CLI and probe_args is None
                 if text_only:
                     _restrict_tools(self.name, args, cwd, env)
@@ -1890,6 +1965,8 @@ class CliSubprocessProvider:
                     options = {}
                     if self.name == "agy" and frames:
                         options["agy_frames"] = frames
+                    if self.name == "codex" and frames:
+                        options["codex_json"] = True
                     if (
                         (self.capture_model or ping)
                         and self.name == "codex"
@@ -1913,6 +1990,9 @@ class CliSubprocessProvider:
 
                 with readonly(cwd):
                     # Preparation, sandbox setup and queueing are not generation.
+                    if probe_args is None:
+                        structured = frames and self.name in ("agy", "codex")
+                        operations.lesson_stage("starting_cli" if structured else "waiting_response")
                     # A rejected display-flag retry shares the inference budget.
                     deadline = time.monotonic() + timeout
                     try:
@@ -1933,6 +2013,8 @@ class CliSubprocessProvider:
                             raise
                         frames = None
                         stream = _DoubaoOutput() if doubao else None
+                        if self.name == "codex":
+                            operations.lesson_stage("waiting_response")
                         text = call(plain)
                 # A helper may briefly keep the empty Windows cwd open.
                 if os.name == "nt" and helper and not cancel.is_set():
@@ -1956,8 +2038,12 @@ class CliSubprocessProvider:
                         and not frames.seen
                         and (text or "").strip().upper() in ("OK", "OK.")
                     ):
+                        if self.name == "agy":
+                            self.reply_complete = False
                         return "OK"
                     answer = frames.finish()
+                    if self.name == "agy":
+                        self.reply_complete = frames.complete_reply is not None
                     self.response_model = frames.model or self.response_model
                     return answer
                 if cfg.get("strip_ansi", True):

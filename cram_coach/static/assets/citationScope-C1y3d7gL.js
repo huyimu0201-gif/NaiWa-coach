@@ -1,1 +1,0 @@
-import{r,j as a}from"./react-vendor-3UKmxoTM.js";const n=r.createContext(null);function x({course:t,onOpenPage:o,children:e}){const s=r.useMemo(()=>({course:t,onOpenPage:o}),[t,o]);return a.jsx(n.Provider,{value:s,children:e})}export{x as C,n as a};

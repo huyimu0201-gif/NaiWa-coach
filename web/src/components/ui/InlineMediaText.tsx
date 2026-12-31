@@ -74,7 +74,7 @@ export function InlineMediaText({
         data-testid={`inline-media-${m.media_id}`}
         onMouseEnter={() => setHoveredId(m.media_id)}
         onMouseLeave={() => setHoveredId((cur) => (cur === m.media_id ? null : cur))}
-        className="my-2.5 overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--card)] shadow-xs transition-shadow hover:shadow-md"
+        className="my-2.5 overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--card)] shadow-xs transition-colors hover:border-[var(--accent)]"
       >
         <button
           type="button"
@@ -91,11 +91,11 @@ export function InlineMediaText({
             alt={alt}
             loading="lazy"
             decoding="async"
-            className="mx-auto max-h-64 w-auto max-w-full rounded-lg object-contain transition-transform duration-200 group-hover:scale-[1.01]"
+            className="mx-auto max-h-64 w-auto max-w-full rounded-lg object-contain"
           />
           <span
             className={cn(
-              'pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-0.5 text-[10px] font-medium text-white transition-opacity',
+              'pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-0.5 text-[10px] font-medium text-white transition-opacity group-focus-visible:opacity-100',
               isHovered ? 'opacity-100' : 'opacity-0',
             )}
           >

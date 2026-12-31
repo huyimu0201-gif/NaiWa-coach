@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen, Check, CheckCircle2, ChevronDown, CloudOff, FileText,
   Layers, LockKeyhole, MoreHorizontal, Network, RefreshCw, Undo2, X,
@@ -10,8 +10,10 @@ import {
 } from '@/lib/offlinePwa';
 import { buildDeck, type PocketDeck } from './PocketCards';
 import { validPocketLease } from '@/lib/pocketLease';
+import { useStepMotion } from '@/lib/prismMotion';
 import { isLan, usePocketLibrary } from './PocketLibrary';
 import { PocketRecall } from './PocketRecall';
+import { StudyProgressTrack } from './StudyProgressTrack';
 import { PocketDevice, PocketNotes, PocketPairing } from './PocketTools';
 import '../styles/pocket.css';
 
@@ -50,7 +52,9 @@ export function MobilePocketShell({
   const [queueInfo, setQueue] = useState<Awaited<ReturnType<typeof pocketQueueInfo>> | null>(null);
   const [progress, setProgress] = useState<PocketProgress | null>(null);
   const generation = useRef(0);
-  const scroll = useRef<HTMLDivElement>(null);
+  // Review and Cloze keep the same frame. Only the actual prompt changes there.
+  const screen = device ? tabs.length : tab === 'cloze' ? 0 : tabs.findIndex(t => t.id === tab);
+  const scroll = useStepMotion<HTMLDivElement>(screen, 'auto');
   const date = snapshot ? snapshotDay(snapshot) : '';
   const scope = snapshot?.scope_id;
   const queue = queueInfo?.course === course && queueInfo.date === date && queueInfo.scope === scope
@@ -65,6 +69,8 @@ export function MobilePocketShell({
   const completed = state ? cards.filter(card => state.completed[card.key]).length : 0;
   const current = state && (cards.find(card => card.key === pinned)
     ?? cards.find(card => state.drafts[card.key]) ?? cards.find(card => !state.completed[card.key]));
+  const initial = current ? state?.drafts[current.key] : undefined;
+  const promptMotion = useStepMotion<HTMLDivElement>(current?.key ?? '', initial?.evidence ? -1 : 1);
 
   useEffect(() => {
     let live = true;
@@ -112,7 +118,7 @@ export function MobilePocketShell({
   }, [loadState, report, snapshot, device, tab, filter]);
 
   useEffect(() => { setPinned(null); }, [course, date, tab, filter]);
-  useEffect(() => { scroll.current?.scrollTo(0, 0); }, [course, device, tab, filter, current?.key]);
+  useLayoutEffect(() => { scroll.current?.scrollTo(0, 0); }, [scroll, course, device, tab, filter, current?.key]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -212,22 +218,26 @@ export function MobilePocketShell({
           data-online={online} disabled={syncing} onClick={() => void handleSync()}
           title={pendingLabel} aria-label={(zh ? '同步全部可用课程，' : 'Sync all available courses, ') + pendingLabel}>
           {online ? <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} /> : <CloudOff size={17} />}
-          {syncText}{queue.count > 0 && <strong data-testid="pocket-pending">{queue.count}</strong>}
+          {syncText}{queue.count > 0 && <strong key={queue.count} className="nw-swap-in" data-testid="pocket-pending">{queue.count}</strong>}
         </button>}
         <button type="button" className="pocket-more" data-testid="pocket-device" aria-expanded={device}
           data-held={queue.held > 0 && !device}
           aria-label={device ? (zh ? '关闭设备设置' : 'Close device settings') : (zh ? '设备与同步' : 'Device and sync')
             + (queue.held ? (zh ? '，暂存评分 ' + queue.held + ' 条' : ', ' + queue.held + ' ratings set aside') : '')}
           onClick={() => setDevice(open => !open)}>
-          {device ? <X size={20} /> : <MoreHorizontal size={21} />}
+          {device ? <X className="nw-swap-in" size={20} /> : <MoreHorizontal className="nw-swap-in" size={20} />}
         </button>
       </header>
-      {notice && <div data-testid="pocket-sync-notice" className="pocket-notice" role="status">{notice}</div>}
       <div className="pocket-scroll" ref={scroll}>
-        {(canReview || status === 'locked') && <p className="pocket-hint" data-testid="pocket-lock-lease">
-          {!checked && (zh ? '无法核实考试状态，仅作开卷复习。' : 'Exam status unavailable. Open-book review only. ')}
-          {checkedAt != null && (zh ? '上次核验 ' : 'Last checked ') + new Date(checkedAt).toLocaleTimeString()}
-        </p>}
+        {(canReview || status === 'locked' || notice) && (
+          <div className="pocket-status">
+            {(!checked || !notice) && <p className="pocket-hint" data-testid="pocket-lock-lease">
+              {!checked && (zh ? '无法核实考试状态，仅作开卷复习。' : 'Exam status unavailable. Open-book review only. ')}
+              {checkedAt != null && !notice && (zh ? '上次核验 ' : 'Last checked ') + new Date(checkedAt).toLocaleTimeString()}
+            </p>}
+            {notice && <div data-testid="pocket-sync-notice" className="pocket-notice nw-swap-in" role="status">{notice}</div>}
+          </div>
+        )}
         {device ? (
           <PocketDevice {...{ lang, theme, onTheme, onToggleLang, snapshot }} onExit={onExitPocketMode}
             ready={shellReady} pendingLabel={pendingLabel} held={queue.held} paused={queue.paused}
@@ -261,11 +271,11 @@ export function MobilePocketShell({
               : snapshot.study_deferred + ' more on desktop. Sync again after reviewing.'}
           </p>}
           {state && <div className="pocket-progress">
-            <span aria-live="polite" data-testid="pocket-progress">{completed} / {cards.length}</span>
-            <progress aria-label={zh ? '本轮完成' : 'Completed'} max={Math.max(1, cards.length)} value={completed} />
-            {queue.undo ? <button type="button" className="pocket-undo" data-testid="pocket-undo" onClick={() => void undo()}>
+            <span aria-live="polite" data-testid="pocket-progress"><span key={completed} className="nw-swap-in">{completed}</span> / {cards.length}</span>
+            <StudyProgressTrack label={zh ? '本轮完成' : 'Completed'} max={cards.length} value={completed} />
+            {queue.undo ? <button type="button" className="pocket-undo nw-swap-in" data-testid="pocket-undo" onClick={() => void undo()}>
               <Undo2 size={16} />{zh ? '撤销' : 'Undo'}
-            </button> : <span className="pocket-saved" data-testid="pocket-saved">
+            </button> : <span className="pocket-saved nw-swap-in" data-testid="pocket-saved">
               {shellReady ? <><Check size={15} />{zh ? '离线可用' : 'Offline ready'}</> :
                 !window.isSecureContext ? (zh ? '仅限本页' : 'Online only') : (zh ? '本机已存' : 'Saved')}
             </span>}
@@ -273,10 +283,10 @@ export function MobilePocketShell({
           {current && state ? (
             <PocketRecall key={JSON.stringify([course, snapshot.scope_id, date, current.key])} course={course} scope={snapshot.scope_id}
               date={date} lang={lang} card={current}
-              closed={checked && snapshot.mode === 'closed'} initial={state.drafts[current.key]} recorded={Boolean(state.completed[current.key])}
+              closed={checked && snapshot.mode === 'closed'} initial={initial} promptRef={promptMotion} recorded={Boolean(state.completed[current.key])}
               onAdvance={() => setPinned(null)} onRate={rate} onError={report} />
           ) : state && (
-            <section className="pocket-empty" data-testid="pocket-finish">
+            <section className="pocket-empty nw-swap-in" data-testid="pocket-finish">
               {cards.length || deck === 'red' ? <CheckCircle2 size={38} /> : <Layers size={34} />}
               <h2>{cards.length ? (zh ? '这一轮完成了' : 'Round complete') :
                 deck === 'red' ? (zh ? '当前没有红牌' : 'No red cards') : (zh ? '暂无可刷题目' : 'No tasks here')}</h2>

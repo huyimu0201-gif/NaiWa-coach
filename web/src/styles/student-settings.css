@@ -1,4 +1,4 @@
-.nw-settings .nw-form-tabs [aria-selected=false]:last-child { flex-grow: .45; font-weight: 480; }
+.nw-settings .nw-form-tabs [role=tab]:last-child { flex-grow: .45; }
 .nw-settings .nw-form-tabs [aria-selected=false]:last-child svg { opacity: .8; }
 .nw-appearance-inline h2 { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 640; }
 .nw-appearance-inline h2 svg { color: var(--accent); width: 18px; }
@@ -9,7 +9,6 @@
 .nw-advanced-menu > button {
   display: flex; gap: 14px; align-items: center; width: 100%; padding: 17px 14px;
   text-align: start; border-radius: 14px; color: var(--ink);
-  transition: background .16s ease;
 }
 .nw-advanced-menu > button + button { margin-top: 0; position: relative; }
 .nw-advanced-menu > button + button::before {

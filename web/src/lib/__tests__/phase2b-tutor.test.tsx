@@ -38,7 +38,7 @@ import { LiveClassroom } from '../../components/LiveClassroom';
 import SourceReader, { type SourcePage } from '../../components/SourceReader';
 import { TeacherContext } from '../teacher';
 import { createStore } from '../workspaceStore';
-import type { SettingsConfig, TutorTurn } from '../types';
+import type { SettingsConfig, TutorResponse, TutorTurn } from '../types';
 
 const sampleRef: SourceReference = {
   file_id: 2,
@@ -151,20 +151,29 @@ describe('Phase 2B · Single-Thread Timeline & Keying (#65, #67)', () => {
       meta: { collapsible: true, citations: [sampleRef], context_manifest: sampleManifest },
     } as TutorTurn;
 
-    const merged = mergeThreadTimeline(thread, {
+    const state: TutorResponse = {
       session: { id: 9, course: 'Physics', concept_id: 1, mode: 'interactive', current_step: 1, hint_tier: 0, feynman_score: null, status: 'active', created_at: '', updated_at: '' },
       turns: [liveTurn],
       step_name: 'check',
       pages: [45],
       truncated: false,
       practice_unlocked: true,
-    });
+    };
+    const merged = mergeThreadTimeline(thread, state);
 
     // Both source_id=1 entries coexist without numeric ID collision!
     expect(merged.map((m) => m.renderKey)).toEqual(['concept_messages:1', 'tutor_turns:1']);
     expect(merged[0].legacy).toBe(true);
     expect(merged[1].meta.collapsible).toBe(true);
     expect(merged[1].context_manifest?.sent).toBe(true);
+
+    const resumed = mergeThreadTimeline({
+      ...thread,
+      messages: [thread.messages[0], { ...thread.messages[1], session_id: 12, source_id: 2 }],
+    }, { ...state, turns: [liveTurn, { ...liveTurn, id: 3 }] });
+    expect(resumed.map(m => m.renderKey)).toEqual([
+      'concept_messages:1', 'tutor_turns:1', 'tutor_turns:2', 'tutor_turns:3',
+    ]);
   });
 });
 
@@ -449,6 +458,21 @@ describe('Phase 2B · Single-Thread LiveClassroom Studio Rendering (#14, #26, #4
     expect(html).not.toContain('教材板书');
     expect(html).not.toContain('分步做题台');
     expect(html).not.toContain('速览全卡');
+  });
+
+  it('renders only math in student text and keeps markup, escaped dollars and code literal', () => {
+    const content = '**文字** <img src=x> $x^2$ $$y^3$$ \\(a+b\\) \\[c+d\\] \\$5 `$code$`';
+    const html = renderStudio({ state: { turns: [{
+      id: 102, session_id: 7, step: 1, role: 'user', kind: 'student_reply', content,
+      created_at: '2026-12-29T10:00:00Z', meta: { followup: true },
+    }] } });
+    const student = html.split('data-role="student"')[1].split('</article>')[0];
+    expect(student).toContain('**文字** &lt;img src=x&gt;');
+    expect(student).toContain('\\$5 `$code$`');
+    expect(student).not.toContain('<img');
+    for (const tex of ['x^2', 'y^3', 'a+b', 'c+d']) {
+      expect(student).toContain(`aria-label="${tex}"`);
+    }
   });
 
   it('renders inline closed-book retest card and trusts strictly verified_mastery', () => {

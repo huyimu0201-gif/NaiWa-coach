@@ -1,13 +1,13 @@
 import { Suspense, lazy, useRef, type ReactNode } from 'react';
+import { AnimatePresence, useIsPresent } from 'motion/react';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
-import { useOverlayGuard, useOverlayLayer } from '@/lib/overlayStack';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { useOverlayGuard } from '@/lib/overlayStack';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import { useQuickPaste, QuickCapture } from './QuickCapture';
 import {
   ManualDrawer, MemoryDrawer, SettingsDrawer, OnboardingModal, LensRunnerModal, LensStudioDrawer,
   CheatsheetDrawer, CommandPalette, ImportDrawer, OfflineBridgeModal, NodeDigestDrawer, LanPairingDrawer,
 } from '@/lib/overlayModules';
-import { cn } from '@/lib/utils';
 import { markOnboardingDone } from '@/lib/v5Helpers';
 import type { CourseInfo, IngestStats, Lang, LensMeta, MainView, MediaItem, OutlineResponse } from '@/lib/types';
 import type { TeacherSettingsLike } from '@/lib/teacherSetup';
@@ -21,6 +21,12 @@ import { downloadAnkiPackage, downloadObsidianPackage, downloadSnapshot } from '
 import { toast } from './ui/sonner';
 
 const SourcePane = lazy(() => import('./SourcePane').then(m => ({ default: m.SourcePane })));
+
+// Stop searches, probes and other work on close. Only the surface exits.
+function ToolPanel({ children }: { children: (open: boolean) => ReactNode }) {
+  const open = useIsPresent();
+  return <Suspense fallback={null}>{children(open)}</Suspense>;
+}
 
 function QuickSourcePageModal({
   course,
@@ -50,13 +56,9 @@ function QuickSourcePageModal({
   onOpenSettings: () => void;
   lang: Lang;
 }) {
-  const reader = useRef<HTMLDivElement>(null);
-  useDialogFocus(reader, true);
-  const { zClass } = useOverlayLayer('quick-source-page', 'source-page', true, onClose);
   return (
-    <div className={cn('fixed inset-0 flex items-center justify-center p-4', zClass)}>
-      <div className="fixed inset-0 bg-black/52" data-modal-scrim="1" onClick={onClose} />
-      <div ref={reader} role="dialog" aria-modal="true" aria-label={lang === 'zh' ? '原页' : 'Source page'} className="relative z-10 w-full max-w-2xl">
+      <DialogSurface overlayId="quick-source-page" layer="source-page" onClose={onClose} scrim="bg-black/52"
+        aria-label={lang === 'zh' ? '原页' : 'Source page'} className="relative z-10 w-full max-w-2xl">
         <SourcePane
           course={course}
           pageId={pageId}
@@ -67,8 +69,7 @@ function QuickSourcePageModal({
           lang={lang}
           mode="drawer"
         />
-      </div>
-    </div>
+      </DialogSurface>
   );
 }
 
@@ -151,8 +152,8 @@ export function WorkspacePanels(props: PanelProps) {
   }
 
   const settingsGuard = useRef<((leave: () => void) => void) | null>(null);
-  const settingsPanel = (guided: boolean) => (
-    <SettingsDrawer open guardRef={settingsGuard} onManual={openManual} lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
+  const settingsPanel = (guided: boolean, open: boolean) => (
+    <SettingsDrawer open={open} guardRef={settingsGuard} onManual={openManual} lang={lang} settings={settings} doctor={doctor} appearance={props.appearance}
       prompt={guided ? teacher.prompt : null} onClose={guided ? teacher.dismiss : close}
       onDoctorUpdate={ui.study.doctor.set} onSettingsUpdated={props.onSettingsUpdated}
       onReplayOnboarding={guided ? undefined : () => panel.set({ kind: 'onboarding' })}
@@ -162,9 +163,9 @@ export function WorkspacePanels(props: PanelProps) {
       onOpenLensStudio={guided ? undefined : openLensStudio} />
   );
 
-  function activeTool(): ReactNode {
+  function activeTool(open: boolean): ReactNode {
     if (!tool) return null;
-    const shared = { open: true, onClose: close, lang };
+    const shared = { open, onClose: close, lang };
     switch (tool.kind) {
       case 'command': return <CommandPalette {...shared} onManual={openManual} onFocus={openFocus} onBrief={openBrief} courses={courses} course={course} courseLocked={courseLocked}
         outline={outline} lenses={lenses} onSelectCourse={onSelectCourse} onSelectView={onView}
@@ -175,7 +176,7 @@ export function WorkspacePanels(props: PanelProps) {
         onOpenSettings={openSettings} onExportAnki={() => void download('anki')}
         onExportObsidian={() => void download('obsidian')} onExportSnapshot={() => void download('backup')}
         onOpenLanPairing={openLan} onToggleZen={() => ui.zenMode.set(v => !v)} />;
-      case 'settings': return settingsPanel(false);
+      case 'settings': return settingsPanel(false, open);
       case 'onboarding': return <OnboardingModal {...shared} onSkip={finishGuide} onComplete={finishGuide}
         onOpenSettings={openSettings} onStartAtlasDemo={() => props.onStartDemo('Atlas')}
         onStartSentinelDemo={() => props.onStartDemo('Sentinel')}
@@ -211,10 +212,10 @@ export function WorkspacePanels(props: PanelProps) {
 
   // Floating LittleTutorOverlay intentionally retired (#47, #50, #99):
   // unified text selection now attaches quote chips directly inside the Ask Teacher studio.
-  return <>
-    <Suspense fallback={null}>{activeTool()}</Suspense>
-    {teacher.prompt && <Suspense fallback={null}>{settingsPanel(true)}</Suspense>}
-    {manualOpen && <Suspense fallback={null}>
+  return <AnimatePresence>
+    {tool && <ToolPanel key={tool.kind}>{activeTool}</ToolPanel>}
+    {teacher.prompt && <ToolPanel key="teacher-prompt">{open => settingsPanel(true, open)}</ToolPanel>}
+    {manualOpen && <Suspense key="manual" fallback={null}>
       <ManualDrawer lang={lang} onClose={() => ui.manualOpen.set(false)}
         canOpen={target => !courseLocked && (['library', 'settings', 'importer', 'lanPairing'].includes(target)
           || (!!course && (!archived || ['graph', 'dashboard'].includes(target))
@@ -240,10 +241,10 @@ export function WorkspacePanels(props: PanelProps) {
           else leave();
         }} />
     </Suspense>}
-    {page && !courseLocked && <Suspense fallback={null}>
+    {page && !courseLocked && <Suspense key="source" fallback={null}>
       <QuickSourcePageModal course={course} pageId={page.pageId} cite={page.cite} cardId={page.cardId} quote={page.quote} region={page.region}
         onClose={() => source.set(null)} onRunAsyncJob={runAsyncJob}
         onOpenSettings={() => { source.set(null); openSettings(); }} lang={lang} />
     </Suspense>}
-  </>;
+  </AnimatePresence>;
 }

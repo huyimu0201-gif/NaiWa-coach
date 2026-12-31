@@ -295,12 +295,14 @@ def teaching_pool(db, course):
             held=sorted(bank.held), rejected=sorted(bank.rejected), pages=sorted(bank.pages),
             conflicts=sorted(bank.conflicts), ambiguous=sorted(bank.ambiguous),
             protected=sorted(bank.protected), types=list(bank.types.items()),
+            invalid_pages=sorted(bank.invalid_pages),
+            counts=[(cid, len(items)) for cid, items in bank.available.items()],
         )
 
     projection = course_cache.snapshot(db, course, "bank.teaching", (), project)
     return SimpleNamespace(
-        types=dict(projection["types"]),
-        **{k: frozenset(v) for k, v in projection.items() if k != "types"},
+        course=course, types=dict(projection["types"]), counts=dict(projection["counts"]),
+        **{k: frozenset(v) for k, v in projection.items() if k not in ("types", "counts")},
     )
 
 
@@ -330,8 +332,8 @@ class Pool:
                  EXISTS(SELECT 1 FROM paper_items i WHERE i.question_id=q.id) paper,q.frequency
                FROM active_questions q JOIN pages p ON p.id=q.page_id
                LEFT JOIN concept_pages m ON m.page_id=q.page_id
+                 AND (q.concept_id IS NULL OR q.concept_id=m.concept_id)
                LEFT JOIN concepts c ON c.id=m.concept_id AND c.course=q.course AND c.active
-                 AND (q.concept_id IS NULL OR q.concept_id=c.id)
                WHERE q.course=? ORDER BY q.id""",
             (course,),
         ):
@@ -417,32 +419,51 @@ class Pool:
         return self._previews
 
     def sanitize(self, db, pages):
-        """A protected page may contain mixed answer keys. Rebuild from allowed stems."""
-        from .ingest import OCR_LABEL
-
-        for p in pages:
-            p["body"] = (p["body"] or "").partition(OCR_LABEL)[0]
-            if p["id"] in self.pages or p["id"] in self.invalid_pages:
-                stems = [
-                    r["stem"]
-                    for r in db.execute(
-                        """SELECT id,stem FROM active_questions WHERE course=? AND page_id=?
-                       AND parent IS NULL AND label='' ORDER BY id""",
-                        (self.course, p["id"]),
-                    )
-                    if r["id"] not in self.held and r["id"] not in self.rejected
-                ]
-                p["body"] = "\n".join(stems)[: len(p["body"])]
-                p["anchor"] = ""
-                p["partial"] = True
-                if "media" in p:
-                    p["media"] = []
-        return pages
+        return sanitize(self, db, pages)
 
 
-def enrich(db, course, nodes, pool=None):
+def sanitize(pool, db, pages):
+    """A protected page may contain mixed answer keys. Rebuild from allowed stems."""
+    from .ingest import OCR_LABEL
+
+    for p in pages:
+        p["body"] = (p["body"] or "").partition(OCR_LABEL)[0]
+        if p["id"] in pool.pages or p["id"] in pool.invalid_pages:
+            stems = [
+                r["stem"]
+                for r in db.execute(
+                    """SELECT id,stem FROM active_questions WHERE course=? AND page_id=?
+                   AND parent IS NULL AND label='' ORDER BY id""",
+                    (pool.course, p["id"]),
+                )
+                if r["id"] not in pool.held and r["id"] not in pool.rejected
+            ]
+            p["body"] = "\n".join(stems)[: len(p["body"])]
+            p["anchor"] = ""
+            p["partial"] = True
+            if "media" in p:
+                p["media"] = []
+    return pages
+
+
+def enrich(db, course, nodes, pool=None, *, states=None):
     pool = pool or Pool(db, course)
-    states = evidence.states(db, course)
+    if states is None:
+        states = evidence.states(db, course)
+    from .ingest import OCR_LABEL
+    missing = [n["id"] for n in nodes if not pool.types.get(n["id"])]
+    samples = {}
+    if missing:
+        samples = {
+            cid: (body or "").partition(OCR_LABEL)[0]
+            for cid, body in db.execute(
+                """SELECT j.value, substr(p.body,1,1200) FROM json_each(?) j
+                   CROSS JOIN active_pages p ON p.id=(
+                       SELECT m.page_id FROM concept_pages m CROSS JOIN active_pages a ON a.id=m.page_id
+                       WHERE m.concept_id=j.value ORDER BY m.position,m.page_id LIMIT 1)""",
+                (json.dumps(missing),),
+            )
+        }
     for node in nodes:
         cid = node["id"]
         node.update(states.get(cid, evidence.EMPTY_STATE))
@@ -452,8 +473,8 @@ def enrich(db, course, nodes, pool=None):
                 node["mastery_level"] = 4
         node.update(
             knowledge_type=pool.types.get(cid)
-            or knowledge_type(node["title"], _sample(db, cid)),
-            holdout_remaining=len(pool.available[cid]),
+            or knowledge_type(node["title"], samples.get(cid, "")),
+            holdout_remaining=(pool.counts.get(cid, 0) if hasattr(pool, "counts") else len(pool.available[cid])),
         )
         node["study_state"] = (
             "verified"

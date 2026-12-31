@@ -1,5 +1,145 @@
-import type { MockSavePayload, MockSaveQueue } from './api';
+import { apiPost } from './api';
 import type { MockExam, MockExamItem } from './types';
+
+export interface MockSavePayload {
+  course: string;
+  exam_id: number;
+  item_id: number;
+  student_answer?: string;
+  flagged?: boolean;
+  guessed?: boolean;
+  mistake_tag?: string;
+  media_id?: number | null;
+}
+
+/**
+ * Serialized queue for `mock_save` requests.
+ * Tracks per-item failures strictly so `mock_submit` never silently grades stale answers (P0-02).
+ */
+export class MockSaveQueue {
+  private chain: Promise<boolean> = Promise.resolve(true);
+  private revision: number;
+  private failedItems = new Map<number, string>();
+  private lastPayloads = new Map<number, MockSavePayload>();
+  private frozen = false;
+  private saving = new AbortController();
+  private queued = new Map<number, MockSavePayload>();
+
+  constructor(initialRevision: number) {
+    this.revision = initialRevision;
+  }
+
+  setRevision(rev: number) {
+    this.revision = rev;
+  }
+
+  getRevision() {
+    return this.revision;
+  }
+
+  hasQueuedEdit(itemId: number) {
+    return this.queued.has(itemId);
+  }
+
+  freeze() {
+    // The receipt may have been lost. Only a fresh mock_get can decide which
+    // revision was accepted, so never wait for this fetch before settlement.
+    this.frozen = true;
+    this.saving.abort();
+  }
+
+  restore(payload: MockSavePayload, message: string) {
+    this.lastPayloads.set(payload.item_id, payload);
+    this.failedItems.set(payload.item_id, message);
+  }
+
+  hasFailedItems(): boolean {
+    return this.failedItems.size > 0;
+  }
+
+  getFailedItems(): Array<{ itemId: number; error: string }> {
+    return Array.from(this.failedItems.entries()).map(([itemId, error]) => ({ itemId, error }));
+  }
+
+  enqueue(
+    payload: MockSavePayload,
+    onSynced?: (rev: number, saved: MockSavePayload) => void,
+    onError?: (err: Error, itemId: number) => void,
+  ): Promise<boolean> {
+    if (this.frozen) return Promise.resolve(false);
+    const merged: MockSavePayload = {
+      ...(this.lastPayloads.get(payload.item_id) ?? {}),
+      ...payload,
+    };
+    this.lastPayloads.set(payload.item_id, merged);
+    // Preserve the leading request, merging subsequent keystrokes while
+    // that request is in flight. All callers await the same final receipt.
+    const queued = this.queued.get(payload.item_id);
+    if (queued && payload.student_answer !== undefined && queued.student_answer !== undefined) {
+      Object.assign(queued, payload);
+      return this.chain;
+    }
+    const outgoing = { ...payload };
+    this.queued.set(payload.item_id, outgoing);
+
+    const next = this.chain.then(async () => {
+      if (this.queued.get(payload.item_id) === outgoing) this.queued.delete(payload.item_id);
+      if (this.frozen) return false;
+      try {
+        // A later partial save (for example, toggling a flag) must not erase
+        // an earlier failed answer. Replay that item's draft through this edit.
+        const contents = this.failedItems.has(payload.item_id) ? { ...merged, ...outgoing } : outgoing;
+        const res = await apiPost<{ exam_id: number; item_id: number; revision: number }>(
+          'mock_save',
+          { ...contents, revision: this.revision },
+          undefined, this.saving.signal,
+        );
+        if (res?.exam_id !== payload.exam_id || res.item_id !== payload.item_id ||
+            res.revision !== this.revision + 1) throw new Error('Unexpected exam revision');
+        this.revision = res.revision;
+        this.failedItems.delete(payload.item_id);
+        onSynced?.(res.revision, contents);
+        return true;
+      } catch (err) {
+        const e = err instanceof Error ? err : new Error(String(err));
+        this.failedItems.set(payload.item_id, e.message);
+        if (!this.frozen) onError?.(e, payload.item_id);
+        return false;
+      }
+    });
+    this.chain = next.catch(() => false);
+    return next;
+  }
+
+  async retryFailed(
+    onSynced?: (rev: number, saved: MockSavePayload) => void,
+    onError?: (err: Error, itemId: number) => void,
+  ): Promise<{ ok: boolean; failedItemIds: number[] }> {
+    const ids = Array.from(this.failedItems.keys());
+    for (const id of ids) {
+      const payload = this.lastPayloads.get(id);
+      if (payload) {
+        await this.enqueue(payload, onSynced, onError);
+      }
+    }
+    return {
+      ok: this.failedItems.size === 0,
+      failedItemIds: Array.from(this.failedItems.keys()),
+    };
+  }
+
+  async flush(): Promise<{ ok: boolean; failedItemIds: number[] }> {
+    let tail;
+    do {
+      tail = this.chain;
+      await tail;
+    } while (tail !== this.chain);
+    return {
+      ok: this.failedItems.size === 0,
+      failedItemIds: Array.from(this.failedItems.keys()),
+    };
+  }
+}
 
 type Fields = Pick<MockSavePayload, 'student_answer' | 'flagged' | 'guessed' | 'mistake_tag' | 'media_id'>;
 type Entry = { position: number; received: Fields; local: Fields };

@@ -1,9 +1,9 @@
 import { useRef, type ReactNode } from 'react';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useOverlayLayer } from '@/lib/overlayStack';
-import { usePrismPrefs } from '@/lib/prismMotion';
+import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from 'motion/react';
+import { useOverlayLayer, type OverlayKind } from '@/lib/overlayStack';
+import { motionTiming, useMotionTier } from '@/lib/prismMotion';
 import { cn } from '@/lib/utils';
 
 export interface VaulDrawerShellProps {
@@ -11,6 +11,7 @@ export interface VaulDrawerShellProps {
   onClose: () => void;
   overlayId: string;
   aboveDialog?: boolean;
+  layer?: 'little-tutor';
   testId?: string;
   side?: 'right' | 'left' | 'bottom';
   maxWidthClass?: string;
@@ -20,18 +21,75 @@ export interface VaulDrawerShellProps {
   children: ReactNode;
 }
 
-const SHEET_EASE = [0.32, 0.72, 0, 1] as const;
+type DialogSurfaceProps = HTMLMotionProps<'div'> & {
+  overlayId: string;
+  layer: OverlayKind;
+  onClose: () => void;
+  frameClassName?: string;
+  frameTestId?: string;
+  scrim?: string;
+};
+
+/** One focus lifetime per visible surface, independent of its visual exit. */
+export function DialogSurface({
+  overlayId, layer, onClose, frameClassName, frameTestId, scrim, ...panel
+}: DialogSurfaceProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const present = useIsPresent();
+  useDialogFocus(ref, present);
+  const { zClass } = useOverlayLayer(overlayId, layer, present, onClose);
+  const tier = useMotionTier();
+  const fast = layer === 'command-palette';
+  const enter = motionTiming(fast ? 'quick' : 'enter', tier);
+  const leave = motionTiming('exit', tier);
+  const shown = fast ? 'translateY(0px)' : 'translateY(0px) scale(1)';
+  const offset = tier !== 'standard' ? shown : fast ? 'translateY(-4px)' : 'translateY(6px) scale(.988)';
+
+  return (
+    <motion.div
+      className={cn(scrim ? 'fixed inset-0 flex items-center justify-center p-4' : 'nw-shade', frameClassName, zClass)}
+      data-testid={frameTestId}
+      data-modal-scrim={layer === 'onboarding' ? '1' : undefined}
+      inert={!present}
+      initial={tier === 'off' ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: leave }}
+      transition={enter}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      {scrim && <div className={cn('fixed inset-0', scrim)} data-modal-scrim="1" onClick={onClose} />}
+      <motion.div
+        ref={ref} role="dialog" aria-modal={present || undefined}
+        initial={tier === 'standard' ? { transform: offset } : false}
+        animate={{ transform: shown }}
+        exit={{ transform: offset, transition: leave }}
+        transition={enter}
+        {...panel}
+      />
+    </motion.div>
+  );
+}
 
 /**
  * Portaled L2 liquid-glass secondary drawer shell.
  * Always mounts directly into document.body (outside [data-drawer-canvas])
  * so the fixed sheet never inherits transforms from the current route.
  */
-export function VaulDrawerShell({
-  open,
+export function VaulDrawerShell({ open, ...props }: VaulDrawerShellProps) {
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <AnimatePresence propagate>
+      {open && <DrawerSurface {...props} />}
+    </AnimatePresence>,
+    document.body,
+  );
+}
+
+function DrawerSurface({
   onClose,
   overlayId,
   aboveDialog,
+  layer,
   testId,
   side = 'right',
   maxWidthClass = 'max-w-2xl',
@@ -39,15 +97,14 @@ export function VaulDrawerShell({
   panelClassName,
   dimmerClassName,
   children,
-}: VaulDrawerShellProps) {
+}: Omit<VaulDrawerShellProps, 'open'>) {
   const ref = useRef<HTMLElement>(null);
-  useDialogFocus(ref, open);
-  const { zClass } = useOverlayLayer(overlayId, aboveDialog ? 'onboarding' : 'drawer', open, onClose);
-  const reduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
-  const instant = reduced || prefs.motion === 'off';
+  const present = useIsPresent();
+  useDialogFocus(ref, present);
+  const { zClass } = useOverlayLayer(overlayId, layer ?? (aboveDialog ? 'onboarding' : 'drawer'), present, onClose);
+  const tier = useMotionTier();
   const floating = side === 'right';
-  const quiet = prefs.motion !== 'standard';
+  const leave = motionTiming('exit', tier);
 
   const alignClass =
     side === 'left'
@@ -57,50 +114,37 @@ export function VaulDrawerShell({
         : 'justify-end';
 
   // Whole transforms use the browser's native animation path.
-  const hidden = instant ? 'none' : floating ? (quiet ? 'translateX(6px)' : 'translateX(32px) scale(.985)')
-    : side === 'bottom' ? 'translateY(100%)'
-    : side === 'left' ? 'translateX(-100%)' : 'translateX(100%)';
-  const shown = side === 'bottom' ? 'translateY(0%)' : 'translateX(0%)';
-
-  const node = (
-    <AnimatePresence>
-      {open ? (
-        <div className={cn('fixed inset-0 flex', alignClass, zClass, floating && 'nw-drawer-frame', containerClassName)}>
-          <motion.div
-            initial={instant ? { opacity: 1 } : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: instant ? 0 : 0.2, ease: 'easeOut' }}
-            className={cn('fixed inset-0', floating ? 'nw-drawer-scrim' : 'bg-black/56', dimmerClassName)}
-            onClick={onClose}
-          />
-          <motion.aside
-            ref={ref}
-            role="dialog"
-            aria-modal="true"
-            data-testid={testId}
-            initial={{ transform: hidden, opacity: floating && !instant ? 0 : 1 }}
-            animate={{ transform: shown, opacity: 1 }}
-            exit={{ transform: hidden, opacity: floating ? 0 : 1 }}
-            transition={{
-              duration: instant ? 0 : quiet ? 0.14 : floating ? 0.28 : 0.2,
-              ease: SHEET_EASE,
-            }}
-            className={cn(
-              'glass-drawer relative z-10 flex flex-col',
-              side === 'bottom'
-                ? 'w-full max-h-[88vh] rounded-t-3xl'
-                : cn('h-full w-full', maxWidthClass),
-              panelClassName,
-            )}
-          >
-            {children}
-          </motion.aside>
-        </div>
-      ) : null}
-    </AnimatePresence>
+  const shown = side === 'bottom' ? 'translateY(0px)' : 'translateX(0px)';
+  const offset = tier !== 'standard' ? shown : floating ? 'translateX(24px)'
+    : side === 'bottom' ? 'translateY(30px)' : 'translateX(-24px)';
+  const hidden = { transform: offset, opacity: 0 };
+  return (
+    <div inert={!present} className={cn('fixed inset-0 flex overflow-clip', alignClass, zClass, floating && 'nw-drawer-frame', containerClassName)}>
+      <motion.div
+        initial={tier === 'off' ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0, transition: leave }}
+        transition={motionTiming('swap', tier)}
+        className={cn('fixed inset-0', floating ? 'nw-drawer-scrim' : 'bg-black/56', dimmerClassName)}
+        onClick={onClose}
+      />
+      <motion.aside
+        ref={ref}
+        role="dialog"
+        aria-modal={present || undefined}
+        data-testid={testId}
+        initial={tier === 'off' ? false : hidden}
+        animate={{ transform: shown, opacity: 1 }}
+        exit={{ ...hidden, transition: leave }}
+        transition={motionTiming('panel', tier)}
+        className={cn(
+          'glass-drawer relative z-10 flex flex-col',
+          side === 'bottom' ? 'w-full max-h-[88dvh] rounded-t-3xl' : cn('h-full w-full', maxWidthClass),
+          panelClassName,
+        )}
+      >
+        {children}
+      </motion.aside>
+    </div>
   );
-
-  if (typeof document === 'undefined') return null;
-  return createPortal(node, document.body);
 }

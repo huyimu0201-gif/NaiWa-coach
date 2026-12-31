@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ReactNode, type RefObject } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle, ArrowDown, ArrowRight, BookmarkPlus, Calendar, CheckCircle2,
   ChevronDown, ChevronRight, Clock3, Headphones, ImagePlus, Loader2, MessageCircle,
@@ -27,9 +28,9 @@ import {
 import { CitationContext, CitationScope } from '@/lib/citationScope';
 import { isVerifiedMastery, KNOWLEDGE_TYPE_META, STUDY_STATE_META } from '@/lib/i18n';
 import { livePacer, unsavedStream, type LiveIntent } from '@/lib/liveClass';
-import { operationId, progressLabel, traceOperation } from '@/lib/jobLifecycle';
+import { operationId, teacherProgress, traceOperation } from '@/lib/jobLifecycle';
 import {
-  createStreamScrollState, isNearBottom, onStreamUserScroll, resumeStreamFollow, streamFollowDelta,
+  answerTurn, createStreamScrollState, firstAnswerVisible, isNearBottom, onStreamUserScroll, resumeStreamFollow, SPLIT_MIN_WIDTH, streamFollowDelta,
   type StreamScrollState,
 } from '@/lib/streamStability';
 import { choiceRows } from '@/lib/studyFlow';
@@ -51,13 +52,13 @@ import {
   type SolutionSaveMap,
   type TimelineEntry,
 } from '@/lib/tutorStudio';
-import { useServerDraft } from '@/lib/useAttemptDraft';
+import { useServerDraft, useServerDraftBinding, type SubmittedDraft } from '@/lib/useAttemptDraft';
 import { isUnusableVerification, isVerifiedMasteryResult, verificationFeedback } from '@/lib/verificationDraft';
 import type {
   CoachMode, ConceptSummary, Lang, LensMeta, MediaItem, PageRecord, SettingsConfig, StudyIntake,
   TutorResponse, VerificationSubmitResult,
 } from '@/lib/types';
-import { useStore, type createStore } from '@/lib/workspaceStore';
+import { createStore, Slot, useLiveStatus, useStore } from '@/lib/workspaceStore';
 import { useTeacher } from '@/lib/teacher';
 import { classroomRoute, courseLocalOnly, saveCourseLocalOnly, useCourseLocalOnly } from '@/lib/coursePrivacy';
 import { registerLittleSourceText } from '@/lib/littleSource';
@@ -67,9 +68,9 @@ import { CitationPillGroup, VersionedCitePill } from './VersionedCitePill';
 import { ConnectionRecovery } from './preferences/ConnectionRecovery';
 import { canReadScans, destination, hasModel } from './preferences/modelPrivacy';
 import { PrismImageLightbox } from './ui/PrismPrimitives';
-import { StreamMarkdown } from './ui/StreamMarkdown';
+import { StreamMarkdown, StudentText } from './ui/StreamMarkdown';
 import { UnverifiedReply } from './ui/UnverifiedReply';
-import { usePrismPrefs } from '@/lib/prismMotion';
+import { isMotionReduced, motionTiming, useMotionTier, useStepMotion } from '@/lib/prismMotion';
 import { toast } from './ui/sonner';
 import '@/styles/live-class.css';
 
@@ -107,15 +108,14 @@ type Props = {
   onVerifiedOrSkipped?: () => void;
 };
 
-type QueuedFollowup = {
+type QueuedFollowup = SubmittedDraft & {
   operationId: string;
   afterOperationId: string;
-  message: string;
   selection?: TeacherSelection;
   parentTurnId?: number;
   handle?: JobHandle;
   controller: AbortController;
-  draftRevision: number;
+  activate: () => void;
 };
 
 type FloatingQuote = {
@@ -136,6 +136,558 @@ function pageScrollMetrics(streamEnd: HTMLElement | null, dock: HTMLElement | nu
 
 function isTeacherStateResult(res: TeacherResult | TutorResponse | null | undefined): res is TeacherState {
   return Boolean(res && typeof res === 'object' && 'session' in res && 'live' in res && (res as TutorResponse).live);
+}
+
+const HistoryRow = memo(function HistoryRow({
+  item, lang, course, effectiveScopeId, pages, hintTier, isCollapsed, saveState,
+  onToggle, setLightbox, handleSaveImageCard, openSourceGuarded, openVerifiedCitation, openManifestLocator,
+}: {
+  item: TimelineEntry;
+  lang: Lang;
+  course: string;
+  effectiveScopeId: string;
+  pages: PageRecord[];
+  hintTier: number;
+  isCollapsed: boolean;
+  saveState?: SolutionSaveMap[number];
+  onToggle: (key: string) => void;
+  setLightbox: (media: { src: string; alt: string }) => void;
+  handleSaveImageCard: (id: number) => void;
+  openSourceGuarded: Props['onOpenPage'];
+  openVerifiedCitation: (source: SourceReference) => void;
+  openManifestLocator: (source: SourceLocator) => void;
+}) {
+  const zh = lang === 'zh';
+  const isTeacher = item.role !== 'user';
+  const collapsible = isTeacher && (item.meta.collapsible === true || item.kind === 'teach');
+  const timestamp = formatTurnTimestamp(item.created_at, lang);
+  const solutionId = typeof item.meta.solution_id === 'number' ? item.meta.solution_id : null;
+  const mediaId = typeof item.meta.media_id === 'number' ? item.meta.media_id : null;
+  const selectionQuote = item.meta.selection;
+  const isAssistedTurn = Boolean(item.meta.assisted || item.meta.revealed || (item.meta.hint_count ?? 0) > 0);
+  const isIndependentTurn = item.meta.independent === true && !isAssistedTurn;
+
+  const roleLabel = item.role === 'user'
+    ? (zh ? '你' : 'You')
+    : item.kind === 'hint'
+      ? `${zh ? '提示' : 'Hint'}${hintTier ? ` ${hintTier}/2` : ''}`
+      : item.kind === 'reveal'
+        ? (zh ? '点评与解析' : 'Feedback')
+        : item.meta.phase === 'image' || solutionId !== null
+          ? (zh ? '识图解题' : 'Image Solution')
+          : item.kind === 'teach'
+            ? (item.meta.provider && item.meta.provider !== 'offline'
+                ? (zh ? 'AI 讲解' : 'AI explanation')
+                : (zh ? '本地离线讲义' : 'Offline handout'))
+            : (item.meta.provider === 'offline' ? (zh ? '本地参考' : 'Local guidance') : (zh ? '老师解答' : 'Teacher'));
+
+  return (
+    <article
+      className={`nw-turn${item.kind === 'hint' ? ' nw-coach-note' : ''}`}
+      data-role={item.role === 'user' ? 'student' : 'teacher'}
+      data-kind={item.kind}
+      data-collapsed={isCollapsed ? 'true' : undefined}
+      data-little-source="tutor"
+      data-little-id={item.source === 'tutor_turns' ? item.source_id : undefined}
+      data-turn-id={item.source === 'tutor_turns' ? item.source_id : undefined}
+      data-testid={`studio-turn-${item.kind}`}
+    >
+      <header className="nw-turn-head">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <strong className="text-[var(--ink)] font-semibold">{roleLabel}</strong>
+          {item.legacy && (
+            <span className="nw-evidence-badge" data-kind="unverified">
+              {zh ? '旧对话记录' : 'Legacy history'}
+            </span>
+          )}
+          {item.meta.plan && (
+            <span className="nw-evidence-badge" data-kind="practice">
+              {zh ? '学习计划' : 'Study plan'}
+            </span>
+          )}
+          {item.kind === 'student_reply' && item.meta.phase === 'answer' && (
+            <span className="nw-evidence-badge" data-kind={isAssistedTurn ? 'assisted' : isIndependentTurn ? 'independent' : 'practice'}>
+              {isAssistedTurn
+                ? (zh ? '借助提示/解答' : 'Assisted')
+                : isIndependentTurn
+                  ? (zh ? '独立作答' : 'Independent')
+                  : (zh ? '随堂练习' : 'Practice')}
+            </span>
+          )}
+          {timestamp && <span className="nw-turn-timestamp">{timestamp}</span>}
+        </div>
+        {collapsible && (
+          <button
+            type="button"
+            className="nw-turn-fold"
+            data-testid={`turn-fold-${item.source_id}`}
+            aria-expanded={!isCollapsed}
+            onClick={() => onToggle(item.renderKey)}
+          >
+            <ChevronRight className="nw-disclosure" size={13} />
+            <span>{isCollapsed ? (zh ? '展开全文' : 'Expand') : (zh ? '折叠为摘要' : 'Summary')}</span>
+          </button>
+        )}
+      </header>
+
+      {selectionQuote && (
+        <blockquote className="rounded-lg border-l-2 border-[var(--accent)] bg-[var(--tint)]/45 px-2.5 py-1.5 text-xs text-[var(--mute)]">
+          <span className="font-semibold text-[var(--accent)] mr-1.5">
+            {formatSelectionLabel(selectionQuote, lang)}:
+          </span>
+          <span>“{selectionQuote.quote}”</span>
+        </blockquote>
+      )}
+
+      {mediaId !== null && (
+        <button
+          type="button"
+          className="w-fit overflow-hidden rounded-xl border border-[var(--line)] bg-black/[0.03] cursor-zoom-in"
+          onClick={() => setLightbox({ src: getMediaUrl(course, mediaId), alt: zh ? '题目图片' : 'Attached image' })}
+        >
+          <img
+            src={getMediaUrl(course, mediaId)}
+            alt={zh ? '题目图片' : 'Attached image'}
+            loading="lazy"
+            decoding="async"
+            className="max-h-56 w-auto object-contain"
+          />
+        </button>
+      )}
+
+      <div className="nw-turn-body study-prose">
+        {isCollapsed ? (
+          <p className="text-sm text-[var(--mute)] leading-relaxed m-0">
+            {summarizeCollapsibleTurn(item.content)}
+          </p>
+        ) : item.role === 'user' ? (
+          <StudentText content={item.content} />
+        ) : (
+          <StreamMarkdown content={item.content} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
+        )}
+      </div>
+
+      {/* Deduplicated, file-grouped versioned citations (#42, #88) */}
+      {isTeacher && !isCollapsed && item.citations.length > 0 && (
+        <CitationPillGroup
+          course={course}
+          scopeId={effectiveScopeId}
+          citations={item.citations}
+          lang={lang}
+          testId="turn-citations"
+          onVerifiedOpen={openVerifiedCitation}
+          onLegacyOpen={openSourceGuarded}
+          className="pt-1"
+        />
+      )}
+
+      {isTeacher && !isCollapsed && item.meta.coverage === 'unknown' && (
+        <p className="text-xs text-[var(--mute)] m-0">
+          {zh ? '本轮背景仅供参考，具体结论请对照讲义原页核验。' : 'Background context only — verify conclusions against source pages.'}
+        </p>
+      )}
+
+      {/* Inline image-solving save-to-card action with per-solution_id isolated state (#14) */}
+      {isTeacher && solutionId !== null && (
+        <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`image-solution-save-${solutionId}`}>
+          {saveState?.cardId ? (
+            <span className="nw-evidence-badge" data-kind="independent">
+              <CheckCircle2 size={13} />
+              {zh ? '已存为带图复习卡' : 'Saved as review card'}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="study-secondary"
+              disabled={Boolean(saveState?.busy)}
+              data-testid={`save-image-card-${solutionId}`}
+              onClick={() => void handleSaveImageCard(solutionId)}
+            >
+              {saveState?.busy ? <Loader2 size={14} className="animate-spin" /> : <BookmarkPlus size={14} />}
+              <span>{saveState?.busy ? (zh ? '正在制卡…' : 'Saving…') : (zh ? '存为带图复习卡' : 'Save image card')}</span>
+            </button>
+          )}
+          {saveState?.error && (
+            <span className="text-xs text-[var(--danger)]" role="alert">{saveState.error}</span>
+          )}
+        </div>
+      )}
+
+      {/* Expandable "本轮参考了什么" (`context_manifest`) strip beside every teacher turn (#88, Phase 2A §9) */}
+      {isTeacher && !isCollapsed && (
+        <ContextManifestStrip
+          manifest={item.context_manifest}
+          lang={lang}
+          onInspectSource={openManifestLocator}
+        />
+      )}
+    </article>
+  );
+});
+
+const StreamPreview = memo(function StreamPreview({
+  preview, lang, pages, onOpenPage, streamEndRef, onPaint, children,
+}: {
+  preview: ReturnType<typeof createStore<string>>;
+  lang: Lang;
+  pages: PageRecord[];
+  onOpenPage: Props['onOpenPage'];
+  streamEndRef: RefObject<HTMLDivElement | null>;
+  onPaint: () => void;
+  children?: ReactNode;
+}) {
+  const content = useStore(preview);
+  useEffect(() => { if (content) onPaint(); }, [content, onPaint]);
+  if (!children && !content.trim()) return null;
+  return (
+    <section className="tb-stream study-prose" data-testid="live-stream">
+      {children}
+      <StreamMarkdown streaming content={content} pages={pages} onOpenPage={onOpenPage} lang={lang} />
+      <div ref={streamEndRef} className="h-px" aria-hidden />
+    </section>
+  );
+});
+
+function QuestionInput({
+  lang, lenses, binding, queuedFollowup, sentQuestion, questionInputRef,
+  quickCheckOpen, busy, streaming, attachedMedia, uploadingImage, jump, queue, chips,
+  run, applyTemplate, submitQuestion, handleUploadImage, stopAndAskNow, stop,
+}: {
+  lang: Lang;
+  lenses: LensMeta[];
+  binding: ReturnType<typeof useServerDraftBinding>;
+  queuedFollowup: QueuedFollowup | null;
+  sentQuestion: SubmittedDraft | null;
+  questionInputRef: RefObject<HTMLTextAreaElement | null>;
+  quickCheckOpen: boolean;
+  busy: boolean;
+  streaming: boolean;
+  attachedMedia: boolean;
+  uploadingImage: boolean;
+  jump: ReactNode;
+  queue: ReactNode;
+  chips: ReactNode;
+  run: (intent: 'simplify' | 'example' | 'expand') => void;
+  applyTemplate: (template: SlashTemplate) => void;
+  submitQuestion: (text: string) => void;
+  handleUploadImage: (file: File) => void;
+  stopAndAskNow: (text: string) => void;
+  stop: () => void;
+}) {
+  const zh = lang === 'zh';
+  const askDraft = useSyncExternalStore(binding.subscribe, binding.snapshot, binding.snapshot);
+  // Keep the persisted draft for cancellation, but free the composer for the next question.
+  const sent = queuedFollowup ?? sentQuestion;
+  const composerText = sent?.matches(askDraft) ? '' : askDraft.text;
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const slashPopoverRef = useRef<HTMLDivElement>(null);
+  const tier = useMotionTier();
+  const menuOffset = tier === 'standard' ? 'translateY(5px)' : 'none';
+  // Slash command template menu (#66)
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashForceOpen, setSlashForceOpen] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+
+  // Slash templates filtered by current input (including all 10 built-in cognitive lenses + custom lenses)
+  const allSlashTemplates = useMemo(() => getSlashTemplates(lang, lenses), [lang, lenses]);
+  const slashMatches = useMemo(() => {
+    if (slashForceOpen && !composerText.trim().startsWith('/')) return allSlashTemplates;
+    return filterSlashTemplates(composerText, allSlashTemplates);
+  }, [composerText, allSlashTemplates, slashForceOpen]);
+  const slashGroups = useMemo(() => {
+    const groups: Array<{
+      key: 'quick' | 'lens' | 'custom';
+      title: string;
+      items: Array<{ tpl: SlashTemplate; flatIndex: number }>;
+    }> = [];
+    const order: Array<{ key: 'quick' | 'lens' | 'custom'; title: string }> = [
+      { key: 'quick', title: zh ? '常用快捷' : 'Quick actions' },
+      { key: 'lens', title: zh ? '深度透镜' : 'Cognitive lenses' },
+      { key: 'custom', title: zh ? '自定义透镜' : 'Custom lenses' },
+    ];
+    for (const def of order) {
+      const items: Array<{ tpl: SlashTemplate; flatIndex: number }> = [];
+      slashMatches.forEach((tpl, flatIndex) => {
+        if (tpl.group === def.key) items.push({ tpl, flatIndex });
+      });
+      if (items.length > 0) groups.push({ ...def, items });
+    }
+    return groups;
+  }, [slashMatches, zh]);
+  const slashOpen = !slashDismissed && slashMatches.length > 0 && (slashForceOpen || composerText.trimStart().startsWith('/'));
+
+  useEffect(() => {
+    if (slashIndex >= slashMatches.length) setSlashIndex(0);
+  }, [slashMatches.length, slashIndex]);
+
+  useEffect(() => {
+    if (!slashOpen) return;
+    const menu = slashPopoverRef.current;
+    const activeOption = menu?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!menu || !activeOption) return;
+    const box = menu.getBoundingClientRect();
+    const option = activeOption.getBoundingClientRect();
+    if (option.top < box.top) menu.scrollTop -= box.top - option.top;
+    else if (option.bottom > box.bottom) menu.scrollTop += option.bottom - box.bottom;
+  }, [slashOpen, slashIndex]);
+
+  // Esc closes slash popover cleanly from anywhere (respecting IME composition #51)
+  useEffect(() => {
+    if (!slashOpen) return;
+    function onDocKeyDown(event: KeyboardEvent) {
+      if (!isSafeEscapeKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSlashForceOpen(false);
+      setSlashDismissed(true);
+    }
+    document.addEventListener('keydown', onDocKeyDown, true);
+    return () => document.removeEventListener('keydown', onDocKeyDown, true);
+  }, [slashOpen]);
+
+  function applySlashTemplate(tpl: SlashTemplate) {
+    setSlashForceOpen(false);
+    setSlashDismissed(false);
+    applyTemplate(tpl);
+  }
+
+  function handleComposerSubmit() {
+    if (slashOpen && slashMatches[slashIndex]) applySlashTemplate(slashMatches[slashIndex]);
+    else submitQuestion(composerText.trim());
+  }
+
+  return (
+    <>
+      {!slashOpen && jump}
+      {queue}
+      {/* Grouped Slash Command Popover (`.nw-popover.nw-slash-popover`) exposing Quick Actions + all 10 Built-In Lenses + Custom Lenses (#66) */}
+      <div className="contents" inert={!slashOpen}>
+        <AnimatePresence>
+          {slashOpen && (
+            <motion.div
+              ref={slashPopoverRef}
+              key="slash-popover"
+              initial={tier === 'off' ? false : { opacity: 0, transform: menuOffset }}
+              animate={{ opacity: 1, transform: 'none', pointerEvents: 'auto' }}
+              exit={{ opacity: 0, transform: menuOffset, pointerEvents: 'none', transition: motionTiming('exit', tier) }}
+              transition={motionTiming('quick', tier)}
+              className="nw-popover nw-slash-popover"
+              role="listbox"
+              data-testid="slash-command-popover"
+              aria-label={zh ? '提问指令与认知透镜' : 'Prompt commands & cognitive lenses'}
+            >
+              {slashGroups.map((group) => (
+                <div key={group.key} role="group" aria-label={group.title} data-testid={`slash-group-${group.key}`}>
+                  <div className="nw-slash-group-label">
+                    <span>{group.title}</span>
+                    <span className="tabular-nums opacity-75">{group.items.length}</span>
+                  </div>
+                  {group.items.map(({ tpl, flatIndex }) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      role="option"
+                      aria-selected={flatIndex === slashIndex}
+                      data-active={flatIndex === slashIndex ? 'true' : undefined}
+                      data-testid={tpl.lensId ? `slash-lens-${tpl.lensId}` : `slash-cmd-${tpl.id}`}
+                      className="nw-slash-item"
+                      onMouseEnter={() => setSlashIndex(flatIndex)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySlashTemplate(tpl);
+                      }}
+                    >
+                      <span className="nw-slash-item-main">
+                        <strong>{tpl.command}</strong>
+                        {tpl.command.replace(/^\//, '').trim() !== tpl.label.trim() && <span>{tpl.label}</span>}
+                        {tpl.category && <span className="nw-slash-item-cat">{tpl.category}</span>}
+                      </span>
+                      <small title={tpl.description}>{tpl.description}</small>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Composer header: focus trigger + clean inline actions (NO mode switches!) (#66) */}
+      <div className="tb-composer-head">
+        <button
+          type="button"
+          className="study-quiet tb-composer-focus"
+          data-testid="live-ask"
+          onClick={() => questionInputRef.current?.focus({ preventScroll: true })}
+        >
+          <MessageCircle size={14} />
+          {quickCheckOpen
+            ? (zh ? '追问这道题' : 'Ask about this question')
+            : (zh ? '向老师随时提问' : 'Ask the teacher')}
+        </button>
+        {!quickCheckOpen && (
+          <div className="tb-prism-chips" role="group" aria-label={zh ? '快捷操作' : 'Quick actions'}>
+            <button type="button" className="tb-prism-chip" data-testid="live-simplify" disabled={busy} onClick={() => void run('simplify')}>
+              {zh ? '换个说法' : 'Explain another way'}
+            </button>
+            <button type="button" className="tb-prism-chip" data-testid="live-example" disabled={busy} onClick={() => void run('example')}>
+              {zh ? '举个例子' : 'Show an example'}
+            </button>
+            <button type="button" className="tb-prism-chip" data-testid="live-expand" disabled={busy} onClick={() => void run('expand')}>
+              {zh ? '展开细讲' : 'Explain in depth'}
+            </button>
+            <button
+              type="button"
+              className="tb-prism-chip"
+              data-testid="composer-slash-btn"
+              onClick={() => {
+                setSlashDismissed(false);
+                setSlashForceOpen((v) => !v);
+                questionInputRef.current?.focus();
+              }}
+            >
+              <Slash size={12} />{zh ? '指令' : 'Commands'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {chips}
+      {/* Main Composer Form with IME protection (#51) & Streaming Queue (#48) */}
+      <form
+        className="tb-ask-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleComposerSubmit();
+        }}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleUploadImage(file);
+            e.currentTarget.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="study-icon shrink-0"
+          data-testid="composer-image-attach"
+          disabled={uploadingImage}
+          title={zh ? '上传或粘贴题目截图（PNG/JPEG）' : 'Attach screenshot (PNG/JPEG)'}
+          aria-label={zh ? '附加图片识图解题' : 'Attach image'}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          {uploadingImage ? <Loader2 size={16} className="animate-spin" /> : <ImagePlus size={17} />}
+        </button>
+
+        <textarea
+          ref={questionInputRef}
+          rows={2}
+          className="nw-composer-input"
+          value={composerText}
+          aria-label={zh ? '向老师提问' : 'Ask the teacher'}
+          title={zh ? '可粘贴截图，Enter 发送，Shift+Enter 换行' : 'Paste an image, Enter to send, Shift+Enter for a new line'}
+          data-testid="live-question-input"
+          placeholder={
+            attachedMedia
+              ? (zh ? '可补充解题要求…' : 'Add a note for this image…')
+              : streaming
+                ? (zh ? '按 Enter 排队追问…' : 'Enter to queue a question…')
+                : (zh ? '直接提问，或输入 / 使用指令…' : 'Ask a question or type / for commands…')
+          }
+          onPaste={(e) => {
+            const item = Array.from(e.clipboardData?.items ?? []).find(
+              (it) => it.type === 'image/png' || it.type === 'image/jpeg',
+            );
+            const file = item?.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void handleUploadImage(file);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (slashOpen) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSlashIndex((i) => (i + 1) % slashMatches.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+                return;
+              }
+              if (isSafeEscapeKey(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSlashForceOpen(false);
+                setSlashDismissed(true);
+                return;
+              }
+              if (isComposerEnterKey(e, false)) {
+                e.preventDefault();
+                applySlashTemplate(slashMatches[slashIndex]);
+                return;
+              }
+            }
+            if (isComposerEnterKey(e, false)) {
+              e.preventDefault();
+              void handleComposerSubmit();
+            }
+          }}
+          onChange={(e) => {
+            setSlashDismissed(false);
+            binding.actions.setText(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            if (!e.target.value.trimStart().startsWith('/')) setSlashForceOpen(false);
+          }}
+        />
+
+        <div className="tb-ask-actions flex items-center gap-1.5">
+          {streaming ? (
+            <>
+              {composerText.trim() && !attachedMedia && !queuedFollowup && (
+                <button
+                  type="submit"
+                  className="study-secondary"
+                  data-testid="live-queue-send"
+                >
+                  <Send size={13} />{zh ? '排队' : 'Queue'}
+                </button>
+              )}
+              {composerText.trim() && !attachedMedia && (
+                <button
+                  type="button"
+                  className="study-secondary"
+                  data-testid="live-stop-and-ask"
+                  onClick={() => void stopAndAskNow(composerText)}
+                >
+                  {zh ? '停止并改问' : 'Stop & ask'}
+                </button>
+              )}
+              <button type="button" className="tb-stop-btn" data-testid="live-stop" onClick={() => void stop()}>
+                <Square size={13} />{zh ? '停止' : 'Stop'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="submit"
+              className="study-primary tb-send-btn"
+              disabled={busy || (!composerText.trim() && !attachedMedia)}
+              data-testid="live-question-send"
+            >
+              <Send size={14} />{attachedMedia ? (zh ? '识图解题' : 'Solve image') : (zh ? '提问' : 'Ask')}
+            </button>
+          )}
+        </div>
+      </form>
+    </>
+  );
 }
 
 export function LiveClassroom({
@@ -166,15 +718,8 @@ export function LiveClassroom({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [saveStates, setSaveStates] = useState<SolutionSaveMap>({});
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; meta?: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   // Collapsible teacher explanations in-place (#65 — NO separate completed session!)
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
-
-  // Slash command template menu (#66)
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashForceOpen, setSlashForceOpen] = useState(false);
-  const [slashDismissed, setSlashDismissed] = useState(false);
 
   // Server-backed drafts (#49): ask, answer, recall, retest
   const askDraftKey = useMemo<DraftKey | null>(() => (
@@ -191,7 +736,12 @@ export function LiveClassroom({
         }
       : null
   ), [course, effectiveScopeId, sid, checkKey, liveAttempt, parentTurnId, composerSelection]);
-  const askDraft = useServerDraft(askDraftKey);
+  const askBinding = useServerDraftBinding(askDraftKey);
+  const askDraft = askBinding.actions;
+  const hasText = () => Boolean(askBinding.snapshot().text.trim());
+  const hasQuestion = useSyncExternalStore(askBinding.subscribe, hasText, hasText);
+  const isConflict = () => askBinding.snapshot().conflict;
+  const questionConflict = useSyncExternalStore(askBinding.subscribe, isConflict, isConflict);
 
   const answerDraftKey = useMemo<DraftKey | null>(() => (
     course && sid > 0 && checkKey
@@ -207,7 +757,8 @@ export function LiveClassroom({
   ), [course, effectiveScopeId, sid, checkKey, liveAttempt]);
   const answerDraft = useServerDraft(answerDraftKey);
   const storeAnswer = useStore(draft);
-  const answer = answerDraft.text || storeAnswer;
+  // An acknowledged empty revision supersedes the older attempt-local copy.
+  const answer = answerDraft.revision > 0 ? answerDraft.text : answerDraft.text || storeAnswer;
   const setAnswerText = useCallback((next: string, cursor?: number) => {
     draft.set(next);
     answerDraft.setText(next, cursor);
@@ -255,18 +806,19 @@ export function LiveClassroom({
   const [verifyResult, setVerifyResult] = useState<VerificationSubmitResult | null>(state.verification ?? null);
 
   // Streaming & queued follow-up state (#48)
-  const [streaming, setStreaming] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [streamingId, setStreamingId] = useState<string>();
+  const streaming = streamingId !== undefined;
+  const [elapsed] = useState(() => createStore(0));
   const [savingPlan, setSavingPlan] = useState(false);
   const busy = streaming || savingPlan;
-  const [preview, setPreview] = useState('');
+  const [preview] = useState(() => createStore(''));
   const [interrupted, setInterrupted] = useState('');
   const [notice, setNotice] = useState('');
   const [jobNotice, setJobNotice] = useState('');
+  const liveStatus = useLiveStatus();
+  const [sentQuestion, setSentQuestion] = useState<SubmittedDraft | null>(null);
   const [queuedFollowup, setQueuedFollowup] = useState<QueuedFollowup | null>(null);
   const queuedRef = useRef<QueuedFollowup | null>(null);
-  queuedRef.current = queuedFollowup;
-
   const [approvedRoute, setApprovedRoute] = useState('');
   const [approvedVisionRoute, setApprovedVisionRoute] = useState('');
   const privacyScope = effectiveScopeId || course;
@@ -288,15 +840,12 @@ export function LiveClassroom({
   const [connectionError, setConnectionError] = useState<{ error: unknown; code?: string } | null>(null);
 
   const questionInputRef = useRef<HTMLTextAreaElement>(null);
-  const slashPopoverRef = useRef<HTMLDivElement>(null);
   const threadContainerRef = useRef<HTMLDivElement>(null);
-  const osReducedMotion = Boolean(useReducedMotion());
-  const [prismPrefs] = usePrismPrefs();
-  const instantMotion = osReducedMotion || prismPrefs.motion === 'off';
   const activeSeqRef = useRef(0);
   const openAfterDraw = useRef(false);
   const scrollState = useRef<StreamScrollState>(createStreamScrollState());
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [unread, setUnread] = useState<{ operationId: string; turnId?: number } | null>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
   const previousEnd = useRef(0);
@@ -313,6 +862,8 @@ export function LiveClassroom({
     controller: AbortController;
     stopping?: boolean;
     committing?: boolean;
+    afterCancel?: () => void;
+    received?: boolean;
     visible?: boolean;
   } | null>(null);
 
@@ -475,63 +1026,6 @@ export function LiveClassroom({
   const recallRows = recall ? choiceRows(recall.options || '') : [];
   const inQuizState = Boolean(activeRetest || recall || quickCheckOpen);
 
-  // Slash templates filtered by current input (including all 10 built-in cognitive lenses + custom lenses)
-  const allSlashTemplates = useMemo(() => getSlashTemplates(lang, lenses), [lang, lenses]);
-  const slashMatches = useMemo(() => {
-    if (slashForceOpen && !askDraft.text.trim().startsWith('/')) return allSlashTemplates;
-    return filterSlashTemplates(askDraft.text, allSlashTemplates);
-  }, [askDraft.text, allSlashTemplates, slashForceOpen]);
-  const slashGroups = useMemo(() => {
-    const groups: Array<{
-      key: 'quick' | 'lens' | 'custom';
-      title: string;
-      items: Array<{ tpl: SlashTemplate; flatIndex: number }>;
-    }> = [];
-    const order: Array<{ key: 'quick' | 'lens' | 'custom'; title: string }> = [
-      { key: 'quick', title: zh ? '常用快捷' : 'Quick actions' },
-      { key: 'lens', title: zh ? '深度透镜' : 'Cognitive lenses' },
-      { key: 'custom', title: zh ? '自定义透镜' : 'Custom lenses' },
-    ];
-    for (const def of order) {
-      const items: Array<{ tpl: SlashTemplate; flatIndex: number }> = [];
-      slashMatches.forEach((tpl, flatIndex) => {
-        if (tpl.group === def.key) items.push({ tpl, flatIndex });
-      });
-      if (items.length > 0) groups.push({ ...def, items });
-    }
-    return groups;
-  }, [slashMatches, zh]);
-  const slashOpen = !slashDismissed && slashMatches.length > 0 && (slashForceOpen || askDraft.text.trimStart().startsWith('/'));
-
-  useEffect(() => {
-    if (slashIndex >= slashMatches.length) setSlashIndex(0);
-  }, [slashMatches.length, slashIndex]);
-
-  useEffect(() => {
-    if (!slashOpen) return;
-    const menu = slashPopoverRef.current;
-    const activeOption = menu?.querySelector<HTMLElement>('[data-active="true"]');
-    if (!menu || !activeOption) return;
-    const box = menu.getBoundingClientRect();
-    const option = activeOption.getBoundingClientRect();
-    if (option.top < box.top) menu.scrollTop -= box.top - option.top;
-    else if (option.bottom > box.bottom) menu.scrollTop += option.bottom - box.bottom;
-  }, [slashOpen, slashIndex]);
-
-  // Esc closes slash popover cleanly from anywhere (respecting IME composition #51)
-  useEffect(() => {
-    if (!slashOpen) return;
-    function onDocKeyDown(event: KeyboardEvent) {
-      if (!isSafeEscapeKey(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setSlashForceOpen(false);
-      setSlashDismissed(true);
-    }
-    document.addEventListener('keydown', onDocKeyDown, true);
-    return () => document.removeEventListener('keydown', onDocKeyDown, true);
-  }, [slashOpen]);
-
   function exitCheck() {
     openAfterDraw.current = false;
     setOpenedCheck(null);
@@ -561,16 +1055,16 @@ export function LiveClassroom({
   }, [sid, step, checkKey]);
 
   useEffect(() => {
-    if (!streaming) {
-      setElapsedSec(0);
+    if (!streamingId) {
+      elapsed.set(0);
       return;
     }
     const startedAt = Date.now();
     const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+      elapsed.set(Math.floor((Date.now() - startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [streaming]);
+  }, [streamingId, elapsed]);
 
   useEffect(() => {
     setRecallMiss(false);
@@ -580,6 +1074,15 @@ export function LiveClassroom({
     onCheckingChange?.(inQuizState);
   }, [inQuizState, onCheckingChange]);
 
+  const thinkingLabel = savingPlan ? (zh ? '正在保存学习计划' : 'Saving study plan') : jobNotice;
+  const elapsedLabel = useCallback((seconds: number) => seconds > 0
+    ? (zh ? `已用 ${seconds} 秒` : `${seconds}s elapsed`) : '', [zh]);
+  useEffect(() => {
+    const publish = () => liveStatus?.set(busy ? { label: thinkingLabel, elapsed: elapsedLabel(elapsed.get()) } : null);
+    publish();
+    if (busy && liveStatus) return elapsed.subscribe(publish);
+  }, [busy, liveStatus, thinkingLabel, elapsed, elapsedLabel]);
+  useEffect(() => () => liveStatus?.set(null), [liveStatus]);
   useEffect(() => {
     onLiveActivityChange?.(busy);
   }, [busy, onLiveActivityChange]);
@@ -612,31 +1115,81 @@ export function LiveClassroom({
     };
     setShowJumpLatest(scrollState.current.showJumpLatest);
     const handleScroll = () => {
-      const next = onStreamUserScroll(scrollState.current, currentMetrics(), true);
+      const metrics = currentMetrics();
+      const previous = scrollState.current;
+      const next = onStreamUserScroll(previous, metrics, true);
+      if (next.autoFollow && !previous.autoFollow) previousEnd.current = metrics.scrollHeight;
       scrollState.current = next;
-      setShowJumpLatest(next.showJumpLatest);
+      if (next.showJumpLatest !== previous.showJumpLatest) setShowJumpLatest(next.showJumpLatest);
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, [streaming]);
 
-  useEffect(() => {
-    if (!streaming || !preview || !streamEndRef.current) return;
+  const onPreviewPaint = useCallback(() => {
+    if (!streamEndRef.current) return;
     if (active.current && !active.current.visible && !document.hidden) {
       active.current.visible = true;
-      traceOperation(active.current.handle?.operationId, 'visible');
+      traceOperation(active.current.handle?.operationId ?? active.current.operationId, 'visible');
     }
+    if (!scrollState.current.autoFollow) return;
     const metrics = pageScrollMetrics(streamEndRef.current, dockRef.current);
     const delta = streamFollowDelta(scrollState.current, previousEnd.current, metrics);
     previousEnd.current = metrics.scrollHeight;
     if (delta > 0) window.scrollBy({ top: delta, behavior: 'instant' });
-  }, [streaming, preview]);
+  }, []);
+
+  const unreadBody = useCallback(() => unread?.turnId
+    ? threadContainerRef.current?.querySelector<HTMLElement>(`[data-turn-id="${unread.turnId}"] .nw-turn-body .cc-md`)
+    : streamEndRef.current?.parentElement?.querySelector<HTMLElement>('.cc-md'), [unread]);
+  const previewVisible = () => Boolean(preview.get().trim());
+  const hasPreview = useSyncExternalStore(preview.subscribe, previewVisible, previewVisible);
+  useEffect(() => {
+    if (!unread) return;
+    const body = unreadBody();
+    if (!body) return;
+    let frame = 0;
+    const inspect = () => {
+      frame = 0;
+      if (!firstAnswerVisible(body, dockRef.current)) return;
+      traceOperation(unread.operationId, 'readable');
+      setUnread(null);
+      cleanup();
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(inspect); };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(body);
+    if (dockRef.current) resize.observe(dockRef.current);
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    document.addEventListener('visibilitychange', schedule);
+    schedule();
+    function cleanup() {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+    }
+    return cleanup;
+  }, [unread, unreadBody, hasPreview, inQuizState]);
 
   function jumpToLatest() {
+    if (unread) {
+      const body = unreadBody();
+      if (!body) return;
+      const header = document.querySelector('.nw-bar')?.getBoundingClientRect().bottom ?? 0;
+      const reader = innerWidth < SPLIT_MIN_WIDTH
+        ? body.closest('.study-tutor')?.querySelector('.study-source')?.getBoundingClientRect().bottom ?? 0
+        : 0;
+      window.scrollBy({ top: body.getBoundingClientRect().top - Math.max(0, header, reader) - 16, behavior: 'instant' });
+      return;
+    }
     const end = streamEndRef.current;
     if (!end) return;
     const metrics = pageScrollMetrics(end, dockRef.current);
     window.scrollTo({ top: metrics.scrollHeight - metrics.clientHeight, behavior: 'instant' });
+    previousEnd.current = metrics.scrollHeight;
     scrollState.current = resumeStreamFollow(pageScrollMetrics(end, dockRef.current));
     setShowJumpLatest(false);
   }
@@ -683,49 +1236,88 @@ export function LiveClassroom({
     return true;
   }
 
+  function restoreQuestion(entry: QueuedFollowup) {
+    if (!questionInputRef.current?.value.trim() && entry.matches()) {
+      setComposerSelection(current => current ?? entry.selection ?? null);
+      setParentTurnId(current => current ?? entry.parentTurnId);
+    }
+  }
+
+  function releaseQueue(entry: QueuedFollowup) {
+    if (queuedRef.current !== entry) return;
+    queuedRef.current = null;
+    entry.controller.abort();
+    setQueuedFollowup(null);
+    restoreQuestion(entry);
+  }
+
   function listen(
     intent?: LiveIntent | 'image' | 'retest' | 'retest_submit',
     meta?: {
+      question?: SubmittedDraft;
+      queued?: QueuedFollowup;
       submittedText?: string;
       submittedDraftRev?: number;
       useModel?: boolean;
       opId?: string;
     },
   ) {
-    const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-      document.documentElement.dataset.prismMotion === 'off';
     const seq = ++activeSeqRef.current;
     const opId = meta?.opId ?? operationId();
     const job: NonNullable<typeof active.current> = {
-      controller: new AbortController(),
+      controller: meta?.queued?.controller ?? new AbortController(),
+      handle: meta?.queued?.handle,
       operationId: opId,
-      pacer: livePacer(setPreview, instant),
+      pacer: livePacer(preview.set, isMotionReduced()),
     };
     active.current = job;
-    setStreaming(true);
-    setElapsedSec(0);
+    setSentQuestion(meta?.question ?? null);
+    setStreamingId(opId);
+    setUnread(null);
+    elapsed.set(0);
     setConnectionError(null);
-    setPreview('');
-    setInterrupted('');
-    setNotice('');
-    setJobNotice('');
+    preview.set('');
+    if (!meta?.queued) {
+      setInterrupted('');
+      setNotice('');
+    }
+    setJobNotice(meta?.useModel === false
+      ? (zh ? '正在处理本地讲义' : 'Updating local notes')
+      : (zh ? '正在提交请求' : 'Sending request'));
 
     const isCurrent = () =>
       mounted.current && active.current === job && activeSeqRef.current === seq && !job.controller.signal.aborted;
 
-    function settle(result?: TeacherResult) {
+    function settle(result?: TeacherResult, cancelled = false) {
       const text = job.pacer.text();
       job.pacer.clear();
       if (!isCurrent()) return false;
       active.current = null;
-      setStreaming(false);
-      setJobNotice('');
-      setPreview('');
-      if (isTeacherStateResult(result)) {
-        setInterrupted(unsavedStream(text, result));
-      } else {
-        setInterrupted(text.trim() ? text : '');
+      setStreamingId(undefined);
+      const next = queuedRef.current;
+      const saved = isTeacherStateResult(result) && result.session.id === sid && result.session.course === course &&
+        !result.keep_draft && !result.partial && !result.error_code;
+      if (next?.afterOperationId === job.operationId) {
+        // A cancelled predecessor cannot be followed. A lost receipt, however,
+        // does not disprove a commit, so still observe the server's queued job.
+        if (cancelled || (result && (!saved || result.live.check.check_id !== checkKey))) releaseQueue(next);
+        else queueMicrotask(next.activate);
       }
+      const question = meta?.question;
+      if (question) {
+        const release = () => setSentQuestion(current => current === question ? null : current);
+        if (saved) void question.clearAfterSuccess().finally(release);
+        else {
+          if (meta?.queued) restoreQuestion(meta.queued);
+          release();
+        }
+      }
+      setJobNotice('');
+      preview.set('');
+      const turnId = isTeacherStateResult(result) ? answerTurn(result.turns, last) : undefined;
+      setUnread(previous => previous && turnId ? { ...previous, turnId } : null);
+      const partial = unsavedStream(text, isTeacherStateResult(result) ? result : undefined);
+      if (partial) setInterrupted(previous => previous ? previous + '\n\n' + partial : partial);
       return true;
     }
 
@@ -741,16 +1333,20 @@ export function LiveClassroom({
         if (!isCurrent()) return;
         if (status.state === 'committing') job.committing = true;
         if (status.state === 'cancel_requested') job.stopping = true;
-        setJobNotice(
-          job.committing
-            ? (zh ? '正在保存结果' : 'Committing')
-            : job.stopping
-              ? (zh ? '停止请求已收到，等待任务结束' : 'Stop requested, awaiting completion')
-              : progressLabel(status.progress, lang),
-        );
+        setJobNotice(teacherProgress(job.committing ? { state: 'committing' }
+          : job.stopping ? { state: 'cancel_requested' } : status, !!job.received, lang));
       },
       onDelta: (chunk, replace) => {
-        if (isCurrent()) job.pacer.push(chunk, replace);
+        if (!isCurrent()) return;
+        const firstText = !job.received && !!chunk.trim();
+        if (firstText) {
+          job.received = true;
+          const operationId = job.handle?.operationId ?? job.operationId;
+          traceOperation(operationId, 'received');
+          setUnread({ operationId });
+          if (!job.stopping && !job.committing) setJobNotice(teacherProgress({ state: 'running' }, true, lang));
+        }
+        job.pacer.push(chunk, replace, firstText);
       },
       onDone: result => job.pacer.finish(() => {
         if (!settle(result)) return;
@@ -769,17 +1365,13 @@ export function LiveClassroom({
 
         // Only clear draft on terminal success when revision matches and not keep_draft/partial/error (#49)!
         const terminalClean = !result.keep_draft && !result.partial && !result.error_code;
-        if (intent === 'ask' && terminalClean && meta?.submittedDraftRev !== undefined) {
-          void askDraft.clearAfterSuccess(meta.submittedDraftRev, meta.submittedText);
-          setComposerSelection(null);
-          setParentTurnId(undefined);
+        if (intent === 'ask' && terminalClean && !meta?.queued && meta?.question?.matches()) {
+          setComposerSelection(current => current === composerSelection ? null : current);
+          setParentTurnId(current => current === parentTurnId ? undefined : current);
         }
         if (intent === 'image' && terminalClean) {
           setAttachedMedia(null);
           setDiagnoseImage(false);
-          if (meta?.submittedDraftRev !== undefined) {
-            void askDraft.clearAfterSuccess(meta.submittedDraftRev, meta.submittedText);
-          }
         }
         const changed = result.session.current_step !== step || result.live.check.check_id !== checkKey;
         if (result.recall_miss) {
@@ -789,7 +1381,7 @@ export function LiveClassroom({
         }
         if ((intent === 'answer' && terminalClean) || changed || intent === 'replay') {
           draft.set('');
-          if (meta?.submittedDraftRev !== undefined) {
+          if (intent === 'answer' && terminalClean && meta?.submittedDraftRev !== undefined) {
             void answerDraft.clearAfterSuccess(meta.submittedDraftRev, meta.submittedText);
           }
         }
@@ -846,7 +1438,9 @@ export function LiveClassroom({
         }
       }),
       onCancelled: () => {
-        if (settle()) setNotice(zh ? '已停止，保留上一轮记录与输入草稿。' : 'Stopped at your last saved turn. Draft preserved.');
+        if (!settle(undefined, true)) return;
+        setNotice(zh ? '已停止，保留上一轮记录与输入草稿。' : 'Stopped at your last saved turn. Draft preserved.');
+        job.afterCancel?.();
       },
       onError: (err, result) => {
         if (!settle()) return;
@@ -881,8 +1475,11 @@ export function LiveClassroom({
 
   async function refresh() {
     const result = await apiPost<TutorResponse>('tutor_state', { course, session_id: sid }).catch(() => null);
+    const received = result?.turns.at(-1)?.id ?? 0;
+    const current = latestTurn.current ?? 0;
     if (mounted.current && !active.current && result?.live && result.session.id === sid &&
-        (result.turns.at(-1)?.id ?? 0) > (latestTurn.current ?? 0)) {
+        (!effectiveScopeId || result.scope_id === effectiveScopeId) &&
+        (received > current || (received === current && last === current && result.live.check.check_id !== checkKey))) {
       resultRef.current(result);
     }
   }
@@ -892,15 +1489,16 @@ export function LiveClassroom({
     let retired = false;
     const controller = new AbortController();
     void Promise.resolve(pendingLessons.get(sessionKey)).catch(() => null).then(() =>
-      apiPost<{ jobs: Array<{ job: string; operation_id?: string; after_operation_id?: string }> }>(
+      apiPost<{ unchanged?: boolean; jobs: Array<{ job: string; operation_id?: string; after_operation_id?: string }> }>(
         'active_jobs',
-        { task: 'tutor_live', course, session_id: sid },
+        { task: 'tutor_live', course, session_id: sid,
+          ...(effectiveScopeId && last ? { scope_id: effectiveScopeId, last_turn_id: last, check_id: checkKey } : {}) },
         undefined,
         controller.signal,
       ),
-    ).then(({ jobs }) => {
+    ).then(({ jobs, unchanged }) => {
       if (retired || active.current || latestTurn.current !== last) return;
-      if (!jobs.length) return refresh();
+      if (!jobs.length) return unchanged ? undefined : refresh();
       const first = jobs.find((j) => !j.after_operation_id) ?? jobs[0];
       const { job, callbacks } = listen(undefined, { opId: first.operation_id });
       traceOperation(first.operation_id, 'accepted');
@@ -938,24 +1536,34 @@ export function LiveClassroom({
     const useModel = access !== 'local';
     if (access === 'activate') setApprovedRoute(textRouteSig);
 
-    const draftRev = await askDraft.flush();
     const qOpId = operationId();
     const qController = new AbortController();
     const capturedSelection = composerSelection ?? undefined;
     const capturedParent = parentTurnId;
-
+    // Only the current reply needs an SSE slot. The server retains the follow-up
+    // from cursor zero, even if it starts before the previous receipt reaches us.
+    const callbacks: JobStreamCallbacks<TeacherResult> = {};
+    let release: () => void;
+    const waitForStream = new Promise<void>(resolve => { release = resolve; });
+    qController.signal.addEventListener('abort', () => release(), { once: true });
     const entry: QueuedFollowup = {
+      ...askDraft.submit(message),
       operationId: qOpId,
       afterOperationId: currentActive.operationId,
-      message,
       selection: capturedSelection,
       parentTurnId: capturedParent,
       controller: qController,
-      draftRevision: draftRev,
+      activate() {
+        if (!mounted.current || queuedRef.current !== entry || qController.signal.aborted) return;
+        queuedRef.current = null;
+        setQueuedFollowup(null);
+        const next = listen('ask', { question: entry, queued: entry, useModel, opId: qOpId });
+        Object.assign(callbacks, next.callbacks);
+        release();
+      },
     };
+    queuedRef.current = entry;
     setQueuedFollowup(entry);
-    // Clear composer input immediately ONLY after storing text safely in `queuedFollowup` (restored if cancelled/failed!)
-    askDraft.setText('');
     setComposerSelection(null);
     setParentTurnId(undefined);
 
@@ -977,61 +1585,21 @@ export function LiveClassroom({
       ...(quickCheckOpen ? { on_check: true } : {}),
     };
 
-    const restoreQueuedDraft = (reason?: string) => {
-      if (!mounted.current) return;
-      setQueuedFollowup((cur) => (cur?.operationId === qOpId ? null : cur));
-      if (!askDraft.text.trim()) {
-        askDraft.setText(message);
-        if (capturedSelection) setComposerSelection(capturedSelection);
-        if (capturedParent !== undefined) setParentTurnId(capturedParent);
-      }
-      if (reason) setNotice(reason);
-    };
-
     try {
-      const handle = await studyApi.teacherTurn(
-        payload,
-        {
-          onStatus: (status) => {
-            if (status.state === 'running' && mounted.current) {
-              setJobNotice(zh ? '正在回答你刚才排队的追问…' : 'Answering your queued question…');
-            }
-          },
-          onDone: (res) => {
-            if (!mounted.current) return;
-            setQueuedFollowup((cur) => (cur?.operationId === qOpId ? null : cur));
-            if (isTeacherStateResult(res) && res.session.id === sid && !res.keep_draft && !res.error_code) {
-              resultRef.current(res);
-              void askDraft.clearAfterSuccess(draftRev);
-              return;
-            }
-            const code = (res as { code?: string; error_code?: string } | null)?.code
-              || (res as { error_code?: string } | null)?.error_code;
-            restoreQueuedDraft(
-              code === 'stale_check'
-                ? (zh ? '上一轮状态变化，已将排队追问还原回输入框。' : 'Previous turn changed — queued question restored to composer.')
-                : (zh ? '排队追问未提交，已保留在输入框。' : 'Queued question preserved in composer.'),
-            );
-          },
-          onCancelled: () => {
-            restoreQueuedDraft(zh ? '已撤回排队的追问，内容保留在输入框。' : 'Queued follow-up undone and restored.');
-          },
-          onError: () => {
-            restoreQueuedDraft(zh ? '排队追问未完成，已还原到输入框。' : 'Queued follow-up did not finish; restored to composer.');
-          },
-        },
-        {
-          signal: qController.signal,
-          operationId: qOpId,
-          course,
-          onPending: (h) => {
-            entry.handle = h;
-          },
-        },
-      );
-      entry.handle = handle;
-    } catch {
-      restoreQueuedDraft(zh ? '排队受理失败，已还原到输入框。' : 'Could not queue follow-up; restored to composer.');
+      const handle = await studyApi.teacherTurn(payload, callbacks, {
+        signal: qController.signal, operationId: qOpId, course, waitForStream,
+        onPending: h => { entry.handle = h; },
+      });
+      if (active.current?.operationId === qOpId) active.current.handle = handle;
+      else handle.close();
+    } catch (error) {
+      if (!mounted.current || qController.signal.aborted) return;
+      if (callbacks.onError) {
+        callbacks.onError(error instanceof Error ? error : new Error(String(error)));
+      } else if (queuedRef.current === entry) {
+        releaseQueue(entry);
+        setNotice(zh ? '追问未能排队，已保留草稿。' : 'Could not queue follow-up. Draft preserved.');
+      }
     }
   }
 
@@ -1041,55 +1609,42 @@ export function LiveClassroom({
     try {
       await q.handle?.cancel();
     } catch {
-      // Restore locally even if cancel network call fails
+      setNotice(zh ? '撤回未确认，请重试。' : 'Undo not confirmed. Retry.');
+      return;
     }
-    q.controller.abort();
-    setQueuedFollowup(null);
-    if (!askDraft.text.trim()) {
-      askDraft.setText(q.message);
-      if (q.selection) setComposerSelection(q.selection);
-      if (q.parentTurnId !== undefined) setParentTurnId(q.parentTurnId);
-    }
+    if (queuedRef.current !== q) return;
+    releaseQueue(q);
     questionInputRef.current?.focus();
   }
 
   async function stopAndAskNow(messageOverride?: string) {
-    const textToSend = (messageOverride ?? queuedRef.current?.message ?? askDraft.text).trim();
-    const selToSend = queuedRef.current?.selection ?? composerSelection ?? undefined;
-    const parentToSend = queuedRef.current?.parentTurnId ?? parentTurnId;
-    if (queuedRef.current) {
-      await queuedRef.current.handle?.cancel().catch(() => {});
-      queuedRef.current.controller.abort();
-      setQueuedFollowup(null);
+    const textToSend = (messageOverride ?? queuedRef.current?.message ?? '').trim();
+    if (!textToSend) return;
+    const queued = queuedRef.current;
+    if (queued) {
+      await undoQueuedFollowup();
+      if (queuedRef.current || !mounted.current || active.current?.operationId === queued.operationId) return;
     }
+    const current = active.current;
+    if (!current?.handle || current.committing || current.stopping) return;
+    // A cancellation request can race with a commit. Dispatch only on the
+    // cancelled terminal event, never on a mere acknowledgement.
+    current.afterCancel = () => void run('ask', textToSend, { followup: messageOverride ? undefined : queued ?? undefined });
     await stop();
-    // Wait briefly for cancel receipt before dispatching the fresh turn
-    if (textToSend) {
-      if (active.current) {
-        active.current.controller.abort();
-        active.current.handle?.close();
-        active.current.pacer.clear();
-        active.current = null;
-        setStreaming(false);
-      }
-      if (selToSend) setComposerSelection(selToSend);
-      if (parentToSend !== undefined) setParentTurnId(parentToSend);
-      await run('ask', textToSend);
-    }
   }
 
   async function run(
     intent: LiveIntent | 'image' | 'retest' | 'retest_submit',
     choice?: string,
-    retestPayload?: { skip?: boolean },
+    options?: { skip?: boolean; followup?: QueuedFollowup },
   ) {
     if (active.current || retestBusy || skippingLesson || !last || latestTurn.current !== last) return;
 
     if (intent === 'image') {
       if (!attachedMedia) return;
       if (!confirmRouteIfNeeded(true) || !visionRoute?.profile) return;
-      const msg = (choice ?? askDraft.text).trim();
-      const draftRev = await askDraft.flush();
+      const msg = (choice ?? '').trim();
+      const question = askDraft.submit(msg);
       const opId = operationId();
       const input: ThreadInput = {
         course,
@@ -1107,8 +1662,7 @@ export function LiveClassroom({
         operation_id: opId,
       };
       const { job, callbacks } = listen('image', {
-        submittedText: msg,
-        submittedDraftRev: draftRev,
+        question,
         useModel: true,
         opId,
       });
@@ -1173,7 +1727,7 @@ export function LiveClassroom({
 
     if (intent === 'retest_submit') {
       if (!activeRetest) return;
-      const skip = Boolean(retestPayload?.skip);
+      const skip = Boolean(options?.skip);
       const text = retestDraft.text.trim();
       if (!skip && !text) return;
       const draftRev = await retestDraft.flush();
@@ -1208,7 +1762,7 @@ export function LiveClassroom({
             setVerifyResult(res.verification);
             onVerifiedOrSkipped?.();
           }
-          if (!res.keep_draft && !res.error_code) {
+          if (!res.keep_draft && !res.partial && !res.error_code) {
             await retestDraft.clearAfterSuccess(draftRev, text);
           }
           resultRef.current(res);
@@ -1230,7 +1784,7 @@ export function LiveClassroom({
     // Standard single-thread intents
     const message = (
       intent === 'ask'
-        ? (choice ?? askDraft.text)
+        ? (choice ?? '')
         : intent === 'answer'
           ? answer
           : intent === 'recall_answer'
@@ -1255,13 +1809,14 @@ export function LiveClassroom({
     if (useModel && !confirmRouteIfNeeded(false)) return;
     if (access === 'activate') setApprovedRoute(textRouteSig);
 
-    const submittedDraftRev = intent === 'ask'
-      ? await askDraft.flush()
-      : intent === 'answer'
-        ? await answerDraft.flush()
-        : intent === 'recall_answer'
-          ? await recallDraft.flush()
-          : undefined;
+    const question = intent === 'ask' ? (options?.followup ?? askDraft.submit(message)) : undefined;
+    const selection = options?.followup ? options.followup.selection : composerSelection;
+    const parent = options?.followup ? options.followup.parentTurnId : parentTurnId;
+    const submittedDraftRev = intent === 'answer'
+      ? await answerDraft.flush()
+      : intent === 'recall_answer'
+        ? await recallDraft.flush()
+        : undefined;
 
     const opId = operationId();
     const basePayload: Record<string, unknown> = {
@@ -1277,13 +1832,14 @@ export function LiveClassroom({
       ...(useModel ? { route_token: settings?.reasoning_route_token } : { offline: true }),
       ...(recall ? { recall_id: recall.id } : {}),
       ...(message ? { message } : {}),
-      ...(intent === 'ask' && composerSelection ? { selection: composerSelection } : {}),
-      ...(intent === 'ask' && parentTurnId !== undefined ? { parent_turn_id: parentTurnId } : {}),
+      ...(intent === 'ask' && selection ? { selection } : {}),
+      ...(intent === 'ask' && parent !== undefined ? { parent_turn_id: parent } : {}),
       ...(quickCheckOpen && intent === 'ask' ? { on_check: true } : {}),
       ...(intent === 'hint' && choice ? { mistake_tag: choice } : {}),
     };
 
     const { job, callbacks } = listen(intent, {
+      question,
       submittedText: message,
       submittedDraftRev,
       useModel: Boolean(useModel),
@@ -1329,6 +1885,7 @@ export function LiveClassroom({
     } catch {
       if (active.current !== job) return;
       job.stopping = false;
+      job.afterCancel = undefined;
       setJobNotice(zh ? '停止请求未确认，可重试' : 'Stop not confirmed. Retry.');
     }
   }
@@ -1390,7 +1947,7 @@ export function LiveClassroom({
   }
 
   // Strictly isolated per-solution_id saveImageCard (#14) — never collides with active turns or other solutions!
-  async function handleSaveImageCard(solutionId: number) {
+  const handleSaveImageCard = useCallback(async (solutionId: number) => {
     if (!solutionId || saveStates[solutionId]?.busy) return;
     setSaveStates((prev) => patchSolutionSaveState(prev, solutionId, { busy: true, error: null }));
     try {
@@ -1418,11 +1975,9 @@ export function LiveClassroom({
         );
       }
     }
-  }
+  }, [course, saveStates, zh, onVerifiedOrSkipped]);
 
-  function applySlashTemplate(tpl: SlashTemplate) {
-    setSlashForceOpen(false);
-    setSlashDismissed(false);
+  function applyTemplate(tpl: SlashTemplate) {
     if (tpl.action === 'draw_exercise') {
       askDraft.setText('');
       if (check.kind !== 'reading') {
@@ -1447,7 +2002,7 @@ export function LiveClassroom({
       return;
     }
     if (tpl.action === 'lens' && tpl.prompt) {
-      askDraft.setText('');
+      askDraft.setText(tpl.prompt);
       if (streaming) {
         void enqueueFollowup(tpl.prompt);
       } else {
@@ -1461,12 +2016,7 @@ export function LiveClassroom({
     }
   }
 
-  async function handleComposerSubmit() {
-    const trimmed = askDraft.text.trim();
-    if (slashOpen && slashMatches[slashIndex]) {
-      applySlashTemplate(slashMatches[slashIndex]);
-      return;
-    }
+  async function submitQuestion(trimmed: string) {
     if (attachedMedia) {
       if (streaming) {
         toast.info(zh ? '请等待当前回答完成或点击「停止」后再发送识图解题。' : 'Wait for the current turn or click Stop before sending an image.');
@@ -1533,6 +2083,7 @@ export function LiveClassroom({
     : studyState && STUDY_STATE_META[studyState] ? STUDY_STATE_META[studyState][lang] : null;
   const cram = live.study_mode === 'cram';
   const sectionHeading = zh ? sections[step - 1] : cram ? 'Exam priorities' : ['Intuition & definition', 'Worked example', 'Common pitfalls'][step - 1];
+  const sectionTitle = useStepMotion<HTMLHeadingElement>(step, 'auto');
   const depth = { deep: ['细讲', 'In depth'], standard: ['精讲', 'Standard'], brief: ['速览', 'Concise'] }[live.depth][zh ? 0 : 1];
 
   const generateButton = textRouteSig && !localOnly && live.can_generate && check.kind !== 'ai' && (
@@ -1573,13 +2124,6 @@ export function LiveClassroom({
     sourceChanges?.baseline_known &&
       ((sourceChanges.added_file_ids?.length ?? 0) > 0 || (sourceChanges.removed_file_ids?.length ?? 0) > 0),
   );
-
-  const thinkingLabel = jobNotice || (preview
-    ? (zh ? '正在板书讲解…' : 'Writing notes…')
-    : (zh ? '正在思考中…' : 'Thinking…'));
-  const elapsedLabel = elapsedSec >= 2
-    ? (zh ? `已等待 ${elapsedSec} 秒` : `${elapsedSec}s elapsed`)
-    : '';
 
   const intake = (
     <StudyIntakeEditor
@@ -1622,178 +2166,6 @@ export function LiveClassroom({
     />
   );
 
-  // Render a single turn in the continuous `.nw-studio-thread` timeline
-  function renderTimelineTurn(item: TimelineEntry) {
-    const isTeacher = item.role !== 'user';
-    const collapsible = isTeacher && (item.meta.collapsible === true || item.kind === 'teach');
-    const isCollapsed = Boolean(collapsedTurns[item.renderKey]);
-    const timestamp = formatTurnTimestamp(item.created_at, lang);
-    const solutionId = typeof item.meta.solution_id === 'number' ? item.meta.solution_id : null;
-    const mediaId = typeof item.meta.media_id === 'number' ? item.meta.media_id : null;
-    const saveState = solutionId !== null ? saveStates[solutionId] : undefined;
-    const selectionQuote = item.meta.selection;
-    const isAssistedTurn = Boolean(item.meta.assisted || item.meta.revealed || (item.meta.hint_count ?? 0) > 0);
-    const isIndependentTurn = item.meta.independent === true && !isAssistedTurn;
-
-    const roleLabel = item.role === 'user'
-      ? (zh ? '你' : 'You')
-      : item.kind === 'hint'
-        ? `${zh ? '提示' : 'Hint'}${tutor.session.hint_tier ? ` ${tutor.session.hint_tier}/2` : ''}`
-        : item.kind === 'reveal'
-          ? (zh ? '点评与解析' : 'Feedback')
-          : item.meta.phase === 'image' || solutionId !== null
-            ? (zh ? '识图解题' : 'Image Solution')
-            : item.kind === 'teach'
-              ? (item.meta.provider && item.meta.provider !== 'offline'
-                  ? (zh ? 'AI 讲解' : 'AI explanation')
-                  : (zh ? '本地离线讲义' : 'Offline handout'))
-              : (item.meta.provider === 'offline' ? (zh ? '本地参考' : 'Local guidance') : (zh ? '老师解答' : 'Teacher'));
-
-    return (
-      <article
-        key={item.renderKey}
-        className={`nw-turn${item.kind === 'hint' ? ' nw-coach-note' : ''}`}
-        data-role={item.role === 'user' ? 'student' : 'teacher'}
-        data-kind={item.kind}
-        data-collapsed={isCollapsed ? 'true' : undefined}
-        data-little-source="tutor"
-        data-little-id={item.source === 'tutor_turns' ? item.source_id : undefined}
-        data-turn-id={item.source === 'tutor_turns' ? item.source_id : undefined}
-        data-testid={`studio-turn-${item.kind}`}
-      >
-        <header className="nw-turn-head">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <strong className="text-[var(--ink)] font-semibold">{roleLabel}</strong>
-            {item.legacy && (
-              <span className="nw-evidence-badge" data-kind="unverified">
-                {zh ? '旧对话记录' : 'Legacy history'}
-              </span>
-            )}
-            {item.meta.plan && (
-              <span className="nw-evidence-badge" data-kind="practice">
-                {zh ? '学习计划' : 'Study plan'}
-              </span>
-            )}
-            {item.kind === 'student_reply' && item.meta.phase === 'answer' && (
-              <span className="nw-evidence-badge" data-kind={isAssistedTurn ? 'assisted' : isIndependentTurn ? 'independent' : 'practice'}>
-                {isAssistedTurn
-                  ? (zh ? '借助提示/解答' : 'Assisted')
-                  : isIndependentTurn
-                    ? (zh ? '独立作答' : 'Independent')
-                    : (zh ? '随堂练习' : 'Practice')}
-              </span>
-            )}
-            {timestamp && <span className="nw-turn-timestamp">{timestamp}</span>}
-          </div>
-          {collapsible && (
-            <button
-              type="button"
-              className="nw-turn-fold"
-              data-testid={`turn-fold-${item.source_id}`}
-              aria-expanded={!isCollapsed}
-              onClick={() => setCollapsedTurns((prev) => ({ ...prev, [item.renderKey]: !prev[item.renderKey] }))}
-            >
-              {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              <span>{isCollapsed ? (zh ? '展开全文' : 'Expand') : (zh ? '折叠为摘要' : 'Summary')}</span>
-            </button>
-          )}
-        </header>
-
-        {selectionQuote && (
-          <blockquote className="rounded-lg border-l-2 border-[var(--accent)] bg-[var(--tint)]/45 px-2.5 py-1.5 text-xs text-[var(--mute)]">
-            <span className="font-semibold text-[var(--accent)] mr-1.5">
-              {formatSelectionLabel(selectionQuote, lang)}:
-            </span>
-            <span>“{selectionQuote.quote}”</span>
-          </blockquote>
-        )}
-
-        {mediaId !== null && (
-          <button
-            type="button"
-            className="w-fit overflow-hidden rounded-xl border border-[var(--line)] bg-black/[0.03] cursor-zoom-in"
-            onClick={() => setLightbox({ src: getMediaUrl(course, mediaId), alt: zh ? '题目图片' : 'Attached image' })}
-          >
-            <img
-              src={getMediaUrl(course, mediaId)}
-              alt={zh ? '题目图片' : 'Attached image'}
-              loading="lazy"
-              decoding="async"
-              className="max-h-56 w-auto object-contain"
-            />
-          </button>
-        )}
-
-        <div className="nw-turn-body study-prose">
-          {isCollapsed ? (
-            <p className="text-sm text-[var(--mute)] leading-relaxed m-0">
-              {summarizeCollapsibleTurn(item.content)}
-            </p>
-          ) : item.role === 'user' ? (
-            <div className="whitespace-pre-wrap">{item.content}</div>
-          ) : (
-            <StreamMarkdown content={item.content} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
-          )}
-        </div>
-
-        {/* Deduplicated, file-grouped versioned citations (#42, #88) */}
-        {isTeacher && !isCollapsed && item.citations.length > 0 && (
-          <CitationPillGroup
-            course={course}
-            scopeId={effectiveScopeId}
-            citations={item.citations}
-            lang={lang}
-            testId="turn-citations"
-            onVerifiedOpen={openVerifiedCitation}
-            onLegacyOpen={openSourceGuarded}
-            className="pt-1"
-          />
-        )}
-
-        {isTeacher && !isCollapsed && item.meta.coverage === 'unknown' && (
-          <p className="text-xs text-[var(--mute)] m-0">
-            {zh ? '本轮背景仅供参考，具体结论请对照讲义原页核验。' : 'Background context only — verify conclusions against source pages.'}
-          </p>
-        )}
-
-        {/* Inline image-solving save-to-card action with per-solution_id isolated state (#14) */}
-        {isTeacher && solutionId !== null && (
-          <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`image-solution-save-${solutionId}`}>
-            {saveState?.cardId ? (
-              <span className="nw-evidence-badge" data-kind="independent">
-                <CheckCircle2 size={13} />
-                {zh ? '已存为带图复习卡' : 'Saved as review card'}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="study-secondary"
-                disabled={Boolean(saveState?.busy)}
-                data-testid={`save-image-card-${solutionId}`}
-                onClick={() => void handleSaveImageCard(solutionId)}
-              >
-                {saveState?.busy ? <Loader2 size={14} className="animate-spin" /> : <BookmarkPlus size={14} />}
-                <span>{saveState?.busy ? (zh ? '正在制卡…' : 'Saving…') : (zh ? '存为带图复习卡' : 'Save image card')}</span>
-              </button>
-            )}
-            {saveState?.error && (
-              <span className="text-xs text-[var(--danger)]" role="alert">{saveState.error}</span>
-            )}
-          </div>
-        )}
-
-        {/* Expandable "本轮参考了什么" (`context_manifest`) strip beside every teacher turn (#88, Phase 2A §9) */}
-        {isTeacher && !isCollapsed && (
-          <ContextManifestStrip
-            manifest={item.context_manifest}
-            lang={lang}
-            onInspectSource={(loc) => void openManifestLocator(loc)}
-          />
-        )}
-      </article>
-    );
-  }
-
   // Tactile frosted composer dock (`.nw-sheet.nw-composer-dock`)
   const routePillText = attachedMedia
     ? (visionReady
@@ -1813,305 +2185,90 @@ export function LiveClassroom({
       data-testid="live-prism-composer"
       data-streaming={streaming || undefined}
     >
-      {streaming && preview && showJumpLatest && !slashOpen && (
-        <button type="button" className="tb-jump-latest" data-testid="stream-jump-latest" onClick={jumpToLatest}>
-          <ArrowDown size={14} />{zh ? '查看最新' : 'Jump to latest'}
-        </button>
-      )}
-      {/* Queued follow-up pill while streaming (#48) */}
-      {queuedFollowup && (
-        <div className="nw-queued-pill" data-testid="live-queued-pill" role="status">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Loader2 size={14} className="animate-spin text-[var(--accent)] shrink-0" />
-            <span className="truncate">
-              <strong>{zh ? '已排队下一问：' : 'Queued next: '}</strong>
-              {queuedFollowup.message}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              className="study-quiet"
-              data-testid="queued-undo-btn"
-              onClick={() => void undoQueuedFollowup()}
-            >
-              <Undo2 size={13} />{zh ? '撤回' : 'Undo'}
-            </button>
-            <button
-              type="button"
-              className="study-secondary"
-              data-testid="queued-stop-and-ask-btn"
-              onClick={() => void stopAndAskNow()}
-            >
-              <Square size={12} />{zh ? '停止并改问' : 'Stop & ask now'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Grouped Slash Command Popover (`.nw-popover.nw-slash-popover`) exposing Quick Actions + all 10 Built-In Lenses + Custom Lenses (#66) */}
-      <AnimatePresence>
-        {slashOpen && (
-          <motion.div
-            ref={slashPopoverRef}
-            key="slash-popover"
-            initial={instantMotion ? { opacity: 1 } : { opacity: 0, y: 6, scale: 0.985 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={instantMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.985 }}
-            transition={instantMotion ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 32, mass: 0.6 }}
-            className="nw-popover nw-slash-popover"
-            role="listbox"
-            data-testid="slash-command-popover"
-            aria-label={zh ? '提问指令与认知透镜' : 'Prompt commands & cognitive lenses'}
-          >
-            {slashGroups.map((group) => (
-              <div key={group.key} role="group" aria-label={group.title} data-testid={`slash-group-${group.key}`}>
-                <div className="nw-slash-group-label">
-                  <span>{group.title}</span>
-                  <span className="tabular-nums opacity-75">{group.items.length}</span>
-                </div>
-                {group.items.map(({ tpl, flatIndex }) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    role="option"
-                    aria-selected={flatIndex === slashIndex}
-                    data-active={flatIndex === slashIndex ? 'true' : undefined}
-                    data-testid={tpl.lensId ? `slash-lens-${tpl.lensId}` : `slash-cmd-${tpl.id}`}
-                    className="nw-slash-item"
-                    onMouseEnter={() => setSlashIndex(flatIndex)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applySlashTemplate(tpl);
-                    }}
-                  >
-                    <span className="nw-slash-item-main">
-                      <strong>{tpl.command}</strong>
-                      <span>{tpl.label}</span>
-                      {tpl.category && <span className="nw-slash-item-cat">{tpl.category}</span>}
-                    </span>
-                    <small title={tpl.description}>{tpl.description}</small>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </motion.div>
+      <QuestionInput
+        lang={lang} lenses={lenses} binding={askBinding} queuedFollowup={queuedFollowup} sentQuestion={sentQuestion}
+        questionInputRef={questionInputRef} quickCheckOpen={quickCheckOpen} busy={busy} streaming={streaming}
+        attachedMedia={Boolean(attachedMedia)} uploadingImage={uploadingImage}
+        run={run} applyTemplate={applyTemplate} submitQuestion={submitQuestion} handleUploadImage={handleUploadImage}
+        stopAndAskNow={stopAndAskNow} stop={stop}
+        jump={((streaming && hasPreview && showJumpLatest) || (unread?.turnId && !inQuizState)) && (
+          <button type="button" className="tb-jump-latest nw-swap-in" data-testid="stream-jump-latest" onClick={jumpToLatest}>
+            <ArrowDown size={14} />{unread ? (zh ? '查看新讲解' : 'Read new reply') : (zh ? '查看最新' : 'Jump to latest')}
+          </button>
         )}
-      </AnimatePresence>
-
-      {/* Composer header: focus trigger + clean inline actions (NO mode switches!) (#66) */}
-      <div className="tb-composer-head">
-        <button
-          type="button"
-          className="study-quiet tb-composer-focus"
-          data-testid="live-ask"
-          onClick={() => questionInputRef.current?.focus({ preventScroll: true })}
-        >
-          <MessageCircle size={14} />
-          {quickCheckOpen
-            ? (zh ? '追问这道题' : 'Ask about this question')
-            : (zh ? '向老师随时提问' : 'Ask the teacher')}
-        </button>
-        {!quickCheckOpen && (
-          <div className="tb-prism-chips" role="group" aria-label={zh ? '快捷操作' : 'Quick actions'}>
-            <button type="button" className="tb-prism-chip" data-testid="live-simplify" disabled={busy} onClick={() => void run('simplify')}>
-              {zh ? '换个说法' : 'Explain another way'}
-            </button>
-            <button type="button" className="tb-prism-chip" data-testid="live-example" disabled={busy} onClick={() => void run('example')}>
-              {zh ? '举个例子' : 'Show an example'}
-            </button>
-            <button type="button" className="tb-prism-chip" data-testid="live-expand" disabled={busy} onClick={() => void run('expand')}>
-              {zh ? '展开细讲' : 'Explain in depth'}
-            </button>
-            <button
-              type="button"
-              className="tb-prism-chip"
-              data-testid="composer-slash-btn"
-              onClick={() => {
-                setSlashDismissed(false);
-                setSlashForceOpen((v) => !v);
-                questionInputRef.current?.focus();
-              }}
-            >
-              <Slash size={12} />{zh ? '指令' : 'Commands'}
-            </button>
+        queue={queuedFollowup && (
+          <div className="nw-queued-pill nw-swap-in" data-testid="live-queued-pill" role="status">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Loader2 size={14} className="animate-spin text-[var(--accent)] shrink-0" />
+              <span className="truncate">
+                <strong>{zh ? '已排队下一问：' : 'Queued next: '}</strong>
+                {queuedFollowup.message}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                className="study-quiet"
+                data-testid="queued-undo-btn"
+                onClick={() => void undoQueuedFollowup()}
+              >
+                <Undo2 size={13} />{zh ? '撤回' : 'Undo'}
+              </button>
+              <button
+                type="button"
+                className="study-secondary"
+                data-testid="queued-stop-and-ask-btn"
+                onClick={() => void stopAndAskNow()}
+              >
+                <Square size={12} />{zh ? '停止并改问' : 'Stop & ask now'}
+              </button>
+            </div>
           </div>
         )}
-      </div>
-
-      {/* Attached Quote Chip & Image Chip (`.nw-composer-chips`) (#47, #14) */}
-      <div className="nw-composer-chips">
-        {composerSelection && (
-          <div className="nw-quote-chip" data-testid="composer-quote-chip">
-            <MessageSquareQuote size={14} className="text-[var(--accent)] shrink-0" />
-            <span title={composerSelection.quote}>
-              <strong>{formatSelectionLabel(composerSelection, lang)}</strong> · “{composerSelection.quote}”
-            </span>
-            <button
-              type="button"
-              aria-label={zh ? '移除引用' : 'Remove quote'}
-              className="shrink-0 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
-              onClick={() => { setComposerSelection(null); setParentTurnId(undefined); }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
-
-        {attachedMedia && (
-          <div className="nw-image-chip" data-testid="composer-image-chip">
-            <img src={getMediaUrl(course, attachedMedia.id)} alt={zh ? '待解题图片' : 'Attached image'} />
-            <span>{zh ? `识图解题 (${attachedMedia.width}×${attachedMedia.height})` : `Image (${attachedMedia.width}×${attachedMedia.height})`}</span>
-            <label className="inline-flex items-center gap-1 text-[11px] text-[var(--mute)] cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={diagnoseImage}
-                onChange={(e) => setDiagnoseImage(e.target.checked)}
-              />
-              <span>{zh ? '查手写' : 'Check steps'}</span>
-            </label>
-            <button
-              type="button"
-              aria-label={zh ? '移除图片' : 'Remove image'}
-              className="shrink-0 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
-              onClick={() => { setAttachedMedia(null); setDiagnoseImage(false); }}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Main Composer Form with IME protection (#51) & Streaming Queue (#48) */}
-      <form
-        className="tb-ask-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleComposerSubmit();
-        }}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void handleUploadImage(file);
-            e.currentTarget.value = '';
-          }}
-        />
-        <button
-          type="button"
-          className="study-icon shrink-0"
-          data-testid="composer-image-attach"
-          disabled={uploadingImage}
-          title={zh ? '上传或粘贴题目截图（PNG/JPEG）' : 'Attach screenshot (PNG/JPEG)'}
-          aria-label={zh ? '附加图片识图解题' : 'Attach image'}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {uploadingImage ? <Loader2 size={16} className="animate-spin" /> : <ImagePlus size={17} />}
-        </button>
-
-        <textarea
-          ref={questionInputRef}
-          rows={2}
-          className="nw-composer-input"
-          value={askDraft.text}
-          aria-label={zh ? '向老师提问' : 'Ask the teacher'}
-          data-testid="live-question-input"
-          placeholder={
-            attachedMedia
-              ? (zh ? '可补充要求，例如「检查第 2 步」，Enter 识图解题…' : 'Optional note for this image, Enter to solve…')
-              : streaming
-                ? (zh ? '老师正在回答，现在输入按 Enter 可加入下一条队列…' : 'Streaming… type and press Enter to queue next question…')
-                : (zh ? '直接问卡住的地方，输入 / 使用指令，或粘贴截图…（Enter 发送，Shift+Enter 换行）' : 'Ask where you are stuck, type / for commands, or paste a screenshot…')
-          }
-          onPaste={(e) => {
-            const item = Array.from(e.clipboardData?.items ?? []).find(
-              (it) => it.type === 'image/png' || it.type === 'image/jpeg',
-            );
-            const file = item?.getAsFile();
-            if (file) {
-              e.preventDefault();
-              void handleUploadImage(file);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (slashOpen) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSlashIndex((i) => (i + 1) % slashMatches.length);
-                return;
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
-                return;
-              }
-              if (isSafeEscapeKey(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                setSlashForceOpen(false);
-                setSlashDismissed(true);
-                return;
-              }
-              if (isComposerEnterKey(e, false)) {
-                e.preventDefault();
-                applySlashTemplate(slashMatches[slashIndex]);
-                return;
-              }
-            }
-            if (isComposerEnterKey(e, false)) {
-              e.preventDefault();
-              void handleComposerSubmit();
-            }
-          }}
-          onChange={(e) => {
-            setSlashDismissed(false);
-            askDraft.setText(e.target.value, e.target.selectionStart ?? e.target.value.length);
-            if (!e.target.value.trimStart().startsWith('/')) setSlashForceOpen(false);
-          }}
-        />
-
-        <div className="tb-ask-actions flex items-center gap-1.5">
-          {streaming ? (
-            <>
-              {askDraft.text.trim() && !attachedMedia && !queuedFollowup && (
-                <button
-                  type="submit"
-                  className="study-secondary"
-                  data-testid="live-queue-send"
-                >
-                  <Send size={13} />{zh ? '排队' : 'Queue'}
-                </button>
-              )}
-              {askDraft.text.trim() && !attachedMedia && (
+        chips={(
+          <div className="nw-composer-chips">
+            {composerSelection && (
+              <div className="nw-quote-chip nw-swap-in" data-testid="composer-quote-chip">
+                <MessageSquareQuote size={14} className="text-[var(--accent)] shrink-0" />
+                <span title={composerSelection.quote}>
+                  <strong>{formatSelectionLabel(composerSelection, lang)}</strong> · “{composerSelection.quote}”
+                </span>
                 <button
                   type="button"
-                  className="study-secondary"
-                  data-testid="live-stop-and-ask"
-                  onClick={() => void stopAndAskNow(askDraft.text)}
+                  aria-label={zh ? '移除引用' : 'Remove quote'}
+                  className="shrink-0 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
+                  onClick={() => { setComposerSelection(null); setParentTurnId(undefined); }}
                 >
-                  {zh ? '停止并改问' : 'Stop & ask'}
+                  <X size={13} />
                 </button>
-              )}
-              <button type="button" className="tb-stop-btn" data-testid="live-stop" onClick={() => void stop()}>
-                <Square size={13} />{zh ? '停止' : 'Stop'}
-              </button>
-            </>
-          ) : (
-            <button
-              type="submit"
-              className="study-primary tb-send-btn"
-              disabled={busy || (!askDraft.text.trim() && !attachedMedia)}
-              data-testid="live-question-send"
-            >
-              <Send size={14} />{attachedMedia ? (zh ? '识图解题' : 'Solve image') : (zh ? '提问' : 'Ask')}
-            </button>
-          )}
-        </div>
-      </form>
+              </div>
+            )}
+
+            {attachedMedia && (
+              <div className="nw-image-chip nw-swap-in" data-testid="composer-image-chip">
+                <img src={getMediaUrl(course, attachedMedia.id)} alt={zh ? '待解题图片' : 'Attached image'} />
+                <span>{zh ? `识图解题 (${attachedMedia.width}×${attachedMedia.height})` : `Image (${attachedMedia.width}×${attachedMedia.height})`}</span>
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--mute)] cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={diagnoseImage}
+                    onChange={(e) => setDiagnoseImage(e.target.checked)}
+                  />
+                  <span>{zh ? '查手写' : 'Check steps'}</span>
+                </label>
+                <button
+                  type="button"
+                  aria-label={zh ? '移除图片' : 'Remove image'}
+                  className="shrink-0 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
+                  onClick={() => { setAttachedMedia(null); setDiagnoseImage(false); }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      />
 
       {/* Composer footer: actual next-turn model/destination pill (#52, #100) + streaming status */}
       <div className="nw-composer-footer">
@@ -2134,7 +2291,7 @@ export function LiveClassroom({
             {routeChanged && <strong>· {zh ? '路线已变更，点此确认' : 'Route changed'}</strong>}
           </button>
 
-          {askDraft.conflict && (
+          {questionConflict && (
             <span className="text-xs text-[var(--warn)]" role="status">
               {zh ? '检测到更新草稿版本，已保留你的当前输入。' : 'Synced newer draft revision without losing your edit.'}
             </span>
@@ -2151,12 +2308,14 @@ export function LiveClassroom({
                 <span className="nw-aperture-iris" />
               </span>
               <span className="truncate" title={thinkingLabel}>{thinkingLabel}</span>
-              {elapsedLabel && <span className="shrink-0">{elapsedLabel}</span>}
-              {elapsedSec >= 20 && !jobNotice && (
-                <span className="tb-thinking-slow">
-                  {zh ? ' · 响应较慢，可随时点「停止」取消' : ' · Taking longer than usual, click Stop anytime'}
-                </span>
-              )}
+              <Slot store={elapsed}>{seconds => <>
+                {seconds > 0 && <span className="shrink-0 tabular-nums">{elapsedLabel(seconds)}</span>}
+                {seconds >= 20 && !hasPreview && !active.current?.stopping && !active.current?.committing && (
+                  <span className="tb-thinking-slow">
+                    {zh ? ' · 响应较慢，可随时点「停止」取消' : ' · Taking longer than usual, click Stop anytime'}
+                  </span>
+                )}
+              </>}</Slot>
             </span>
           ) : (!textRouteSig || localOnly) ? (
             <small className="study-caption">
@@ -2173,33 +2332,77 @@ export function LiveClassroom({
     </section>
   );
 
-  const renderStreamPreview = (withStandaloneBar: boolean) => {
-    if (!streaming) return null;
-    if (!withStandaloneBar && !preview.trim()) return null;
-    return (
-      <section className="tb-stream study-prose" data-testid="live-stream">
-        {withStandaloneBar && (
-          <div className="tb-stream-bar">
-            <span className="study-caption" role="status" data-testid="live-thinking-status">
-              <span className="nw-aperture nw-aperture--sm" data-state="active" aria-hidden="true">
-                <span className="nw-aperture-halo" />
-                <span className="nw-aperture-ring" />
-                <span className="nw-aperture-core" />
-                <span className="nw-aperture-iris" />
+  const streamPreview = streaming && (
+    <>
+      {sentQuestion?.message && (
+        <article className="nw-turn" data-role="student" data-testid="live-pending-question">
+          <header className="nw-turn-head"><strong>{zh ? '你' : 'You'}</strong></header>
+          <div className="nw-turn-body whitespace-pre-wrap break-words">{sentQuestion.message}</div>
+        </article>
+      )}
+      <StreamPreview preview={preview} pages={pages} onOpenPage={openSourceGuarded} lang={lang}
+        streamEndRef={streamEndRef} onPaint={onPreviewPaint}>
+          {Boolean(recall) && (
+            <div className="tb-stream-bar">
+              <span className="study-caption" role="status" data-testid="live-thinking-status">
+                <span className="nw-aperture nw-aperture--sm" data-state="active" aria-hidden="true">
+                  <span className="nw-aperture-halo" />
+                  <span className="nw-aperture-ring" />
+                  <span className="nw-aperture-core" />
+                  <span className="nw-aperture-iris" />
+                </span>
+                {thinkingLabel}<Slot store={elapsed}>{seconds => seconds > 0 ? ` · ${elapsedLabel(seconds)}` : ''}</Slot>
               </span>
-              {thinkingLabel}{elapsedLabel ? ` · ${elapsedLabel}` : ''}
-            </span>
-            <button type="button" className="study-quiet tb-stop-btn" data-testid="live-stop" onClick={() => void stop()}>
-              <Square size={13} />{zh ? '停止' : 'Stop'}
-            </button>
-          </div>
-        )}
-        <StreamMarkdown streaming content={preview} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
-        <div ref={streamEndRef} className="h-px" aria-hidden />
-      </section>
-    );
-  };
-  const streamPreview = renderStreamPreview(false);
+              <button type="button" className="study-quiet tb-stop-btn" data-testid="live-stop" onClick={() => void stop()}>
+                <Square size={13} />{zh ? '停止' : 'Stop'}
+              </button>
+            </div>
+          )}
+      </StreamPreview>
+    </>
+  );
+
+  const toggleTurn = useCallback((key: string) => {
+    setCollapsedTurns(prev => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+  const threadBody = useMemo(() => (
+    <div className="nw-studio-thread tb-board" data-testid="live-transcript" ref={threadContainerRef}>
+      {hasVisibleSourceChanges && (
+        <div className="nw-turn" data-role="system" data-testid="source-changes-notice">
+          {zh
+            ? `本课资料已更新（新增 ${sourceChanges.added_file_ids.length} 份、移除 ${sourceChanges.removed_file_ids.length} 份）。后续追问自动检索最新课件，旧引用保留原版锚点。`
+            : `Course materials updated (+${sourceChanges.added_file_ids.length} / -${sourceChanges.removed_file_ids.length}). New questions search current files; earlier citations stay versioned.`}
+        </div>
+      )}
+
+      {timeline.map(item => (
+        <HistoryRow key={item.renderKey} item={item} lang={lang} course={course} effectiveScopeId={effectiveScopeId}
+          pages={pages} hintTier={tutor.session.hint_tier}
+          isCollapsed={Boolean(collapsedTurns[item.renderKey])} onToggle={toggleTurn}
+          saveState={item.meta.solution_id ? saveStates[item.meta.solution_id] : undefined}
+          setLightbox={setLightbox} handleSaveImageCard={handleSaveImageCard} openSourceGuarded={openSourceGuarded}
+          openVerifiedCitation={openVerifiedCitation} openManifestLocator={openManifestLocator} />
+      ))}
+
+      {/* Deduplicated, collapsible & file-grouped section sources footer */}
+      {live.sources.length > 0 && (
+        <footer className="tb-citations" data-testid="live-sources">
+          <CitationPillGroup
+            course={course}
+            scopeId={effectiveScopeId}
+            citations={live.sources}
+            label={zh ? '本节原页出处' : 'Section sources'}
+            lang={lang}
+            testId="live-sources-group"
+            onVerifiedOpen={openVerifiedCitation}
+            onLegacyOpen={openSourceGuarded}
+          />
+        </footer>
+      )}
+    </div>
+  ), [timeline, lang, zh, course, effectiveScopeId, pages, tutor.session.hint_tier, collapsedTurns,
+    toggleTurn, saveStates, handleSaveImageCard, openSourceGuarded, openVerifiedCitation,
+    openManifestLocator, live.sources, hasVisibleSourceChanges, sourceChanges]);
 
   // Quick Mistake Recall stage before teaching
   if (recall) {
@@ -2268,40 +2471,10 @@ export function LiveClassroom({
             </button>
           </div>
         </section>
-        {renderStreamPreview(true)}
+        {streamPreview}
       </div>
     );
   }
-
-  const threadBody = (
-    <div className="nw-studio-thread tb-board" data-testid="live-transcript" ref={threadContainerRef}>
-      {hasVisibleSourceChanges && (
-        <div className="nw-turn" data-role="system" data-testid="source-changes-notice">
-          {zh
-            ? `本课资料已更新（新增 ${sourceChanges.added_file_ids.length} 份、移除 ${sourceChanges.removed_file_ids.length} 份）。后续追问自动检索最新课件，旧引用保留原版锚点。`
-            : `Course materials updated (+${sourceChanges.added_file_ids.length} / -${sourceChanges.removed_file_ids.length}). New questions search current files; earlier citations stay versioned.`}
-        </div>
-      )}
-
-      {timeline.map(renderTimelineTurn)}
-
-      {/* Deduplicated, collapsible & file-grouped section sources footer */}
-      {live.sources.length > 0 && (
-        <footer className="tb-citations" data-testid="live-sources">
-          <CitationPillGroup
-            course={course}
-            scopeId={effectiveScopeId}
-            citations={live.sources}
-            label={zh ? '本节原页出处' : 'Section sources'}
-            lang={lang}
-            testId="live-sources-group"
-            onVerifiedOpen={openVerifiedCitation}
-            onLegacyOpen={openSourceGuarded}
-          />
-        </footer>
-      )}
-    </div>
-  );
 
   return (
     <CitationScope course={course} onOpenPage={openSourceGuarded}>
@@ -2309,13 +2482,13 @@ export function LiveClassroom({
         className="live-class tb-article"
         data-testid="live-class"
         data-state-c={inQuizState || undefined}
-        data-keep-desktop={inQuizState || Boolean(askDraft.text.trim()) || busy || Boolean(interrupted) || Boolean(queuedFollowup) || undefined}
+        data-keep-desktop={inQuizState || hasQuestion || busy || Boolean(interrupted) || Boolean(queuedFollowup) || undefined}
       >
         {/* Floating selection-to-quote pill inside thread (#47) */}
         {floatingQuote && (
           <button
             type="button"
-            className="nw-selection-pill"
+            className="nw-selection-pill nw-swap-in"
             data-testid="thread-selection-quote-pill"
             style={{ top: `${floatingQuote.top}px`, left: `${floatingQuote.left}px` }}
             onMouseDown={(e) => {
@@ -2418,7 +2591,7 @@ export function LiveClassroom({
               )}
             </div>
           </div>
-          <h2 className="tb-section-title">{sectionHeading}</h2>
+          <h2 ref={sectionTitle} className="tb-section-title">{sectionHeading}</h2>
           <div className="live-track" aria-hidden>
             {sections.map((name, i) => (
               <span
@@ -2516,7 +2689,7 @@ export function LiveClassroom({
 
         {/* Inline Closed-Book Retest Card (`.nw-card.nw-exercise-card`) — strictly via `retest_submit` */}
         {activeRetest && (
-          <section className="nw-card nw-exercise-card tb-quiz-stage study-prose" data-testid="verification-stage">
+          <section className="nw-card nw-exercise-card tb-quiz-stage study-prose nw-swap-in" data-testid="verification-stage">
             <header className="nw-exercise-head">
               <div className="flex flex-wrap items-center gap-2">
                 <h3>{zh ? '闭卷独立核验' : 'Closed-book verification'}</h3>
@@ -2651,7 +2824,7 @@ export function LiveClassroom({
 
         {/* Inline Verification Feedback (trusts ONLY verification.verified_mastery) */}
         {verifyResult && !activeRetest && (
-          <section className="nw-card tb-verify-feedback" data-outcome={verifyResult.outcome} data-testid="verification-feedback" role="status">
+          <section className="nw-card tb-verify-feedback nw-swap-in" data-outcome={verifyResult.outcome} data-testid="verification-feedback" role="status">
             <div className="study-between">
               <strong className="tb-check-outcome">
                 <span className="nw-coach-avatar" data-pose={isVerifiedMasteryResult(verifyResult) ? 'cheer' : 'thinking'} aria-hidden />
@@ -2775,7 +2948,7 @@ export function LiveClassroom({
         {/* Inline Exercise Card inside thread (`.nw-card.nw-exercise-card`) */}
         {!activeRetest && (quickCheckOpen ? (
           <section
-            className="nw-card nw-exercise-card live-check tb-quiz-stage study-prose"
+            className="nw-card nw-exercise-card live-check tb-quiz-stage study-prose nw-swap-in"
             key={`question:${checkKey}`}
             data-check-id={checkKey}
             data-testid="live-check"
@@ -2951,7 +3124,7 @@ export function LiveClassroom({
             {!busy && assessment}
           </section>
         ) : !busy && phase !== 'check' && (
-          <div className="nw-card live-finish" data-testid="live-result" data-assisted={usedAssistance || needsRemediation || undefined}>
+          <div className="nw-card live-finish nw-swap-in" data-testid="live-result" data-assisted={usedAssistance || needsRemediation || undefined}>
             {phase !== 'listened' && assessment}
             <div className="study-between">
               <div className="tb-finish-summary">

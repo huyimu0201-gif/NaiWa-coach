@@ -114,7 +114,7 @@ def _verify(path):
             raise ValueError("Invalid daily backup")
 
 
-def _publish(db, target):
+def _publish(db, target, *, defer_day=None):
     if db.in_transaction:
         raise ValueError("Backup requires a free connection")
     with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
@@ -123,6 +123,7 @@ def _publish(db, target):
         with closing(sqlite3.connect(staging)) as dest:
             db.backup(dest)
             dest.execute("PRAGMA journal_mode=DELETE")
+            checked = _signature(staging) if defer_day else None
             if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Invalid checkpoint")
         try:
@@ -134,21 +135,49 @@ def _publish(db, target):
             # Another process published the same day's snapshot first.
             if not target.is_file() or target.is_symlink():
                 raise
+        else:
+            # Only our own checked file may be reopened asynchronously.
+            # A concurrent winner or replacement must be verified here.
+            if (checked and checked[1] and not target.is_symlink()
+                    and _signature(target) == checked and date.today() == defer_day):
+                return True
         # Verify the actual published path, including the concurrent winner.
         _verify(target)
+        return False
     finally:
         staging.unlink(missing_ok=True)
 
 
-def daily_backup(db, data, today, *, force=False):
+def abandon_check(data, pending):
+    """Let the next connection retry if the worker never obtained its handle."""
+    with _locks[hash(data) % len(_locks)]:
+        if _states.get(data) is pending:
+            _states.pop(data)
+
+
+def _remember(data, state):
+    if data not in _states and len(_states) >= 512:
+        for key, value in list(_states.items()):
+            if not value.get("checking"):
+                _states.pop(key, None)
+                break
+    _states[data] = state
+
+
+def daily_backup(db, data, today, *, force=False, defer=None, pending=None):
     """Fail visibly and retry later, without blocking study on a disk error."""
     data = Path(data).resolve()
     lock = _locks[hash(data) % len(_locks)]
-    if not lock.acquire(blocking=force):
-        return False
-    try:
-        if not force and not due(data, today):
-            return _states[data]["error_code"] is None
+    # If today's file is missing, no concurrent opener may publish a study
+    # write ahead of the first recovery point. During background verification
+    # due() is false, so ordinary readers don't need to take this lock at all.
+    with lock:
+        if pending is not None:
+            if _states.get(data) is not pending:
+                return False
+        elif not force and not due(data, today):
+            state = _states[data]
+            return state["error_code"] is None and not state.get("checking")
         now = datetime.now(UTC)
         error = None
         signature = None
@@ -157,10 +186,26 @@ def daily_backup(db, data, today, *, force=False):
                 raise ValueError("Backup requires a free connection")
             folder = _folder(data)
             target = _daily_target(folder, today)
-            if target.exists():
+            can_defer = defer is not None and not force and pending is None and today == date.today()
+            if not target.exists():
+                if pending is not None:
+                    raise ValueError("Missing daily backup")
+                # Keep first-run setup synchronous for an empty library. For
+                # existing courses, finish the copy and check before opening.
+                defer_day = (
+                    today if can_defer and db.execute("SELECT 1 FROM courses LIMIT 1").fetchone()
+                    else None
+                )
+                queued = _publish(db, target, defer_day=defer_day)
+            elif can_defer and not target.is_symlink() and target.is_file():
+                queued = True
+            else:
+                queued = False
                 before = _signature(target)
                 try:
                     _verify(target)
+                    if _signature(target) != before:
+                        raise ValueError("Checkpoint changed during verification")
                 except (ValueError, sqlite3.DatabaseError) as exc:
                     # An automatic check must not move user files. Reserve
                     # quarantine for an explicit retry and a damaged archive.
@@ -170,8 +215,14 @@ def daily_backup(db, data, today, *, force=False):
                 if force:
                     target = folder / f"study-{today}-retry-{secrets.token_hex(8)}.sqlite"
                     _publish(db, target)
-            else:
-                _publish(db, target)
+            if queued:
+                state = dict(
+                    day=today, checking=True, error_code=None,
+                    last_attempt_at=now.isoformat(), retry=float("inf"),
+                )
+                _remember(data, state)
+                defer(state)
+                return False
             signature = _signature(target)
             for path, day, _ in _entries(folder):
                 if day <= today - RETENTION:
@@ -190,18 +241,14 @@ def daily_backup(db, data, today, *, force=False):
             _log.warning(
                 "NaiWa Coach daily backup failed (%s). Retrying in 60s.", error
             )
-        if len(_states) >= 512:
-            _states.pop(next(iter(_states)))
-        _states[data] = dict(
+        _remember(data, dict(
             day=today,
             last_attempt_at=now.isoformat(),
             signature=signature,
             error_code=error,
             retry=monotonic() + 60 if error else float("inf"),
-        )
+        ))
         return error is None
-    finally:
-        lock.release()
 
 
 def _list(data, today):
@@ -220,6 +267,7 @@ def health(data, today=None):
     data = Path(data).resolve()
     today = today or date.today()
     state = _states.get(data, {})
+    checking = state.get("checking", False)
     error = state.get("error_code")
     try:
         items = _list(data, today)
@@ -227,7 +275,7 @@ def health(data, today=None):
         items = []
         error = error or type(exc).__name__
     daily = [row for row in items if row["kind"] == "daily" and row["bytes"] > 0]
-    if not error:
+    if not error and not checking:
         try:
             target = _daily_target(data / "backups", today)
             if not any(row["day"] == today.isoformat() for row in daily):
@@ -236,10 +284,11 @@ def health(data, today=None):
                 _verify(target)
         except (OSError, sqlite3.Error, ValueError):
             error = "invalid_daily"
-        if error and state:
+        if error and state and _states.get(data) is state:
             _states[data] = dict(state, error_code=error, retry=monotonic())
     return dict(
-        healthy=not error,
+        healthy=not error and not checking,
+        checking=checking,
         error_code=error,
         retention_days=RETENTION.days,
         last_attempt_at=state.get("last_attempt_at"),

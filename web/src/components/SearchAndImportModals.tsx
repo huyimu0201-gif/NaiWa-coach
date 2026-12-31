@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useIsPresent } from 'motion/react';
 import { Copy, X } from 'lucide-react';
 import type { CourseInfo, IngestStats, Lang, PaperSplitResult, SettingsConfig } from '@/lib/types';
 import type { MaterialSelection, StartStudy } from '@/lib/materialSelection';
@@ -16,10 +17,7 @@ import { NaiwaPackageImport } from './CourseHealthAndPackage';
 export type ImportDrawerTab = 'import' | 'folders' | 'papers' | 'snapshot' | 'naiwa';
 type Report = { course: string; stats: IngestStats & PaperSplitResult };
 
-export function ImportDrawer({
-  open, onClose, course, hasCourses, courses, courseNames, settings, initialTab = 'import',
-  onImported, onLibraryRestored, onRunIndexJob, onTiersChanged, onStartStudy, selection, lang,
-}: {
+type ImportDrawerProps = {
   open: boolean;
   onClose: () => void;
   course: string;
@@ -35,13 +33,38 @@ export function ImportDrawer({
   onRunIndexJob: MaterialProps['onRun'];
   onTiersChanged?: () => void;
   lang: Lang;
+};
+
+export function ImportDrawer({ open, onClose, ...props }: ImportDrawerProps) {
+  const [restoring, setRestoring] = useState(false);
+  const [session, setSession] = useState(0);
+  // Reversing an exit reuses the moving drawer, never the previous file selection.
+  useLayoutEffect(() => {
+    if (!open) setSession(id => id + 1);
+  }, [open]);
+  const close = () => { if (!restoring) onClose(); };
+  return (
+    <VaulDrawerShell open={open} onClose={close} overlayId="import-drawer" testId="import-drawer"
+      maxWidthClass="max-w-[660px]" panelClassName="nw-form">
+      <ImportForm key={session} {...props} onClose={close} restoring={restoring} setRestoring={setRestoring} />
+    </VaulDrawerShell>
+  );
+}
+
+function ImportForm({
+  onClose: close, course, hasCourses, courses, courseNames, settings, initialTab = 'import',
+  onImported, onLibraryRestored, onRunIndexJob, onTiersChanged, onStartStudy, selection, lang,
+  restoring, setRestoring,
+}: Omit<ImportDrawerProps, 'open'> & {
+  restoring: boolean;
+  setRestoring: (restoring: boolean) => void;
 }) {
+  const open = useIsPresent();
   const zh = lang === 'zh';
   const hasTarget = hasCourses && courseNames.includes(course);
   const [appendTo, setAppendTo] = useState(selection?.appendTo);
   const [tab, setTab] = useState<ImportDrawerTab>(initialTab);
   const [busy, setBusy] = useState(false);
-  const [restoring, setRestoring] = useState(false);
   const [reports, setReports] = useState<Report[]>([]);
   const [error, setError] = useState('');
   const [prepared, setPrepared] = useState<string | null>(null);
@@ -109,7 +132,6 @@ export function ImportDrawer({
           {!!items?.length && <SplitItems items={items} lang={lang} />}
         </div>;
       });
-  const close = () => { if (!restoring) onClose(); };
   const showGoals = !!prepared && !!onStartStudy && active === 'import' && !busy && !error;
   const output = (
     <div className="nw-form-config nw-form-report" ref={resultRef} tabIndex={-1}>
@@ -133,8 +155,6 @@ export function ImportDrawer({
     </div>
   );
   return (
-    <VaulDrawerShell open={open} onClose={close} overlayId="import-drawer" testId="import-drawer"
-      maxWidthClass="max-w-[660px]" panelClassName="nw-form">
       <Panel<ImportDrawerTab> name="import" title={active !== 'import' || showGoals ? (zh ? '课程资料' : 'Course materials')
           : appendTo ? (zh ? '追加课程资料' : 'Append materials') : (zh ? '新建课程' : 'New course')} lang={lang}
         tabs={[
@@ -152,7 +172,7 @@ export function ImportDrawer({
           content: <>
             {active === 'import' && output}
             <div hidden={showGoals}>
-              <MaterialIntake {...common} active={active === 'import' && !showGoals} courseNames={courseNames} courses={courses}
+              <MaterialIntake {...common} active={open && active === 'import' && !showGoals} courseNames={courseNames} courses={courses}
                 selection={selection} onIntentChange={setAppendTo} onReady={setPrepared} onClose={close} />
             </div>
           </>,
@@ -170,7 +190,6 @@ export function ImportDrawer({
           </section>
         )}
       </Panel>
-    </VaulDrawerShell>
   );
 }
 

@@ -140,7 +140,7 @@ def overview(db, args):
     )
 
 
-def dashboard(db, course, cram_24h_mode=False, *, timezone=None):
+def dashboard(db, course, cram_24h_mode=False, *, timezone=None, validate=None):
     if type(cram_24h_mode) is not bool:
         raise ValueError("Expected boolean cram_24h_mode")
     zone = mastery.user_zone(timezone)
@@ -150,13 +150,30 @@ def dashboard(db, course, cram_24h_mode=False, *, timezone=None):
     flags = _window(db, course, now, cram_24h_mode, zone) + (int(now.timestamp()) // 60,)
     result = course_cache.snapshot(
         db, course, "dashboard", flags,
-        lambda: _dashboard(db, course, now, cram_24h_mode, zone),
+        lambda: _dashboard(db, course, now, cram_24h_mode, zone), validate=validate,
     )
+    if result is None:
+        return None
     exam = result["active_exam"]
     if exam:
         deadline = datetime.fromisoformat(exam["deadline"])
         exam["remaining_seconds"] = max(0, ceil((deadline - now).total_seconds()))
     return result
+
+
+def saved_resume(db, course):
+    row = db.execute(
+        """SELECT r.kind,r.target_id,r.updated_at,c.id concept_id
+           FROM study_resume r
+           LEFT JOIN tutor_sessions t ON r.kind='tutor' AND t.id=r.target_id AND t.course=r.course
+           LEFT JOIN concepts c ON c.id=t.concept_id AND c.course=t.course AND c.active
+           WHERE r.course=? AND (r.kind!='tutor' OR c.id IS NOT NULL)""",
+        (course,),
+    ).fetchone()
+    if row:
+        return dict(row) if row["kind"] == "tutor" else {
+            k: row[k] for k in ("kind", "target_id", "updated_at")
+        }
 
 
 def _dashboard(db, course, now, cram_24h_mode, zone):
@@ -218,21 +235,12 @@ def _dashboard(db, course, now, cram_24h_mode, zone):
             ):
                 versioned[cid].update(scope_id=scope, card_version=version)
         weak = srs._radar(db, course)["weak_points"][:5]
-        last = db.execute(
-            """SELECT kind,target_id,updated_at FROM study_resume WHERE course=?
-               AND (kind!='tutor' OR EXISTS (
-                 SELECT 1 FROM tutor_sessions t JOIN concepts c ON c.id=t.concept_id
-                 WHERE t.id=study_resume.target_id AND t.course=study_resume.course
-                   AND c.course=t.course AND c.active))""",
-            (course,),
-        ).fetchone()
-        if last:
-            resume = dict(last)
-        elif row["current"]:
+        resume = saved_resume(db, course)
+        if not resume and row["current"]:
             resume = dict(kind="practice", target_id=row["current"], updated_at=None)
-        else:
+        elif not resume:
             session = db.execute(
-                """SELECT 'tutor' kind,t.id target_id,t.updated_at FROM tutor_sessions t
+                """SELECT 'tutor' kind,t.id target_id,t.updated_at,t.concept_id FROM tutor_sessions t
                    JOIN concepts c ON c.id=t.concept_id AND c.course=t.course AND c.active
                    WHERE t.course=? ORDER BY t.updated_at DESC,t.id DESC LIMIT 1""",
                 (course,),

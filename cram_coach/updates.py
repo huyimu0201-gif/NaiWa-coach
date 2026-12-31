@@ -13,10 +13,11 @@ _LIMIT = 128 * 1024
 
 
 def _version(tag):
-    # Official releases use numeric tags, optionally prefixed with v.
-    if not isinstance(tag, str) or not re.fullmatch(
-        r"[vV]?[0-9]{1,9}(?:\.[0-9]{1,9}){0,2}", tag
-    ):
+    if not isinstance(tag, str):
+        raise ValueError("Invalid release tag")
+    # Prism releases use the same numeric version as the desktop executable.
+    tag = tag.removesuffix("-prism")
+    if not re.fullmatch(r"[vV]?[0-9]{1,9}(?:\.[0-9]{1,9}){0,2}", tag):
         raise ValueError("Invalid release tag")
     parts = tuple(map(int, tag.lstrip("vV").split(".")))
     return parts + (0,) * (3 - len(parts))

@@ -6,8 +6,8 @@ import {
   Sparkles, Target, X, type LucideIcon,
 } from 'lucide-react';
 import { apiPost } from '@/lib/api';
-import { useOverlayLayer } from '@/lib/overlayStack';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { AnimatePresence } from 'motion/react';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import { playSound } from '@/lib/prismSound';
 import { isImeComposing } from '@/lib/tutorStudio';
 import type { CourseInfo, CourseInfoSummary, Lang, LensMeta, MainView, OutlineResponse, SearchHit } from '@/lib/types';
@@ -63,10 +63,7 @@ const views = [
 export function CommandPalette(p: CommandPaletteProps) {
   const { open, onClose, course, courses, courseLocked, lang, externalEmbedding } = p;
   const zh = lang === 'zh';
-  const dialog = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  useDialogFocus(dialog, open);
-  const { zClass } = useOverlayLayer('command-palette', 'command-palette', open, onClose);
   const [query, setQuery] = useState('');
   const [all, setAll] = useState(true);
   const [consent, setConsent] = useState('');
@@ -91,6 +88,13 @@ export function CommandPalette(p: CommandPaletteProps) {
   const anchorOffset = anchorPage.course === course ? anchorPage.offset : 0;
   const anchors = index?.course === course ? index.rows : [];
   const browse = open && !!course && !courseLocked && !commandsOnly && !q;
+  useEffect(() => {
+    if (open) return;
+    setQuery('');
+    setConsent('');
+    setComposing(false);
+    setAll(true);
+  }, [open]);
   useEffect(() => {
     setLimits({});
     setPage({ key: '', offset: 0 });
@@ -168,9 +172,9 @@ export function CommandPalette(p: CommandPaletteProps) {
         : setAnchorPage({ course, offset: visible.length }))}
     </Command.Group> : null;
   };
-  if (!open) return null;
-  return <div className={'nw-shade nw-command-shade ' + zClass} onClick={e => { if (e.currentTarget === e.target) onClose(); }}>
-    <div ref={dialog} role="dialog" aria-modal="true" aria-label={zh ? '搜索与命令' : 'Search and commands'}
+  return <AnimatePresence propagate>
+    {open && <DialogSurface overlayId="command-palette" layer="command-palette" onClose={onClose}
+      frameClassName="nw-command-shade" aria-label={zh ? '搜索与命令' : 'Search and commands'}
       data-testid="search-modal" className="nw-sheet nw-command cc-cmdk-root">
       <Command label={zh ? '搜索与命令' : 'Search and commands'} shouldFilter={false} loop
         onKeyDownCapture={event => {
@@ -236,6 +240,6 @@ export function CommandPalette(p: CommandPaletteProps) {
         <footer><span>{zh ? '↑ ↓ 移动　↵ 打开　Esc 关闭' : '↑ ↓ Move　↵ Open　Esc Close'}</span>
           <span>{zh ? '输入 > 加空格仅搜命令' : 'Type > and space for commands'}</span></footer>
       </Command>
-    </div>
-  </div>;
+    </DialogSurface>}
+  </AnimatePresence>;
 }

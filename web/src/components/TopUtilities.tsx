@@ -7,18 +7,19 @@ import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { THEME_META } from '@/lib/i18n';
 import { createFocusAudio, focusTimer, type FocusSound } from '@/lib/focusAudio';
 import { formatClock } from '@/lib/utils';
-import { usePrismPrefs } from '@/lib/prismMotion';
+import { usePopoverPresence, usePrismPrefs } from '@/lib/prismMotion';
 import type { Lang, ThemeName } from '@/lib/types';
 
 export type UtilitiesProps = {
   embedded?: boolean;
+  inert?: boolean;
   theme: ThemeName;
   lang: Lang;
   onTheme: (theme: ThemeName) => void;
   onToggleLang: () => void;
 };
 
-export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded }: UtilitiesProps) {
+export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded, inert }: UtilitiesProps) {
   const zh = lang === 'zh';
   const [prefs, update] = usePrismPrefs();
   const [compact, setCompact] = useState(() => document.documentElement.dataset.density === 'compact');
@@ -30,7 +31,7 @@ export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded }: U
     setCompact(value);
   }
   return (
-    <section className={embedded ? 'nw-form-card nw-appearance nw-appearance-inline' : 'nw-popover nw-appearance'} data-testid={embedded ? 'settings-appearance' : 'theme-popover'}>
+    <section inert={inert} className={embedded ? 'nw-form-card nw-appearance nw-appearance-inline' : 'nw-popover nw-appearance'} data-testid={embedded ? 'settings-appearance' : 'theme-popover'}>
       <h2><Palette />{zh ? '外观与偏好' : 'Appearance'}</h2>
       <div className="nw-theme-list">
         {(['alabaster', 'obsidian', 'crystal', 'warm'] as const).map(key => {
@@ -62,7 +63,7 @@ export function TopUtilities({ theme, lang, onTheme, onToggleLang, embedded }: U
       <div className="nw-pref-line">
         <button className="nw-btn quiet" data-testid="util-sound-toggle" aria-pressed={prefs.soundEnabled}
           onClick={() => update({ soundEnabled: !prefs.soundEnabled })}>
-          {prefs.soundEnabled ? <Volume2 /> : <VolumeX />}
+          {prefs.soundEnabled ? <Volume2 className="nw-state-icon" /> : <VolumeX className="nw-state-icon" />}
           {zh ? (prefs.soundEnabled ? '音效已开' : '音效已关') : (prefs.soundEnabled ? 'Sound on' : 'Muted')}
         </button>
         <button className="nw-btn quiet" data-testid="util-lang" onClick={onToggleLang}>
@@ -98,7 +99,9 @@ export function FocusControl({ lang, open, more, enabled, toggle, children }: {
   useEffect(() => {
     if (open) panel.current?.querySelector('button')?.focus({ preventScroll: true });
   }, [open]);
-  if (more) return <section className="nw-popover nw-more-pop">
+  const showMore = usePopoverPresence(more);
+  const showFocus = usePopoverPresence(open && enabled);
+  if (more || (!open && showMore && !showFocus)) return <section inert={!more} className="nw-popover nw-more-pop">
     <div className="nw-more-actions">
       {children}
       {enabled && <div className="nw-more-focus">
@@ -113,8 +116,8 @@ export function FocusControl({ lang, open, more, enabled, toggle, children }: {
       </div>}
     </div>
   </section>;
-  if (!open || !enabled) return null;
-  return <section ref={panel} className="nw-popover nw-focus" data-testid="island-focus-panel">
+  if (!showFocus || !enabled) return null;
+  return <section ref={panel} inert={!open} className="nw-popover nw-focus" data-testid="island-focus-panel">
     <h2>{zh ? '专注计时' : 'Focus timer'}</h2>
     <div className="nw-pref-line">
       <strong>{formatClock(timer.remaining)}</strong>
@@ -123,7 +126,7 @@ export function FocusControl({ lang, open, more, enabled, toggle, children }: {
       </div>
     </div>
     <div className="nw-actions">
-      <button className="nw-btn primary" data-testid={running ? 'focus-pause-btn' : 'focus-start-btn'}
+      <button className="nw-btn primary nw-time-state" data-testid={running ? 'focus-pause-btn' : 'focus-start-btn'}
         onClick={() => running ? focusTimer.pause() : timer.status === 'paused' ? focusTimer.resume() : focusTimer.start(timer.minutes)}>
         {running ? <Pause /> : <Play />}{running ? (zh ? '暂停' : 'Pause') : timer.status === 'paused' ? (zh ? '继续' : 'Resume') : (zh ? '开始' : 'Start')}
       </button>

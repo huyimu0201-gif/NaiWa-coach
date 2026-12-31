@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { usePrismPrefs } from '@/lib/prismMotion';
 import type { Lang } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui/sonner';
@@ -28,7 +26,7 @@ export interface CopyButtonProps {
 }
 
 /**
- * Tactile Copy button with spring-pop Copy -> Check icon morph and zero horizontal width jump.
+ * The spinner only replaces the copy icon if the clipboard operation takes time.
  * Both idle and copied labels occupy the same CSS grid cell so surrounding controls never shift.
  */
 export function CopyButton({
@@ -55,13 +53,17 @@ export function CopyButton({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const timerRef = useRef<number | null>(null);
-  const osReduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
-  const instant = osReduced || prefs.motion === 'off';
+  const [pending, setPending] = useState(false);
 
   useEffect(() => () => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!busy) return;
+    const delay = window.setTimeout(() => setPending(true), 120);
+    return () => window.clearTimeout(delay);
+  }, [busy]);
 
   const idleText = label ?? (zh ? '复制' : 'Copy');
   const doneText = copiedLabel ?? (zh ? '已复制' : 'Copied');
@@ -87,21 +89,20 @@ export function CopyButton({
         setCopied(false);
       }, resetMs);
     } catch {
+      setCopied(false);
       toast.error(errorMessage ?? (zh ? '复制失败，请手动选中复制' : 'Copy failed — select and copy manually'));
     } finally {
+      setPending(false);
       setBusy(false);
     }
   }
-
-  const iconTransition = instant
-    ? { duration: 0 }
-    : { type: 'spring' as const, stiffness: 520, damping: 26, mass: 0.55 };
 
   return (
     <button
       type="button"
       data-testid={testId}
       data-copied={copied ? 'true' : undefined}
+      aria-busy={busy}
       disabled={disabled || busy}
       title={title ?? (copied ? doneText : idleText)}
       aria-label={ariaLabel ?? (iconOnly ? (copied ? doneText : idleText) : undefined)}
@@ -118,48 +119,24 @@ export function CopyButton({
         )}
         aria-hidden="true"
       >
-        {busy ? (
-          <Loader2 size={iconSize} className="animate-spin" />
-        ) : (
-          <AnimatePresence initial={false}>
-            {copied ? (
-              <motion.span
-                key="check"
-                initial={instant ? { opacity: 1 } : { opacity: 0, scale: 0.45, rotate: -18 }}
-                animate={{ opacity: 1, scale: 1, rotate: 0 }}
-                exit={instant ? { opacity: 0 } : { opacity: 0, scale: 0.55 }}
-                transition={iconTransition}
-                className="col-start-1 row-start-1 inline-flex items-center justify-center text-[var(--good)]"
-              >
-                <Check size={iconSize} strokeWidth={2.4} />
-              </motion.span>
-            ) : (
-              <motion.span
-                key="copy"
-                initial={instant ? { opacity: 1 } : { opacity: 0, scale: 0.65 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={instant ? { opacity: 0 } : { opacity: 0, scale: 0.55 }}
-                transition={iconTransition}
-                className="col-start-1 row-start-1 inline-flex items-center justify-center"
-              >
-                {icon ?? <Copy size={iconSize} />}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        )}
+        <span className="nw-copy-icon" data-visible={!copied && !pending}>{icon ?? <Copy size={iconSize} />}</span>
+        <span className="nw-copy-icon text-[var(--good)]" data-visible={copied && !pending}>
+          <Check size={iconSize} strokeWidth={2.4} />
+        </span>
+        {pending && <Loader2 size={iconSize} className="animate-spin col-start-1 row-start-1" />}
       </span>
       {!iconOnly && (
         <span className="inline-grid place-items-center whitespace-nowrap">
           <span
             aria-hidden={copied}
-            className={cn('col-start-1 row-start-1 transition-opacity duration-150', copied ? 'opacity-0' : 'opacity-100')}
+            className={cn('col-start-1 row-start-1 transition-opacity duration-(--motion-quick)', copied ? 'opacity-0' : 'opacity-100')}
           >
             {idleText}
           </span>
           <span
             aria-hidden={!copied}
             className={cn(
-              'col-start-1 row-start-1 text-[var(--good)] transition-opacity duration-150',
+              'col-start-1 row-start-1 text-[var(--good)] transition-opacity duration-(--motion-quick)',
               copied ? 'opacity-100' : 'opacity-0 pointer-events-none',
             )}
           >

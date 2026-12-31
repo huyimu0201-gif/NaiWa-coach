@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Toaster } from '@/components/ui/sonner';
 import { WorkspaceProvider, useStore, useWorkspace } from '@/lib/workspaceStore';
@@ -13,41 +13,36 @@ import { isNativeDesktop, syncNativeAppearance } from '@/lib/desktop';
 import type { Lang, ThemeName } from '@/lib/types';
 
 const DesktopWorkspace = lazy(() => import('./DesktopWorkspace'));
+const loading = <div className="nw-loading" role="status">NaiWa Coach</div>;
 const lan = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 
-const VALID_THEMES: ReadonlySet<string> = new Set(['alabaster', 'obsidian', 'crystal', 'warm']);
+// LAN always uses Pocket. A narrow desktop window alone is not a phone.
+const pocketViewport = lan ? null : globalThis.matchMedia?.('(max-width: 767.98px) and (pointer: coarse)');
 
 function readInitialTheme(): ThemeName {
-  const saved = localStorage.getItem('cc_theme') || localStorage.getItem('theme') || 'obsidian';
+  const saved = localStorage.getItem('cc_theme') || localStorage.getItem('theme');
   if (saved === 'parchment') return 'warm';
-  if (VALID_THEMES.has(saved)) return saved as ThemeName;
-  return saved === 'light' ? 'alabaster' : 'obsidian';
+  if (saved === 'light') return 'alabaster';
+  return saved === 'alabaster' || saved === 'crystal' || saved === 'warm' ? saved : 'obsidian';
 }
 
-function useIsMobileViewport(): boolean {
-  const ui = useWorkspace();
-  // A desktop window snapped to half a monitor is still a desktop. LAN
-  // clients always use Pocket, regardless of their pointing device.
-  const pocketQuery = '(max-width: 767.98px) and (pointer: coarse)';
-  const [isMobile, setIsMobile] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia(pocketQuery).matches
-      : false,
-  );
+function usePocket(ui: ReturnType<typeof useWorkspace>): boolean {
+  const [small, setSmall] = useState(() => pocketViewport?.matches ?? false);
+  const desktop = useStore(ui.mobileDesktopOverride);
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia(pocketQuery);
+    const mq = pocketViewport;
+    if (!mq) return;
     const onChange = (e: MediaQueryListEvent) => {
       // A resize must not silently leave a timed paper or discard an open form.
       const keepDesk = e.matches && (ui.clock.remaining.get() !== null || !!ui.panel.get() ||
         !!ui.source.get() || !!document.querySelector('[data-keep-desktop]'));
       ui.mobileDesktopOverride.set(keepDesk);
-      setIsMobile(e.matches);
+      setSmall(e.matches);
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [ui]);
-  return isMobile;
+  return lan || (small && !desktop && !isNativeDesktop());
 }
 
 function readInitialLang(): Lang {
@@ -99,17 +94,19 @@ function WorkspaceRoot() {
   const [theme, setTheme] = useState<ThemeName>(readInitialTheme);
   const [lang, setLang] = useState<Lang>(readInitialLang);
   const jobs = useJobController(lang);
-  const small = useIsMobileViewport();
-  const desktop = useStore(ui.mobileDesktopOverride);
-  const pocket = lan || (small && !desktop && !isNativeDesktop());
-  useEffect(() => {
+  const pocket = usePocket(ui);
+  useLayoutEffect(() => {
     const motion = initPrismMotion();
     const sound = initPrismSound();
     return () => { sound(); motion(); };
   }, []);
+  const appliedTheme = useRef<ThemeName | null>(null);
   useLayoutEffect(() => {
     const root = document.documentElement;
     const dark = isDarkTheme(theme);
+    const switching = appliedTheme.current !== null && appliedTheme.current !== theme;
+    appliedTheme.current = theme;
+    if (switching) root.dataset.themeSwitching = '1';
     root.dataset.theme = theme;
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
@@ -118,6 +115,10 @@ function WorkspaceRoot() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', {
       alabaster: '#ecefe6', crystal: '#e6eefb', warm: '#1b1713', obsidian: '#0e1417',
     }[theme]);
+    if (switching) {
+      void root.offsetHeight;
+      delete root.dataset.themeSwitching;
+    }
   }, [theme]);
   useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
@@ -125,11 +126,14 @@ function WorkspaceRoot() {
     localStorage.setItem('cc_lang', lang);
   }, [lang, pocket]);
 
+  // Keep the loading status visible until the lazy desktop can commit.
+  const showDesktop = useDeferredValue(!pocket, false);
+  const appearance = { lang, theme, onTheme: setTheme, onToggleLang: () => setLang(l => l === 'zh' ? 'en' : 'zh') };
   return (
     <>
-      <Suspense fallback={<div className="nw-loading" role="status">NaiWa Coach</div>}>
-        {pocket ? <Pocket resetJobs={jobs.resetJobs} lang={lang} theme={theme} onTheme={setTheme} onToggleLang={() => setLang(l => l === 'zh' ? 'en' : 'zh')} /> : <DesktopWorkspace jobs={jobs} lang={lang} theme={theme}
-          onTheme={setTheme} onToggleLang={() => setLang(l => l === 'zh' ? 'en' : 'zh')} />}
+      <Suspense fallback={loading}>
+        {pocket ? <Pocket resetJobs={jobs.resetJobs} {...appearance} />
+          : showDesktop ? <DesktopWorkspace jobs={jobs} {...appearance} /> : loading}
       </Suspense>
       <Notices pocket={pocket} theme={theme} />
     </>

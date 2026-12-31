@@ -24,6 +24,8 @@ const deskIcons = new Set([
 
 export default defineConfig({
   base: '/',
+  // Keep each distinct dependency notice once per chunk, including offline assets.
+  esbuild: { legalComments: 'eof' },
   plugins: [react(), tailwindcss(), {
     name: 'naiwa-coach-offline-shell',
     apply: 'build',
@@ -142,7 +144,6 @@ export default defineConfig({
           if (/^(react-konva|react-reconciler|its-fine)\//.test(pkg)) return 'react-konva';
           if (pkg.startsWith('@floating-ui/')) return 'floating-ui';
           if (/^(motion|motion-dom|motion-utils|framer-motion)\//.test(pkg)) return 'motion';
-          if (/^(react-day-picker|date-fns|@date-fns)\//.test(pkg)) return 'calendar';
           if (/^(@xyflow|d3-[^/]+|zustand)\//.test(pkg)) return 'flow';
           if (pkg.startsWith('katex/')) return 'katex';
           if (pkg.startsWith('@tanstack/')) return 'table';

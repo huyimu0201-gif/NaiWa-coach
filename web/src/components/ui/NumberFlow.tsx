@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
 import ReactNumberFlow, { NumberFlowElement, NumberFlowGroup, type Format } from '@number-flow/react';
-import { useReducedMotion } from 'motion/react';
 import { cn } from '@/lib/utils';
-import { isWindowBlurred, usePrismPrefs } from '@/lib/prismMotion';
+import { isWindowBlurred, motionDuration, settleEasing, useMotionTier } from '@/lib/prismMotion';
 import { formatNumberParts } from '@/lib/v5Helpers';
 import shadowStylesheetUrl from '@/styles/number-flow-shadow.css?url';
 
@@ -48,13 +47,13 @@ export interface NumberFlowProps {
 }
 
 const ROLL_TIMING: EffectTiming = {
-  duration: 420,
-  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  duration: motionDuration('enter', 'standard'),
+  easing: settleEasing,
 };
 
 const FADE_TIMING: EffectTiming = {
-  duration: 220,
-  easing: 'ease-out',
+  duration: motionDuration('quick', 'standard'),
+  easing: settleEasing,
 };
 
 /**
@@ -74,8 +73,7 @@ export function NumberFlow({
   ariaLabel,
   isolate = false,
 }: NumberFlowProps) {
-  const osReduced = Boolean(useReducedMotion());
-  const [prefs] = usePrismPrefs();
+  const tier = useMotionTier();
   const safeValue = Number.isFinite(value) ? value : 0;
 
   const formattedText = useMemo(() => {
@@ -97,7 +95,7 @@ export function NumberFlow({
     );
   }
 
-  const animated = !osReduced && prefs.motion !== 'off' && !isWindowBlurred();
+  const animated = tier === 'standard' && !isWindowBlurred();
 
   return (
     <ReactNumberFlow

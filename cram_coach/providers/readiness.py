@@ -10,7 +10,15 @@ _lock = Lock()
 _observations = {}
 
 
-def identity(data, conf, values, route, draft_key=None):
+def _launcher(provider, path):
+    try:
+        command = cli.executable(provider, path) if path else cli.executable(provider)
+        return cli._launcher_identity(command)
+    except (cli.Failed, OSError, ValueError, RuntimeError, TypeError):
+        return ()
+
+
+def identity(data, conf, values, route, draft_key=None, *, launcher=None):
     from . import _cache_target, _key, _anthropic_key
 
     provider, model, effort = route
@@ -20,8 +28,12 @@ def identity(data, conf, values, route, draft_key=None):
         if key is None:
             key = (_key(conf, values["base_url"]) if provider == "openai"
                    else _anthropic_key(conf, values["anthropic_url"]))
+    if provider == "agy" and launcher is None:
+        launcher = _launcher(provider, values["agy_path"])
     return response_cache.digest((str(Path(data).resolve()), provider, model, effort,
-                                  _cache_target(conf, values, provider), key))
+                                  _cache_target(conf, values, provider), key,
+                                  values.get("timeout"), provider == "openai" and values.get("custom_openai"),
+                                  launcher if provider == "agy" else None))
 
 
 def record(key, *, reachable, protocol, error=None, lesson=False):
@@ -43,18 +55,18 @@ def status(data, conf, values, route, *, draft_key=None, detected=None):
     from . import DEFAULTS, _route
 
     provider, model, _ = route
-    if detected is None and provider in cli.PRESETS:
-        try:
-            cli.executable(provider, values[provider + "_path"])
-            detected = True
-        except (cli.Failed, OSError, ValueError, RuntimeError, TypeError):
-            detected = False
-    key = identity(data, conf, values, route, draft_key)
+    launcher = None
+    if provider in cli.PRESETS and (detected is None or provider == "agy"):
+        launcher = _launcher(provider, values[provider + "_path"])
+        if detected is None:
+            detected = bool(launcher)
+    key = identity(data, conf, values, route, draft_key, launcher=launcher)
     saved = DEFAULTS | conf.get("providers", {}) | conf.get("web", {})
     from . import MODEL_ROLES
-    configured = provider != "offline" and any(
-        identity(data, conf, saved, _route(saved, "test", False, role=role)) == key
-        for role in MODEL_ROLES
+    configured = (
+        provider != "offline"
+        and any(_route(saved, "test", False, role=role) == route for role in MODEL_ROLES)
+        and identity(data, conf, saved, route, launcher=launcher) == key
     )
     with _lock:
         observed = _observations.get(key, {}).copy()

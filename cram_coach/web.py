@@ -1,6 +1,6 @@
 import gzip
 import sqlite3
-from . import index_scope, operations
+from . import classroom, index_scope, operations
 import hashlib
 import json
 import logging
@@ -10,6 +10,7 @@ import time
 from datetime import date
 import secrets
 import re
+from collections import OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,7 +25,7 @@ from . import exam_kit, exports, media, mock_exam, snapshots, sprint
 from .db import ConnectionPool, connect
 from .search import preview
 from .providers import RouteChanged, job_status
-from .service import INDEX_TASKS, DraftError, anki_package, handle, model, run_index
+from .service import INDEX_TASKS, REUSE_ONLY_READS, DraftError, anki_package, handle, model, run_index
 from .verification import ConsumedCheck, StaleCheck
 
 STATIC = Path(__file__).with_name("static")
@@ -91,6 +92,7 @@ class Job:
     offset: int = 0
     listeners: int = 0
     operation_id: str = ""
+    aliases: set[str] = field(default_factory=set)
     modern: bool = False
     signature: str = ""
     phase: str = "accepted"
@@ -142,6 +144,11 @@ class Job:
 
 
 class Jobs:
+    MAX_JOBS = 64
+    MAX_ALIASES = 64
+    MAX_EXPIRED = 4096
+    MAX_WITHDRAWN = 1024
+
     def __init__(self, data, pool=None):
         from .desktop import _profile
 
@@ -150,10 +157,22 @@ class Jobs:
         self.table = {}
         self.lock = Condition()
         self.ids = {}
+        self.expired = OrderedDict()
         self.withdrawn = {}
         self.maintenance = set()
         self.requests = 0
         self.log_path = _profile(Path(data)) / "job-events.jsonl"
+
+    def _retire(self, key):
+        """Keep recent retries from starting work again after losing their stream."""
+        job = self.table.pop(key, None)
+        if job is None:
+            return
+        for op in (*job.aliases, job.operation_id):
+            self.ids.pop(op, None)
+            self.expired[op] = None
+        while len(self.expired) > self.MAX_EXPIRED:
+            self.expired.popitem(last=False)
 
     @contextmanager
     def request(self):
@@ -184,7 +203,7 @@ class Jobs:
             yield
             with self.lock:
                 for key in related:
-                    self.table.pop(key, None)
+                    self._retire(key)
         finally:
             with self.lock:
                 self.maintenance.difference_update(scope)
@@ -249,14 +268,14 @@ class Jobs:
         with self.lock:
             if None in self.maintenance or job.course in self.maintenance:
                 raise JobsBusy
-            if operation_id in self.ids and (self.ids[operation_id] in self.table or persisted is None):
-                prior = self.ids[operation_id]
-                if prior not in self.table:
-                    raise LookupError("Operation receipt expired")
+            prior = self.ids.get(operation_id)
+            if prior in self.table:
                 if self.table[prior].signature != signature:
                     raise ValueError("Operation parameters changed")
                 return receipt(prior, self.table[prior])
-            withdrawn = self.withdrawn.pop(operation_id, 0) > time.monotonic()
+            if persisted is None and (prior or operation_id in self.expired):
+                raise LookupError("Operation receipt expired")
+            withdrawn = self.withdrawn.get(operation_id, 0) > time.monotonic()
             if after and not withdrawn:
                 predecessor = self.table.get(self.ids.get(after))
                 if (not predecessor or predecessor.operation_id != after or predecessor.task != job.task
@@ -275,7 +294,12 @@ class Jobs:
                 if job.task == existing.task == "logic_canvas_generate" and existing.result is None:
                     raise JobsBusy
                 if job.task == "index" and existing.result is None and signature == existing.signature:
-                    self.ids[operation_id] = prior
+                    if modern:
+                        # Never evict an accepted alias while its owner is live.
+                        if len(existing.aliases) >= self.MAX_ALIASES:
+                            raise JobsBusy
+                        existing.aliases.add(operation_id)
+                        self.ids[operation_id] = prior
                     return receipt(prior, existing)
                 if job.task == existing.task == "tutor_live" and existing.session_id == job.session_id:
                     if not predecessor and existing.result is None:
@@ -284,11 +308,13 @@ class Jobs:
                         tail = existing
             if predecessor and predecessor is not tail:
                 raise ValueError("Refresh stale queued question")
-            if len(self.table) >= 64:
+            if len(self.table) >= self.MAX_JOBS:
                 stale = next((k for k, v in self.table.items() if v.result is not None and not v.listeners), None)
                 if stale is None:
                     raise JobsBusy
-                del self.table[stale]
+                self._retire(stale)
+            self.expired.pop(operation_id, None)
+            self.withdrawn.pop(operation_id, None)
             self.table[key] = job
             self.ids[operation_id] = key
             if persisted is not None:
@@ -301,11 +327,16 @@ class Jobs:
                 return receipt(key, job)
             accepted = receipt(key, job)
 
+        sent_text = False
+
         def publish(chunk):
+            nonlocal sent_text
             with self.lock:
                 if not job.stop.is_set() and job.result is None:
-                    if isinstance(chunk, str) and not job.blocks and not any(isinstance(c, str) for c in job.chunks):
+                    if not sent_text and isinstance(chunk, str) and chunk.strip():
+                        sent_text = True
                         operations.trace("first_delta", length=len(chunk))
+                        operations.lesson_stage("receiving")
                     job.append(chunk)
                     self.lock.notify_all()
 
@@ -346,7 +377,10 @@ class Jobs:
                 self.lock.notify_all()
 
         def work():
-            operation = operations.Operation(operation_id, self.log_path, job.started, committing, checkpoint, signature=signature)
+            operation = operations.Operation(
+                operation_id, self.log_path, job.started, committing, checkpoint, signature=signature,
+                live_lesson=modern and job.task == "tutor_live" and not params.get("offline"),
+            )
             job.operation = operation
             with operations.running(operation):
                 token = job_status.set(publish)
@@ -371,6 +405,7 @@ class Jobs:
                             raise ValueError("Refresh stale queued question")
                         params["last_turn_id"] = prior["turns"][-1]["id"]
                     operations.trace("running")
+                    operations.lesson_stage("preparing")
                     if job.indexing:
                         result = run_index(self.data, progress=checkpoint, cancel=job.stop, **params)
                     else:
@@ -429,6 +464,27 @@ class Jobs:
                 )
             ]
         visible = []
+        unchanged = None
+        # Older clients reuse their start payload here, including last_turn_id.
+        if live and {"last_turn_id", "check_id", "scope_id"} <= params.keys():
+            from . import study_cards
+
+            course = params.get("course")
+            sid, last = params.get("session_id"), params["last_turn_id"]
+            check_id = params.get("check_id")
+            if type(sid) is not int or type(last) is not int or not isinstance(check_id, str):
+                raise ValueError("Invalid lesson cursor")
+            with self.pool.lease() if self.pool else closing(connect(self.data)) as db, db:
+                db.execute("BEGIN")
+                sprint.guard(db, course, "tutor_state", params)
+                study_cards.check_scope(db, course, params)
+                unchanged = bool(db.execute(
+                    """SELECT 1 FROM tutor_sessions t JOIN concepts c ON c.id=t.concept_id
+                       WHERE t.id=? AND t.course=? AND c.course=t.course AND c.active
+                         AND (SELECT max(id) FROM tutor_turns WHERE session_id=t.id)=?
+                         AND json_extract(t.lesson_json,'$.checks['||(t.current_step-1)||'].check_id')=?""",
+                    (sid, course, last, check_id),
+                ).fetchone())
         for key, job in pending:
             try:
                 self.check(job)
@@ -440,6 +496,8 @@ class Jobs:
                 if job.after_operation_id and job.phase == "accepted":
                     entry["after_operation_id"] = job.after_operation_id
             visible.append(entry)
+        if unchanged is not None and not visible:
+            return dict(jobs=[], unchanged=unchanged)
         return dict(jobs=visible)
 
     def poll(self, key, cancel, action="poll", *, operation_id=None, cursor=None):
@@ -450,9 +508,13 @@ class Jobs:
                 if key and key != match:
                     raise ValueError("Operation mismatch")
                 key = match
+                if operation_id in self.expired:
+                    raise KeyError(operation_id)
                 if cancel and not key:
                     now = time.monotonic()
                     self.withdrawn = {k: t for k, t in self.withdrawn.items() if t > now}
+                    if operation_id not in self.withdrawn and len(self.withdrawn) >= self.MAX_WITHDRAWN:
+                        raise JobsBusy
                     self.withdrawn[operation_id] = now + 300
                     return dict(operation_id=operation_id, state="cancel_requested")
             job = self.table[key]
@@ -579,6 +641,27 @@ def accepts_gzip(value):
     return 0 < encodings.get("gzip", encodings.get("*", 0)) <= 1
 
 
+class ConditionalRead:
+    """A ticket for one authorized read, including its negotiated encoding."""
+
+    def __init__(self, headers):
+        self.gzip = accepts_gzip(headers.get("Accept-Encoding", ""))
+        self.validators = {s.strip().removeprefix("W/") for s in headers.get("If-None-Match", "").split(",")}
+        self.tags = None
+        self.cached = None
+
+    def matches(self, tag):
+        return tag in self.validators or "*" in self.validators
+
+    def __call__(self, tags):
+        self.tags = tags
+        previous = tags.get(self.gzip)
+        if previous and self.matches(previous[0]):
+            self.cached = previous
+            return True
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "NaiWa-Coach"
     protocol_version = "HTTP/1.1"
@@ -608,8 +691,10 @@ class Handler(BaseHTTPRequestHandler):
         kit=False,
         conditional=False,
         cookie=None,
+        validation=None,
     ):
         body = (
+            b"" if validation and validation.cached else
             obj
             if isinstance(obj, bytes)
             else json.dumps(obj, ensure_ascii=False).encode()
@@ -624,12 +709,15 @@ class Handler(BaseHTTPRequestHandler):
         if compress:
             body = gzip.compress(body, compresslevel=3, mtime=0)
         if conditional:
-            tag = '"' + hashlib.sha256(body).hexdigest() + '"'
-            validators = {
-                x.strip().removeprefix("W/")
-                for x in self.headers.get("If-None-Match", "").split(",")
-            }
-            if tag in validators or "*" in validators:
+            validation = validation or ConditionalRead(self.headers)
+            if validation.cached:
+                tag, compress = validation.cached
+            else:
+                tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                # The live exam countdown changes even without a write.
+                if validation.tags is not None and not obj.get("active_exam"):
+                    validation.tags[validation.gzip] = tag, compress
+            if validation.matches(tag):
                 status = 304
         self.send_response(status)
         if cookie:
@@ -1069,6 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.desktop() or not p.get("preview_token"):
                     return self.send(dict(error="index_preview_required"), 409)
             conditional = False
+            validation = None
             jobs = self.server.jobs
             if any(
                 k in p
@@ -1079,6 +1168,7 @@ class Handler(BaseHTTPRequestHandler):
                     "on_delta",
                     "data",
                     "_pool",
+                    "_validate",
                     "_tier_batch",
                     "_incremental",
                     "_scan_import",
@@ -1135,7 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "home_summary":
                     out = self.home_summary(p)
                     conditional = True
-                elif action in (
+                elif action in REUSE_ONLY_READS or action in (
                     "status",
                     "concept",
                     "search",
@@ -1172,10 +1262,12 @@ class Handler(BaseHTTPRequestHandler):
                     "lens_list",
                 }:
                     conditional = action not in ("lesson_start",)
-                    out = handle(jobs.data, action, _pool=self.server.pool, **p)
+                    if action in {"outline", "tree", "dashboard"}:
+                        validation = ConditionalRead(self.headers)
+                    out = handle(jobs.data, action, _pool=self.server.pool, _validate=validation, **p)
                 else:
                     out = handle(jobs.data, action, **p)
-            self.send(out, conditional=conditional)
+            self.send(out, conditional=conditional, validation=validation)
         except (ConnectionError, SSLEOFError):
             self.close_connection = True
         except sprint.ExamLocked as exc:
@@ -1184,6 +1276,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(dict(error="jobs_active"), 409)
         except DraftError as exc:
             self.send(exc.payload, 400)
+        except classroom.StaleDraft:
+            self.send(dict(error="stale_draft", recoverable=True), 409)
         except (StaleCheck, ConsumedCheck) as exc:
             self.send(dict(error="stale_check", reason=str(exc), recoverable=True), 409)
         except RouteChanged:
@@ -1319,10 +1413,11 @@ class StudyServer(ThreadingHTTPServer):
         )
         try:
             self.server_bind()
-            # Run migrations and the daily hot backup before accepting requests.
-            with self.pool.lease() as db:
-                mobile.ensure_scopes(db)
             self.jobs = Jobs(data, self.pool)
+            # A new day's recovery point and scope migrations must precede
+            # requests. An existing archive can be checked on a separate lease.
+            with self.pool.lease(defer_verification=self._schedule_maintenance) as db:
+                mobile.ensure_scopes(db)
             self.server_activate()
             if tls:
                 self.socket = tls.wrap_socket(self.socket, server_side=True)
@@ -1339,17 +1434,24 @@ class StudyServer(ThreadingHTTPServer):
         if time_machine.due(self.pool.data, date.today()) and not (
             self._maintenance_thread and self._maintenance_thread.is_alive()
         ):
-            self._maintenance_thread = Thread(target=self._maintain, daemon=True)
-            self._maintenance_thread.start()
+            self._schedule_maintenance()
 
-    def _maintain(self):
+    def _schedule_maintenance(self, pending=None):
+        worker = Thread(target=self._maintain, args=(pending,), daemon=True, name="daily-backup")
+        worker.start()
+        self._maintenance_thread = worker
+
+    def _maintain(self, pending=None):
         try:
-            with self.pool.lease():
-                pass
+            with self.jobs.request(), self.pool.lease() as db:
+                if pending is not None:
+                    time_machine.daily_backup(db, self.pool.data, pending["day"], pending=pending)
         except Exception as exc:
             logging.getLogger(__name__).warning(
                 "Backup connection failed (%s)", type(exc).__name__
             )
+            if pending is not None:
+                time_machine.abandon_check(self.pool.data, pending)
 
     def server_close(self):
         self.mcp_check.close()
@@ -1357,6 +1459,8 @@ class StudyServer(ThreadingHTTPServer):
         try:
             super().server_close()
         finally:
+            if self._maintenance_thread:
+                self._maintenance_thread.join()
             self.pool.close()
 
 

@@ -15,6 +15,9 @@ from . import ai_index, course_lifecycle, evidence, lenses, papers, sprint, time
 from . import classroom, material_health, verification, study_settings
 
 
+REUSE_ONLY_READS = ("study_batch", "remediation_queue")
+
+
 class DraftError(ValueError):
     def __init__(self, code, message):
         super().__init__(message)
@@ -79,7 +82,7 @@ def check_course(db, course):
         raise LookupError("Unknown course")
 
 
-def _catalog(db, course, action, args):
+def _catalog(db, course, action, args, validate=None):
     """Serve an indexed library under a read snapshot, even during a review."""
 
     def active():
@@ -100,7 +103,7 @@ def _catalog(db, course, action, args):
         if active():
             outline.index(db, course)
     if action == "tree":
-        return indexing.tree(db, course)
+        return indexing.tree(db, course, validate=validate)
     if action == "graph":
         return graph(db, course, args)
     if action == "logic_canvas":
@@ -108,7 +111,7 @@ def _catalog(db, course, action, args):
 
         return logic_canvas.read(db, course, local=args.get("force") or args.get("local_only") or args.get("offline"))
     return outline.overview(
-        db, course, action == "panorama", args.get("offset", 0), args=args
+        db, course, action == "panorama", args.get("offset", 0), args=args, validate=validate
     )
 
 
@@ -123,7 +126,7 @@ def _doctor_options(params):
 
 
 @retrieval_policy
-def handle(data, action, course="", *, _pool=None, **args):
+def handle(data, action, course="", *, _pool=None, _validate=None, **args):
     from . import providers
 
     if action == "export_exam_kit":
@@ -172,7 +175,9 @@ def handle(data, action, course="", *, _pool=None, **args):
 
         preview = material_preview if args.get("single") else ingest_preview
         return preview(data, args["path"], args.get("safe", False), config(data))
-    with _pool.lease() if _pool is not None else closing(connect(data)) as db, db:
+    connection = (_pool.lease(reuse_only=action in REUSE_ONLY_READS)
+                  if _pool is not None else closing(connect(data)))
+    with connection as db, db:
         if action in time_machine.ACTIONS:
             return time_machine.dispatch(db, data, action, args)
         if action in course_lifecycle.ACTIONS:
@@ -200,14 +205,14 @@ def handle(data, action, course="", *, _pool=None, **args):
                     db,
                     course,
                     args.get("cram_24h_mode", False),
-                    timezone=args.get("timezone"),
+                    timezone=args.get("timezone"), validate=_validate,
                 )
             lock = mock_exam.closed_lock(db, course)
             from .study_cards import scope
 
             return dict(locked=bool(lock), exam=lock, scope_id=scope(db, course))
         if action in ("tree", "graph", "logic_canvas", "outline", "panorama"):
-            return _catalog(db, course, action, args)
+            return _catalog(db, course, action, args, _validate)
         if action in classroom.ACTIONS:
             return classroom.dispatch(db, course, action, args)
         if action == "sample_trial":
@@ -427,13 +432,13 @@ def handle(data, action, course="", *, _pool=None, **args):
         if action in ("source_context", "resolve_citation"):
             from . import pdf_anchors
 
-            db.execute("BEGIN IMMEDIATE" if action == "source_context" and args.get("reveal") is True else "BEGIN")
+            db.execute("BEGIN")
             sprint.guard(db, course, action, args)
             return pdf_anchors.dispatch(db, data, course, action, args)
         if action == "study_cards":
             from . import study_cards
 
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN")
             sprint.guard(db, course, action, args)
             return study_cards.create(db, course, args)
         if action == "quick_capture":

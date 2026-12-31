@@ -5,6 +5,7 @@ import { MASTERY_LEVELS, MISTAKE_TAGS } from '@/lib/i18n';
 import { choiceText, displayResponse, displayWording } from '@/lib/studyFlow';
 import type { Lang, PracticeState } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { useStepMotion } from '@/lib/prismMotion';
 import { ShareStudy } from './ShareStudy';
 import { Timing } from './PracticeControls';
 import { LineChecks, StudyComparison } from './StudyPrimitives';
@@ -38,6 +39,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
     () => computeWeightedChecklist(scoringPoints, checkedPoints, state.rubric),
     [scoringPoints, checkedPoints, state.rubric],
   );
+  const scoreMotion = useStepMotion<HTMLSpanElement>(checklistResult.hits);
   const feedbackMedia = state.inline_media?.filter(m => m.kind !== 'question') ?? [];
   const revealed = state.tutor_mode === 'speedrun';
   const reviewTagCurrent = state.srs?.mistake_tag || '';
@@ -47,7 +49,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
   return (
     <>
       {step === 6 && state.exam_sentence && (
-        <div className="study-prose study-wording">
+        <div className="study-prose study-wording nw-swap-in">
           <h2 className="study-eyebrow">{zh ? '考场表述' : 'Exam wording'}</h2>
           <StreamMarkdown content={displayWording(state, retest.toDisplay).replace(/^🟡\s*/, '')} lang={lang} />
         </div>
@@ -98,6 +100,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
                 </span>
                 <span
                   data-testid="scoring-checklist-badge"
+                  ref={scoreMotion}
                   className={cn(
                     'rounded-full px-2 py-0.5 font-mono text-xs font-bold cc-tabular',
                     checklistResult.perfect
@@ -123,7 +126,7 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
                     <label
                       key={pt.id}
                       className={cn(
-                        'flex items-start gap-2 rounded-lg border px-2.5 py-2 min-h-[var(--control-h)] cursor-pointer transition-colors',
+                        'study-checkpoint flex items-start gap-2 rounded-lg border px-2.5 py-2 min-h-[var(--control-h)] cursor-pointer',
                         checked
                           ? 'border-[var(--good)]/40 bg-[var(--good-tint)]/45'
                           : 'border-[var(--line)] bg-[var(--paper)]/70 hover:border-[var(--accent)]/50',

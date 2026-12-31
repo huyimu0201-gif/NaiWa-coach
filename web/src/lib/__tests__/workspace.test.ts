@@ -62,6 +62,35 @@ describe('bounded navigation cache', () => {
     await apiPost('tree', { course: 'A' });
     expect(events).toEqual(['tree', 'tree', 'lesson_start', 'lesson_start', 'tree']);
   });
+  it('shares a pending hover with mounted views and detaches only the aborted reader', async () => {
+    const { events } = fakeServer();
+    prefetchView('A', 'dashboard');
+    const first = new AbortController();
+    const second = new AbortController();
+    const cancelled = apiPost('outline', { course: 'A' }, undefined, first.signal);
+    const current = apiPost('outline', { course: 'A' }, undefined, second.signal);
+    first.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await current).toEqual({ course: 'A', serial: 1 });
+    expect(events).toEqual(['outline']);
+    // A completed hover must not bypass a server permission check.
+    await apiPost('outline', { course: 'A' }, undefined, second.signal);
+    expect(events).toEqual(['outline', 'outline']);
+  });
+  it('shares only the matching drill filter and never replays an invalidated flight', async () => {
+    const { events } = fakeServer();
+    const signal = new AbortController().signal;
+    prefetchView('A', 'practice', { cram_24h_mode: true });
+    const read = (mode: boolean) => apiPost('review_queue', {
+      course: 'A', limit: 100, cram_24h_mode: mode,
+    }, undefined, signal);
+    const pending = read(true);
+    const regular = read(false);
+    expect(events).toEqual(['review_queue', 'mistake_radar', 'review_queue']);
+    clearStudyCache('A');
+    const results = await Promise.all([pending, regular]);
+    expect(results).toEqual([{ course: 'A', serial: 4 }, { course: 'A', serial: 5 }]);
+  });
   it('checks current exam permission even on a fresh cache hit', async () => {
     const { events, state } = fakeServer();
     const locks: string[] = [];

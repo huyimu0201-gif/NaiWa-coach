@@ -245,14 +245,14 @@ export function CitationPillGroup({
             <ChevronDown
               size={13}
               aria-hidden
-              className={cn('shrink-0 transition-transform duration-200', expanded && 'rotate-180')}
+              className={cn('shrink-0 transition-transform duration-(--motion-quick)', expanded && 'rotate-180')}
             />
           </button>
         )}
       </div>
 
       {needsCollapse && expanded && (
-          <div className="nw-cite-group-drawer" data-testid="citation-group-drawer">
+          <div className="nw-cite-group-drawer nw-swap-in" data-testid="citation-group-drawer">
             {grouped.groups.map((fileGroup) => (
               <div key={fileGroup.key} className="nw-cite-file-row">
                 <div className="nw-cite-file-head">

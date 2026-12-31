@@ -394,7 +394,7 @@ def _pack(tasks, budget):
     return dict(minutes=budget, planned_minutes=budget - remaining, queue=items)
 
 
-def build(db, course, args, *, calendar=False, now=None, batch_order=None):
+def build(db, course, args, *, calendar=False, now=None, batch_order=None, batch_only=False):
     """Allocate a rolling budget. Do not mutate due dates or erase progress."""
     now = now or datetime.now(UTC)
     zone = mastery.user_zone(args.get("timezone"))
@@ -417,7 +417,7 @@ def build(db, course, args, *, calendar=False, now=None, batch_order=None):
     cram = mastery.flag(args, "cram_24h_mode")
     from . import learning_evidence, verification
 
-    pool = verification.Pool(db, course)
+    pool = verification.teaching_pool(db, course)
     tasks = (
         ranked(db, course, now=now, timezone=zone.key, cram=cram, include_topics=True, pool=pool)
         if settings["status"] == "active"
@@ -430,6 +430,8 @@ def build(db, course, args, *, calendar=False, now=None, batch_order=None):
         # Reorder a private copy before limiting minutes, never the shared ranking.
         tasks = sorted(tasks, key=batch_order)
     pack = _pack(tasks, budget)
+    if batch_only:
+        return dict(days=days, timezone=zone.key, **pack)
     result = dict(
         course=course,
         date=today.isoformat(),

@@ -45,10 +45,11 @@ export function ReviewNotes({ lang, tag, note, setTag, setNote }: {
   );
 }
 
-export function PracticeChoices({ options, interactive, answer, onChange, lang, gradedKey }: {
+export function PracticeChoices({ options, interactive, disabled, answer, onChange, lang, gradedKey }: {
   options: string;
   gradedKey?: string;
   interactive: boolean;
+  disabled?: boolean;
   answer: string;
   onChange: (answer: string) => void;
   lang: Lang;
@@ -71,7 +72,7 @@ export function PracticeChoices({ options, interactive, answer, onChange, lang, 
         if (editable && (hasCitation(text) || /^(?:~~~|\x60\x60\x60)/m.test(text))) {
           return (
             <div className="study-choice-rich" key={letter}>
-              <button type="button" aria-label={label + ' ' + text} aria-pressed={selected} onClick={toggle}>{label}</button>
+              <button type="button" disabled={disabled} aria-label={label + ' ' + text} aria-pressed={selected} onClick={toggle}>{label}</button>
               {value}
             </div>
           );
@@ -82,6 +83,7 @@ export function PracticeChoices({ options, interactive, answer, onChange, lang, 
           <button
             key={letter}
             type="button"
+            disabled={disabled}
             aria-pressed={selected}
             onClick={toggle}
           >{body}</button>

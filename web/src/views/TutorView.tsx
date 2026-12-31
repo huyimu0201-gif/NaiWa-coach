@@ -166,11 +166,6 @@ export function TutorView({
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
   const [lineageOpen, setLineageOpen] = useState(false);
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
 
   const [evergreenBusy, setEvergreenBusy] = useState(false);
   const [tree, setTree] = useState<TreeResponse | null>(null);
@@ -178,6 +173,7 @@ export function TutorView({
   const [tutor, setTutor] = useState<TutorResponse | TeacherState | null>(null);
   const [thread, setThread] = useState<TutorThread | null>(null);
   const [progression, setProgression] = useState<Progression | null>(null);
+  const [resumeIssue, setResumeIssue] = useState<{ conceptId: number | null } | null>(null);
   const [resolvedScopeId, setResolvedScopeId] = useState(scopeId);
   const [pendingSelection, setPendingSelection] = useState<TeacherSelection | null>(null);
 
@@ -274,31 +270,6 @@ export function TutorView({
     return () => { treeVersion.current++; treeRequest.current?.abort(); };
   }, [loadTree, outline, dataVersion]);
 
-  // Load authoritative flat outline progression (`studyApi.outlineOrder`) (#26)
-  useEffect(() => {
-    if (!course) {
-      setProgression(null);
-      return;
-    }
-    let active = true;
-    studyApi
-      .outlineOrder(course, selectedConceptId ?? undefined)
-      .then((res) => {
-        if (!active) return;
-        if (res.scope_id) setResolvedScopeId(res.scope_id);
-        setProgression({
-          order: res.order,
-          order_revision: res.order_revision,
-          next_concept_id: res.next_concept_id,
-          complete: res.complete,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [course, selectedConceptId, dataVersion]);
-
   const [reload, setReload] = useState(0);
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -376,19 +347,26 @@ export function TutorView({
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
     const sync = () => {
+      setViewportWidth(window.innerWidth);
       if (mq.matches) setOutlineMobileOpen(false);
     };
+    sync();
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Load unified single-thread state (`studyApi.teacherState`) + history (`studyApi.thread`)
   const valid = isConceptValidForCourse(course, selectedConceptId, outline);
   useEffect(() => {
     const token = ++epoch.current;
     const stale = () => epoch.current !== token;
+    const key = (id: number | null) => JSON.stringify([scopeId, course, id]);
+    if (!pendingSessionId && loadedConceptKeyRef.current === key(selectedConceptId) && (valid || !outline)) return;
+    loadedConceptKeyRef.current = null;
+    setResumeIssue(null);
+    setProgression(null);
+    setPendingSelection(null);
+    setNoteOpen(false);
     if (!course || (!pendingSessionId && !valid)) {
-      loadedConceptKeyRef.current = null;
       setLoadingTutor(false);
       setDetail(null);
       setTutor(null);
@@ -396,8 +374,6 @@ export function TutorView({
       setVariantSubmitError(null);
       return;
     }
-    if (!pendingSessionId && loadedConceptKeyRef.current === `${course}:${selectedConceptId}`) return;
-    loadedConceptKeyRef.current = null;
     writing.current = false;
     refocus.current = false;
     setSubmitting(false);
@@ -428,34 +404,40 @@ export function TutorView({
 
     (async () => {
       try {
-        const pending = pendingSessionId
-          ? await apiPost<TutorResponse>('tutor_state', { course, session_id: pendingSessionId }, undefined, signal)
-          : null;
+        const stateData = pendingSessionId
+          ? await apiPost<TutorResponse | { stale_lesson: true; concept_id: number }>(
+              'tutor_state', { course, session_id: pendingSessionId, scope_id: scopeId || undefined, allow_stale: true },
+              undefined, signal,
+            )
+          : await studyApi.teacherState(course, selectedConceptId!, signal, scopeId);
         if (stale()) return;
-        const id = pending?.session.concept_id ?? selectedConceptId;
-        if (id === null) return;
-
-        const [conceptDetail, threadData, stateData] = await Promise.all([
-          apiPost<ConceptDetail>('concept', { course, id, metadata_only: true }, undefined, signal),
-          studyApi.thread(course, id, signal).catch(() => null),
-          pending ? Promise.resolve(pending) : studyApi.teacherState(course, id),
-        ]);
-        if (stale()) return;
-
-        setDetail(conceptDetail);
-        setNoteDraft(conceptDetail.note ?? '');
-        setActivePageId(conceptDetail.pages[0]?.id ?? null);
-        if (threadData) {
-          setThread(threadData);
-          if (threadData.scope_id) setResolvedScopeId(threadData.scope_id);
-          if (threadData.progression) setProgression(threadData.progression);
+        if ('stale_lesson' in stateData) {
+          loadedConceptKeyRef.current = key(stateData.concept_id);
+          setResumeIssue({ conceptId: stateData.concept_id });
+          onSelectConcept(stateData.concept_id);
+          return;
         }
-        if (!stateData || 'read_only' in stateData) return;
-        loadedConceptKeyRef.current = `${course}:${id}`;
+        if ('read_only' in stateData) {
+          const detail = await apiPost<ConceptDetail>('concept', {
+            course, id: selectedConceptId, metadata_only: true,
+          }, undefined, signal);
+          if (stale()) return;
+          setDetail(detail);
+          setNoteDraft(detail.note ?? '');
+          setActivePageId(detail.pages[0]?.id ?? null);
+          return;
+        }
+        const id = stateData.session.concept_id;
+        loadedConceptKeyRef.current = key(id);
         applyTutorResponse(stateData);
         if (id !== selectedConceptId) onSelectConcept(id);
       } catch (error) {
-        if (!stale()) toast.error(error instanceof Error ? error.message : String(error));
+        if (stale()) return;
+        if (pendingSessionId) {
+          loadedConceptKeyRef.current = key(selectedConceptId);
+          setResumeIssue({ conceptId: null });
+        }
+        toast.error(error instanceof Error ? error.message : String(error));
       } finally {
         if (!stale()) {
           setLoadingTutor(false);
@@ -464,7 +446,7 @@ export function TutorView({
       }
     })();
     return () => { epoch.current++; controller.abort(); };
-  }, [course, selectedConceptId, pendingSessionId, valid, reload, closeSource]);
+  }, [course, scopeId, selectedConceptId, pendingSessionId, valid, reload, closeSource]);
 
   const lastTurnId = tutor?.turns.length ? tutor.turns[tutor.turns.length - 1].id : undefined;
   const detours = tutor?.detours ?? [];
@@ -495,6 +477,38 @@ export function TutorView({
   const variantOpen = isProblemFirst && problemPhase === 'variant';
   const assistanceRequired = gate.waiting || variantOpen;
   const readingOnly = !tutor && !!detail && detail.concept.id === selectedConceptId;
+  const lessonId = tutor?.session.id;
+  // The current lesson already has its own turns and authoritative progression.
+  // Older discussions and source metadata can arrive after it is interactive.
+  useEffect(() => {
+    if (pendingSessionId || selectedConceptId === null || (!lessonId && !readingOnly) ||
+        (lessonId && tutor?.session.concept_id !== selectedConceptId)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const id = selectedConceptId;
+    if (lessonId) {
+      void apiPost<ConceptDetail>('concept', { course, id, metadata_only: true }, undefined, signal)
+        .then(result => {
+          if (signal.aborted) return;
+          setDetail(result);
+          setNoteDraft(result.note ?? '');
+          setActivePageId(page => page ?? result.pages[0]?.id ?? null);
+        }).catch(error => { if (!signal.aborted) toast.error(String(error)); });
+    }
+    void studyApi.thread(course, id, signal, lessonId).then(result => {
+      if (signal.aborted || (scopeId && result.scope_id !== scopeId)) return;
+      setThread(result);
+      if (result.scope_id) setResolvedScopeId(result.scope_id);
+      setProgression(current => current ?? result.progression);
+    }).catch(() => {
+      if (!signal.aborted && !tutor?.live) {
+        void studyApi.outlineOrder(course, id).then(result => {
+          if (!signal.aborted) setProgression(result);
+        }).catch(() => {});
+      }
+    });
+    return () => controller.abort();
+  }, [course, scopeId, pendingSessionId, selectedConceptId, lessonId, readingOnly, setNoteDraft]);
   const sourceAvailable = !loadingTutor && (readingOnly || (!!tutor && (!assistanceRequired || sourceSessionId === tutor.session.id)));
   const spatial = computeWorkspaceState({
     checking: checkingState,
@@ -503,7 +517,8 @@ export function TutorView({
     zenMode,
     viewportWidth,
   });
-  const sourceVisible = spatial.sourcePresentation === 'split';
+  // Keep the live reader and its drafts mounted across zoom, resize and rotation.
+  const sourceVisible = sourceAvailable && sourceMode === 'sidebar';
   const showOutlineRail = spatial.showOutline || (checkingState && outlineInCheck && !zenMode && viewportWidth >= 1024);
 
   useEffect(() => {
@@ -880,9 +895,14 @@ export function TutorView({
   }, [onOpenAudioBrief, selectedConceptId]);
 
   const chooseOutlineTopic = useCallback((id: number) => {
+    if (pendingSessionId) onPendingSessionConsumed?.();
+    if (resumeIssue && id === selectedConceptId) {
+      loadedConceptKeyRef.current = null;
+      setReload(n => n + 1);
+    }
     onSelectConcept(id);
     setOutlineMobileOpen(false);
-  }, [onSelectConcept]);
+  }, [onSelectConcept, pendingSessionId, onPendingSessionConsumed, resumeIssue, selectedConceptId]);
 
   const editOutlineTopic = useCallback((summary: ConceptSummary) => {
     // Keep the narrow outline mounted under the editor for keyboard return.
@@ -1055,7 +1075,7 @@ export function TutorView({
                         >
                           <Pencil size={16} />{zh ? '编辑考点与先修关系' : 'Edit topic and prerequisites'}
                         </button>
-                        <button type="button" onClick={() => { setMenuOpen(false); setNoteOpen(true); }}>
+                        <button type="button" disabled={!detail} onClick={() => { setMenuOpen(false); setNoteOpen(true); }}>
                           <Edit3 size={16} />{zh ? '本地笔记' : 'Local note'}
                         </button>
                       </>
@@ -1193,6 +1213,17 @@ export function TutorView({
             {loadingTutor ? (
               <div className="study-loading" role="status">
                 <Loader2 size={18} className="animate-spin" />{zh ? '正在读取学习进度…' : 'Loading lesson…'}
+              </div>
+            ) : resumeIssue ? (
+              <div className="study-stack" role="status" data-testid="stale-lesson">
+                {resumeIssue.conceptId === null
+                  ? (zh ? '无法恢复上次课堂，请从目录选择考点。' : 'Could not resume this lesson. Choose a topic from the outline.')
+                  : <>
+                    <p>{zh ? '学习设置或资料已更新。上次课堂记录已保留。' : 'Lesson settings or materials changed. Your previous discussion is preserved.'}</p>
+                    <button type="button" className="study-primary" onClick={returnToUnifiedThread} data-testid="reopen-lesson">
+                      {zh ? '按当前资料重新打开本节' : 'Reopen this topic with current materials'}
+                    </button>
+                  </>}
               </div>
             ) : readingOnly ? (
               <article className="study-stack" data-testid="lesson-reading">
@@ -1650,7 +1681,7 @@ export function TutorView({
         </VaulDrawerShell>
 
         <VaulDrawerShell
-          open={spatial.sourcePresentation === 'overlay' && sourceAvailable}
+          open={sourceMode === 'drawer' && sourceAvailable}
           onClose={closeSource}
           overlayId="tutor-mobile-source"
           side="bottom"

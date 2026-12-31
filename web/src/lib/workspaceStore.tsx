@@ -4,7 +4,7 @@ import type { ImportDrawerTab } from '@/components/SearchAndImportModals';
 import type { MaterialSelection } from './materialSelection';
 import type {
   CoachMode, CourseInfo, CourseStatus, CourseStatusResult, EvergreenTarget, LanInfo, MobileSnapshot, NodeDigest,
-  ActiveJobState, DoctorResult, DrillFilters, ExamLockInfo, FileTier, HomeSummary, IngestPreview,
+  ActiveJobState, DoctorResult, DrillFilters, ExamLockInfo, FileTier, IngestPreview,
   MaterialTier, T0Attempt, T0Mastery, T0Recommendation, WeakChain,
 } from './types';
 import { apiPost, studyApi } from './api';
@@ -85,7 +85,6 @@ export function createStudyStore() {
   const mastery = createStore<T0Mastery | null>(null);
   const redCards = createStore<T0Recommendation[]>([]);
   const weakChains = createStore<WeakChain[]>([]);
-  const home = createStore<HomeSummary | null>(null);
   const preview = createStore<IngestPreview | null>(null);
   const doctor = createStore<DoctorResult | null>(null);
   // The server returns at most 100 recommendations. Use mastery.red_card
@@ -105,22 +104,17 @@ export function createStudyStore() {
     }
   }
   let courseEpoch = 0;
-  function invalidateHome() {
-    active.delete(home);
-    home.set(null);
-  }
-  function resetProgress(keepHome = false) {
+  function resetProgress() {
     active.delete(mastery);
     mastery.set(null);
-    if (!keepHome) invalidateHome();
   }
-  function clearCourse(keepHome = false) {
+  function clearCourse() {
     courseEpoch++;
     for (const slot of [courseStatus, nodeDigest, snapshot]) {
       active.delete(slot);
       slot.set(null);
     }
-    resetProgress(keepHome);
+    resetProgress();
     active.delete(fileTiers);
     active.delete(weakChains);
     fileTiers.set([]);
@@ -130,7 +124,7 @@ export function createStudyStore() {
   const mode = () => ({ cram_24h_mode: cram24h.get() });
   const drillOptions = () => ({ ...filters.get(), ...(cram24h.get() && mode()) });
   return {
-    cram24h, filters, fileTiers, mastery, redCards, weakChains, home, preview, doctor,
+    cram24h, filters, fileTiers, mastery, redCards, weakChains, preview, doctor,
     clearCourse, drillOptions,
     resetLibrary() {
       clearCourse();
@@ -141,16 +135,9 @@ export function createStudyStore() {
       cram24h.set(false);
     },
     courseStatus, nodeDigest, lanInfo, snapshot,
-    async setCourseStatus(course: string, status: CourseStatus, term?: string) {
-      const saved = await load(courseStatus, () => studyApi.setCourseStatus(course, status, term));
-      invalidateHome();
-      return saved;
-    },
-    async setEvergreen(course: string, target: EvergreenTarget, evergreen: boolean) {
-      const saved = await studyApi.setEvergreen(course, target, evergreen);
-      invalidateHome();
-      return saved;
-    },
+    setCourseStatus: (course: string, status: CourseStatus, term?: string) =>
+      load(courseStatus, () => studyApi.setCourseStatus(course, status, term)),
+    setEvergreen: studyApi.setEvergreen,
     refreshNodeDigest: (course: string, conceptId: number) =>
       load(nodeDigest, () => studyApi.nodeDigest(course, conceptId)),
     summarizeNodeDigest: (course: string, conceptId: number) =>
@@ -173,15 +160,10 @@ export function createStudyStore() {
       resetProgress();
       cram24h.set(enabled);
     },
-    refreshHome: (minutes?: number) => load(home, () => studyApi.home({ minutes, ...mode() })),
     refreshMastery: (course: string, limit = 100) =>
       load(mastery, () => studyApi.mastery(course, { limit, ...mode() })),
-    async attempt(course: string, input: T0Attempt) {
-      const epoch = courseEpoch;
-      const result = await load(mastery, () => studyApi.attempt(course, { ...input, ...mode() }));
-      if (courseEpoch === epoch) invalidateHome();
-      return result;
-    },
+    attempt: (course: string, input: T0Attempt) =>
+      load(mastery, () => studyApi.attempt(course, { ...input, ...mode() })),
     refreshWeakChains: (course: string) => load(weakChains, () => studyApi.weakChains(course)),
     ingestPreview: (path: string, safe = false) => load(preview, () => studyApi.preview(path, safe)),
     refreshTiers: (course: string, offset?: number, query?: string, signal?: AbortSignal,
@@ -272,6 +254,7 @@ function createWorkspace() {
     clock: createExamClock(),
     jobs: createStore<Record<string, ActiveJobState>>({}),
     liveActivity: createStore(false),
+    liveStatus: createStore<{ label: string; elapsed: string } | null>(null),
     completion: createStore<{ kind?: 'set'; id: string; label: string; tone: 'good' | 'warn'; at: number } | null>(null),
     panel: createStore<WorkspacePanel | null>(null),
     source: createStore<{ pageId: number; cite: string; quote?: string; cardId?: number; region?: import("./types").StudyBox | null } | null>(null),
@@ -306,4 +289,8 @@ export function useWorkspace() {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error('WorkspaceProvider missing');
   return value;
+}
+
+export function useLiveStatus() {
+  return useContext(WorkspaceContext)?.liveStatus;
 }

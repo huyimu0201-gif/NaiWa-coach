@@ -26,6 +26,7 @@ import type {
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { playSound } from '@/lib/prismSound';
+import { useStepMotion } from '@/lib/prismMotion';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
 import { DropzoneField } from '@/components/ui/DropzoneField';
 import { TraceCapsule } from '@/components/ui/TraceCapsule';
@@ -294,6 +295,7 @@ export function VisionSolverView({
   const savingCurrentCard = Boolean(activeSaveState?.busy);
   const savedCardId = solution?.card_id ?? activeSaveState?.cardId ?? null;
   const busy = solving || uploading;
+  const answer = useStepMotion<HTMLElement>(solution?.code ?? solution?.solution_id ?? 'empty');
   const zh = lang === 'zh';
 
   const openVerifiedCitation = (ref: SourceReference) => {
@@ -448,7 +450,7 @@ export function VisionSolverView({
                 data-testid="vision-solve-btn"
                 disabled={!media || busy || visionDisabled}
                 onClick={() => void handleSolve()}
-                className="cc-press flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--solid)] py-2.5 text-sm font-semibold text-[var(--solid-ink)] shadow-sm hover:brightness-110 transition-all cursor-pointer disabled:opacity-50"
+                className="cc-press flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--solid)] py-2.5 text-sm font-semibold text-[var(--solid-ink)] shadow-sm hover:brightness-110 cursor-pointer disabled:opacity-50"
               >
                 {solving ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
                 {solving ? (
@@ -490,7 +492,7 @@ export function VisionSolverView({
           ) : null}
         </section>
 
-        <section className="nw-sheet relative surface-card overflow-hidden rounded-2xl p-5 sm:p-6 min-h-[380px] cc-reading-prose">
+        <section ref={answer} aria-busy={solving} className="nw-sheet relative surface-card overflow-hidden rounded-2xl p-5 sm:p-6 min-h-[380px] cc-reading-prose">
           {!solution ? (
             <div className="flex h-full min-h-[320px] flex-col items-center justify-center text-center text-sm text-[var(--mute)] space-y-2">
               <ImagePlus className="size-9 text-[var(--accent)]" />
@@ -506,6 +508,7 @@ export function VisionSolverView({
           ) : solution.code ? (
             <div
               data-testid="vision-error-card"
+              role="alert"
               className="rounded-2xl border border-[var(--warn)]/50 bg-[var(--warn-tint)]/70 p-5 space-y-3"
             >
               <div className="flex items-start gap-2.5">
@@ -653,7 +656,7 @@ export function VisionSolverView({
                   {savedCardId ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <div className="flex items-center gap-2 text-[var(--good)] font-semibold">
-                        <CheckCircle2 className="size-4" />
+                        <CheckCircle2 className="size-4 nw-state-icon" />
                         <span>
                           {lang === 'zh'
                             ? `已收进错题并生成带图复习卡（错因：${mistakeTagLabel(solution.mistake_tag || 'no_idea', lang)}）`

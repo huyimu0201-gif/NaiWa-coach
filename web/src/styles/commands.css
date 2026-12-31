@@ -5,9 +5,13 @@
 .nw-command header > svg { color: var(--accent); }
 .nw-command header button { white-space: nowrap; }
 .nw-command [cmdk-input] { flex: 1; min-width: 0; font-size: 16px; min-height: var(--control-h); border-radius: 5px; }
-.nw-command [cmdk-list] { max-height: min(530px, 60dvh); overscroll-behavior: contain; overflow: auto; padding: 8px; }
+.nw-command [cmdk-list] { max-height: min(530px, 60dvh); overscroll-behavior: contain; overflow: auto; padding: 8px; scrollbar-gutter: stable; }
 .nw-command [cmdk-group-heading] { font-size: 13px; font-weight: 520; text-transform: none; padding-block: 8px; }
-.nw-command [cmdk-item] { min-height: max(42px, var(--control-h)); gap: 12px; font-size: 15px; }
+.nw-command.cc-cmdk-root [cmdk-item] {
+  min-height: max(42px, var(--control-h)); gap: 12px; font-size: 15px;
+  transition: background-color var(--motion-press) var(--ease-out), color var(--motion-press) var(--ease-out);
+}
+.nw-command [cmdk-list] > [role=alert] { animation: nw-swap var(--motion-quick) var(--ease-out); }
 .nw-command [cmdk-item] > span { flex: 1; min-width: 0; }
 .nw-command [cmdk-item] :is(span, small, b) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nw-command [cmdk-item] small { color: var(--mute); font-size: 13px; max-width: 34%; }

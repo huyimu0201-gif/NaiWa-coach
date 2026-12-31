@@ -18,6 +18,7 @@ class Operation:
     progress: object
     receipt: dict | None = None
     signature: str = ""
+    live_lesson: bool = False
 
 
 _current = ContextVar("operation", default=None)
@@ -70,6 +71,13 @@ def running(operation):
 def progress(stage, current, total, file, **metrics):
     if op := _current.get():
         op.progress(stage, current, total, file, **metrics)
+
+
+def lesson_stage(stage):
+    op = current()
+    if op and op.live_lesson:
+        trace(stage)
+        op.progress(stage, 0, 0, "")
 
 
 def current():

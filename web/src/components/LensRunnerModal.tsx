@@ -11,14 +11,13 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { apiPost, studyApi, type ContextManifest, type SourceReference, type TeacherLens } from '@/lib/api';
 import { operationId, ownedLensJob } from '@/lib/jobLifecycle';
 import { isImeEvent } from '@/lib/studyFlow';
 import { useTeacher } from '@/lib/teacher';
 import { getLensAsset } from '@/lib/assets';
-import { useOverlayLayer } from '@/lib/overlayStack';
-import { useDialogFocus } from '@/lib/dialogFocus';
+import { DialogSurface } from './ui/VaulDrawerShell';
 import { useStore, useWorkspace } from '@/lib/workspaceStore';
 import { detectSectionTone } from '@/lib/v5Helpers';
 import type {
@@ -30,7 +29,6 @@ import type {
   SettingsConfig,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { getMotionTransition, usePrismPrefs } from '@/lib/prismMotion';
 import { playSound } from '@/lib/prismSound';
 import { OpticalBadge } from '@/components/ui/OpticalBadge';
 import { StreamMarkdown } from '@/components/ui/StreamMarkdown';
@@ -194,12 +192,8 @@ export function LensRunnerModal({
   onOpenMemory,
   lang,
 }: LensRunnerModalProps) {
-  const { zClass } = useOverlayLayer('lens-runner', 'lens-runner', open, onClose);
-  const dialog = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialog, open);
   const { jobs } = useWorkspace();
   const allJobs = useStore(jobs);
-  const [prefs] = usePrismPrefs();
   const [lensId, setLensId] = useState(target?.lensId ?? 'explain_twice');
   const currentRequest = useRef<string | undefined>(undefined);
   const activeLensJob = ownedLensJob(allJobs, course, lensId, currentRequest.current);
@@ -397,17 +391,11 @@ export function LensRunnerModal({
   }, [open, latest, target]);
 
   return (
-    <AnimatePresence>
+    <AnimatePresence propagate>
       {open ? (
-        <div className={cn('fixed inset-0 flex items-center justify-center p-3 sm:p-5', zClass)}>
-          <div className="fixed inset-0 bg-black/52" data-modal-scrim="1" onClick={onClose} />
-          <motion.div
+          <DialogSurface overlayId="lens-runner" layer="lens-runner" onClose={onClose}
+            scrim="bg-black/52" frameClassName="p-3 sm:p-5"
             data-testid="lens-runner-modal"
-            ref={dialog} role="dialog" aria-modal="true"
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={getMotionTransition('snappy', prefs.motion)}
             className="glass-drawer relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
           >
             {/* Header */}
@@ -750,8 +738,7 @@ export function LensRunnerModal({
                 </button>
               </div>
             </div>
-          </motion.div>
-        </div>
+          </DialogSurface>
       ) : null}
     </AnimatePresence>
   );

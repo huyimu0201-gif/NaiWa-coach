@@ -4,6 +4,7 @@ import { apiPost } from '@/lib/api';
 import { getLocalTimezone } from '@/lib/utils';
 import { mistakeTagLabel } from '@/lib/i18n';
 import { useWorkspace } from '@/lib/workspaceStore';
+import { useStepMotion } from '@/lib/prismMotion';
 import { defaultStep, formulaMarkup, labels, tracePrompt, traceQuestions } from '@/lib/graphTrace';
 import type { StudyGraph, Trace, TracePlan, TraceQuestion, TraceSource } from '@/lib/graphTrace';
 import type { Lang, PriorityItem } from '@/lib/types';
@@ -108,6 +109,7 @@ function TraceSheet({
   const [showT0Explain, setShowT0Explain] = useState(false);
   const step = trace.steps.find((s) => s.id === focus) ?? defaultStep(trace.steps);
   const node = byId.get(step.id)!;
+  const evidence = useStepMotion<HTMLDivElement>(trace.steps.indexOf(step), 'auto');
   const startNode =
     (startId != null ? byId.get(startId) : undefined) ??
     (trace.steps.length > 1 ? byId.get(trace.steps[0].id) : target);
@@ -120,6 +122,8 @@ function TraceSheet({
     missed.find((q) => q.question_id === missId) ??
     missed.find((q) => q === example) ??
     missed[0];
+  const examplePanel = useStepMotion<HTMLElement>(example?.question_id ?? '', 1);
+  const missPanel = useStepMotion<HTMLElement>(miss?.question_id ?? '', 1);
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
   const busy = pending || openingPlan;
@@ -343,7 +347,7 @@ function TraceSheet({
       </ol>
 
       {trace.omitted > 0 && showOmittedExplain && (
-        <div className="nw-trace-explain-box" data-testid="trace-omitted-explain" role="region">
+        <div className="nw-trace-explain-box nw-swap-in" data-testid="trace-omitted-explain" role="region">
           <strong>
             {zh
               ? `为什么显示「略 ${trace.omitted} 项」？`
@@ -357,7 +361,7 @@ function TraceSheet({
         </div>
       )}
 
-      <div className="nw-evidence-grid" aria-live="polite">
+      <div ref={evidence} className="nw-evidence-grid" aria-live="polite">
         <article data-testid="trace-formula">
           <h3>
             <span>01</span>
@@ -401,7 +405,7 @@ function TraceSheet({
             </p>
           )}
         </article>
-        <article data-testid="trace-example">
+        <article ref={examplePanel} data-testid="trace-example">
           <h3>
             <span>03</span>
             {heading}
@@ -428,7 +432,7 @@ function TraceSheet({
             />
           </h3>
           {isT0Example && showT0Explain && (
-            <p className="nw-t0-explain" data-testid="trace-t0-explain">
+            <p className="nw-t0-explain nw-swap-in" data-testid="trace-t0-explain">
               {zh
                 ? 'T0 代表课程中最高优先级的考前真题或核心复习题，直接影响考试得分，建议优先闭卷重做。'
                 : 'T0 denotes highest-priority exam paper or core review questions; retry closed-book first.'}
@@ -466,7 +470,7 @@ function TraceSheet({
             <p>{zh ? '暂无明确归属的题目。' : 'No unambiguous question link.'}</p>
           )}
         </article>
-        <article data-testid="trace-miss" data-missed={!!miss}>
+        <article ref={missPanel} data-testid="trace-miss" data-missed={!!miss}>
           <h3>
             <span>04</span>
             {zh ? '错题记录' : 'Mistakes'}

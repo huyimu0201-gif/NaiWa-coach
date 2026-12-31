@@ -105,7 +105,7 @@ def _fields(value, path=""):
 
 
 def _version(db, course):
-    row = db.execute("SELECT hex(token) FROM course_revisions WHERE course=?", (course,)).fetchone()
+    row = db.execute("SELECT hex(source_token) FROM course_revisions WHERE course=?", (course,)).fetchone()
     if not row:
         raise LookupError("Unknown course")
     return row[0]
@@ -233,8 +233,10 @@ class Scope:
         )
 
     def check(self, *, route=True):
-        from . import providers
+        from . import providers, sprint
 
+        # Starting an exam changes access, not the course source revision.
+        sprint.guard(self.db, self.course, "index", {})
         if _version(self.db, self.course) != self.revision:
             raise Changed()
         if route and providers.index_route(self.data) != self.route:

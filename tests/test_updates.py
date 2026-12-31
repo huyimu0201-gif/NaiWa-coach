@@ -20,7 +20,10 @@ def github(monkeypatch):
 
 @pytest.mark.parametrize(
     "tag, newer",
-    [("v5.10.0", True), ("5.9.0", False), ("v5.9", False), ("4.99.0", False)],
+    [
+        ("v5.10.0", True), ("5.9.0", False), ("v5.9", False), ("4.99.0", False),
+        ("v7.2.0-prism", True), ("v5.9.0-prism", False),
+    ],
 )
 def test_update(github, tag, newer):
     connection, response = github
@@ -73,7 +76,7 @@ def test_update_network_error(github, error):
 
 
 @pytest.mark.parametrize(
-    "body", [b"\xff", b"oops", b"[]", b"{}", b'{"tag_name":"../5.9"}']
+    "body", [b"\xff", b"oops", b"[]", b"{}", b'{"tag_name":"../5.9"}', b'{"tag_name":"v7.2.0-beta"}']
 )
 def test_update_invalid_release(github, body):
     _, response = github

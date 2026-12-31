@@ -1,25 +1,24 @@
-import { useId, useRef } from 'react';
+import { useId } from 'react';
 import { createPortal } from 'react-dom';
-import { useDialogFocus } from '@/lib/dialogFocus';
-import { useOverlayLayer } from '@/lib/overlayStack';
+import { AnimatePresence } from 'motion/react';
+import { DialogSurface } from './VaulDrawerShell';
 import type { Lang } from '@/lib/types';
 
 /** Discard is always an explicit choice. Escape and scrim keep the draft. */
-export function DiscardDialog({ lang, name, onCancel, onDiscard }: {
+export function DiscardDialog({ open, lang, name, onCancel, onDiscard }: {
+  open: boolean;
   lang: Lang;
   name: 'settings' | 'concept';
   onCancel: () => void;
   onDiscard: () => void;
 }) {
   const zh = lang === 'zh';
-  const ref = useRef<HTMLDivElement>(null);
-  const { zClass } = useOverlayLayer(useId(), 'lightbox', true, onCancel);
-  useDialogFocus(ref, true);
+  const id = useId();
+  if (typeof document === 'undefined') return null;
   return createPortal(
-    <div className={'nw-shade ' + zClass} onClick={event => {
-      if (event.target === event.currentTarget) onCancel();
-    }}>
-      <div className="nw-sheet nw-discard" role="alertdialog" aria-modal="true" ref={ref}
+    <AnimatePresence>
+      {open && <DialogSurface overlayId={id} layer="lightbox" onClose={onCancel}
+        className="nw-sheet nw-discard" role="alertdialog"
         data-testid={name + '-discard-confirm'}>
         <h2>{zh ? '放弃还没保存的修改？' : 'Discard unsaved changes?'}</h2>
         <div className="nw-actions">
@@ -30,8 +29,8 @@ export function DiscardDialog({ lang, name, onCancel, onDiscard }: {
             {zh ? '放弃修改' : 'Discard changes'}
           </button>
         </div>
-      </div>
-    </div>,
+      </DialogSurface>}
+    </AnimatePresence>,
     document.body,
   );
 }

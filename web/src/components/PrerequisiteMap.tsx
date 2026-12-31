@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   Background,
   Controls,
@@ -10,10 +10,10 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type ViewportHelperFunctions,
 } from '@xyflow/react';
 import {
   ArrowRight,
-  ChevronDown,
   ChevronRight,
   Copy,
   Download,
@@ -22,11 +22,10 @@ import {
   Star,
 } from 'lucide-react';
 import { warmOverlay } from '@/lib/overlayModules';
-import { isMotionReduced } from '@/lib/prismMotion';
 import type { GraphNodeData, GraphResponse } from '@/lib/types';
 import { labels } from '@/lib/graphTrace';
 import { toast } from '@/components/ui/sonner';
-import { LogicCanvas, type LogicCanvasProps } from './LogicCanvas';
+import { LogicCanvas, useViewportMotion, type LogicCanvasProps } from './LogicCanvas';
 
 type Open = (id: number) => void;
 export type FocusRole = 'prereq' | 'focus' | 'dependent' | 'overview';
@@ -611,7 +610,7 @@ function MindChapterCard({ data }: NodeProps<MindChapterNode>) {
         }}
       >
         <span className="nw-mm-chevron" aria-hidden="true">
-          {expanded ? <ChevronDown /> : <ChevronRight />}
+          <ChevronRight className="nw-disclosure" />
         </span>
         <span className="nw-mm-chapter-copy">
           <strong>{title}</strong>
@@ -783,6 +782,29 @@ function layoutAll(
   return { nodes, edges };
 }
 
+// D3's built-in double click has a fixed 250ms tween, even with reduced
+// motion. Use the same camera settings as fit and keep the cursor anchored.
+function useMapZoom(minZoom: number) {
+  const flow = useRef<ViewportHelperFunctions | null>(null);
+  const timing = useViewportMotion();
+  const onInit = useCallback((instance: ViewportHelperFunctions) => { flow.current = instance; }, []);
+  const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!flow.current || !(event.target as Element).classList.contains('react-flow__pane')) return;
+    const view = flow.current.getViewport();
+    const zoom = Math.min(2.2, Math.max(minZoom, view.zoom * (event.shiftKey ? .5 : 2)));
+    if (zoom === view.zoom) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const ratio = zoom / view.zoom;
+    void flow.current.setViewport({
+      x: x - (x - view.x) * ratio,
+      y: y - (y - view.y) * ratio,
+      zoom,
+    }, timing);
+  };
+  return { minZoom, maxZoom: 2.2, zoomOnDoubleClick: false, onInit, onDoubleClick };
+}
+
 function DagViewportSync({
   mode,
   focusedId,
@@ -796,14 +818,14 @@ function DagViewportSync({
 }) {
   const rf = useReactFlow();
   const prevMode = useRef(mode);
+  const viewportMotion = useViewportMotion();
 
   useEffect(() => {
-    const duration = isMotionReduced() ? 0 : 220;
     const modeChanged = prevMode.current !== mode;
     prevMode.current = mode;
     const id = window.requestAnimationFrame(() => {
       if (mode === 'focus' || modeChanged) {
-        void rf.fitView({ padding: 0.24, maxZoom: mode === 'focus' ? 1.1 : 1.18, duration });
+        void rf.fitView({ padding: 0.24, maxZoom: mode === 'focus' ? 1.1 : 1.18, ...viewportMotion });
         return;
       }
       if (focusedId != null) {
@@ -811,7 +833,7 @@ function DagViewportSync({
         if (target) {
           void rf.setCenter(target.position.x + 124, target.position.y + 62, {
             zoom: 0.92,
-            duration,
+            ...viewportMotion,
           });
         }
       }
@@ -847,6 +869,8 @@ export default function PrerequisiteMap({
   onModeChange,
   focusTrigger = 0,
 }: PrerequisiteMapProps) {
+  const viewportMotion = useViewportMotion();
+  const zoomProps = useMapZoom(0.12);
   const focused = useMemo(() => buildFocusedSubgraph(graph, focusedId), [graph, focusedId]);
   const { nodes, edges } = useMemo(
     () => (mode === 'focus' ? layoutFocused(focused, zh, open) : layoutAll(graph, zh, focused.focus?.id ?? null, open)),
@@ -929,8 +953,7 @@ export default function PrerequisiteMap({
             edges={edges}
             nodeTypes={conceptNodeTypes}
             fitView
-            minZoom={0.12}
-            maxZoom={2.2}
+            {...zoomProps}
             fitViewOptions={{ padding: 0.24, maxZoom: 1.15 }}
             onNodeClick={(_, n) => {
               const id = Number(n.id);
@@ -946,7 +969,7 @@ export default function PrerequisiteMap({
             proOptions={{ hideAttribution: true }}
           >
             <Background gap={24} size={1} color="var(--line)" />
-            <Controls showInteractive={false} fitViewOptions={{ padding: 0.24, maxZoom: 1.15 }} />
+            <Controls showInteractive={false} fitViewOptions={{ padding: 0.24, maxZoom: 1.15, ...viewportMotion }} />
             <DagViewportSync mode={mode} focusedId={focused.focus?.id ?? null} nodes={nodes} focusTrigger={focusTrigger} />
           </ReactFlow>
         </ReactFlowProvider>
@@ -962,10 +985,10 @@ export default function PrerequisiteMap({
 
 function MindMapViewportSync({ fitCounter }: { fitCounter: number }) {
   const rf = useReactFlow();
+  const viewportMotion = useViewportMotion();
   useEffect(() => {
-    const duration = isMotionReduced() ? 0 : 220;
     const id = window.requestAnimationFrame(() => {
-      void rf.fitView({ padding: 0.18, maxZoom: 1.08, duration });
+      void rf.fitView({ padding: 0.18, maxZoom: 1.08, ...viewportMotion });
     });
     return () => window.cancelAnimationFrame(id);
   }, [rf, fitCounter]);
@@ -992,6 +1015,8 @@ function ChapterTree({
   const allChapters = useMemo(() => groupChapters(graph, zh).map((g) => g.key), [graph, zh]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(defaultExpandedChapters(graph)));
   const [fitCounter, setFitCounter] = useState(0);
+  const viewportMotion = useViewportMotion();
+  const zoomProps = useMapZoom(0.14);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -1132,8 +1157,7 @@ function ChapterTree({
             edges={tree.edges}
             nodeTypes={mindNodeTypes}
             fitView
-            minZoom={0.14}
-            maxZoom={2.2}
+            {...zoomProps}
             fitViewOptions={{ padding: 0.18, maxZoom: 1.08 }}
             onNodeClick={(_, n) => {
               if (n.type === 'mindChapter') {
@@ -1150,7 +1174,7 @@ function ChapterTree({
             proOptions={{ hideAttribution: true }}
           >
             <Background gap={26} size={1} color="var(--line)" />
-            <Controls showInteractive={false} fitViewOptions={{ padding: 0.18, maxZoom: 1.08 }} />
+            <Controls showInteractive={false} fitViewOptions={{ padding: 0.18, maxZoom: 1.08, ...viewportMotion }} />
             <MindMapViewportSync fitCounter={fitCounter} />
           </ReactFlow>
         </ReactFlowProvider>

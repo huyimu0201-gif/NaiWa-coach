@@ -12,14 +12,9 @@ from . import providers, source_refs, sprint, verification
 from .engine import citation
 from .providers import response_cache
 from .providers.response_cache import digest
+from .lexical import EXAM_FOCUS as _FOCUS
 
 
-_FOCUS = re.compile(
-    r"期末(?:考试|复习)?(?:考点|重点|范围|提纲|大纲)|考(?:试|核)(?:大纲|范围|重点|要点)|"
-    r"高频(?:考点|考题|题型|题目|主题)|必考|必背|复习(?:提纲|重点)|老师[划画]?重点|"
-    r"(?:final[ _-]*)?exam[ _-]*(?:outline|topics?|focus|scope)|high[ -]frequency[ -](?:questions?|topics?)",
-    re.I,
-)
 _INSTRUCTION = """同时编写考前速背表与开卷索引。仅凭提供的资料，用指定语言，只输出 JSON。
 若 basis 为 explicit，严格限于 exam_points，逐个提炼其对应的知识，不要扩展到其他主题。
 否则综合大纲章节、星级、讲义密度、题库原题数及 T0 权重自主判断考试优先级，不声称是老师划定的范围。

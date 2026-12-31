@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, KeyRound, Loader2, LockKeyhole } from 'lucide-react';
-import { apiPost, studyApi, type TeacherConnection } from '@/lib/api';
+import { apiPost, studyApi } from '@/lib/api';
 import type { DoctorEntry, DoctorResult, Lang, ProviderPresetsResponse, SettingsConfig } from '@/lib/types';
 import { recommendedModel, serviceName } from '@/lib/teacherSetup';
 import { ConnectionActions } from './ConnectionActions';
@@ -31,7 +31,6 @@ export function ProviderQuickSetup({
   lang,
   disabled,
   onConfigured,
-  onConnection,
   settings,
   report,
   onSavingChange,
@@ -39,7 +38,6 @@ export function ProviderQuickSetup({
   lang: Lang;
   disabled: boolean;
   onConfigured: (updated: SettingsConfig) => void;
-  onConnection?: (connection: TeacherConnection) => void;
   settings?: SettingsConfig;
   report?: DoctorResult | null;
   onSavingChange?: (saving: boolean) => void;
@@ -259,7 +257,6 @@ export function ProviderQuickSetup({
           <ConnectionActions lang={lang} testId="quick-provider-test" role="core" disabled={!canConnect}
             draft={{ ...effort.draft, base_url: activePreset.base_url, custom_openai: false,
               timeout: settings?.timeout, ...(reuse ? {} : { api_key: key }) }}
-            onConnection={onConnection}
             onRefresh={entry => setRefreshed({ preset: activePreset.id, info: entry })} />
           <p className="nw-form-help">
             {zh ? `刷新和测试只向 ${name} 查询模型或发送一句测试消息，不带课件，不保存密钥。上课时，相关提问和资料片段会发给 ${name}。`

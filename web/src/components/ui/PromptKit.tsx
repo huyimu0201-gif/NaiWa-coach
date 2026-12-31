@@ -156,7 +156,7 @@ export function ScrollToBottomButton({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className="glass-panel fixed bottom-24 right-6 z-30 inline-flex size-9 items-center justify-center rounded-full text-[var(--ink)] hover:border-[var(--accent)] transition-all cursor-pointer"
+      className="glass-panel fixed bottom-24 right-6 z-30 inline-flex size-9 items-center justify-center rounded-full text-[var(--ink)] hover:border-[var(--accent)] transition-colors cursor-pointer"
     >
       <ChevronDown className="size-4" />
     </button>

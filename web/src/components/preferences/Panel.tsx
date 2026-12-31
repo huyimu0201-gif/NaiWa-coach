@@ -1,9 +1,10 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, BookOpen, Cable, FileStack, FolderOpen, FolderPlus, Layers, Package, PanelsTopLeft,
   GraduationCap, Smartphone, Settings2, ShieldCheck, SlidersHorizontal, X, type LucideIcon,
 } from 'lucide-react';
 import type { Lang } from '@/lib/types';
+import { motionDuration, settleEasing, useMotionTier, useStepMotion } from '@/lib/prismMotion';
 import '@/styles/settings.css';
 
 type Tab<T extends string> = { id: T; label: string; compact?: string };
@@ -17,6 +18,7 @@ type PanelProps<T extends string> = {
   lang: Lang;
   tabs: readonly Tab<T>[];
   active: T;
+  subpage?: string;
   onTab: (id: T) => void;
   onClose: () => void;
   locked?: boolean;
@@ -27,17 +29,35 @@ type PanelProps<T extends string> = {
 };
 
 export function Panel<T extends string>({
-  name, title, lang, tabs, active, onTab, onClose, locked, tabsDisabled, footer, persistent, children,
+  name, title, lang, tabs, active, subpage, onTab, onClose, locked, tabsDisabled, footer, persistent, children,
 }: PanelProps<T>) {
   const nav = useRef<HTMLDivElement>(null);
   const HeaderIcon = name === 'settings' ? Settings2 : BookOpen;
-  const previous = useRef(active);
-  useEffect(() => {
-    if (previous.current === active) return;
-    previous.current = active;
-    // Links and validation can navigate without direct tab interaction.
-    nav.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-  }, [active]);
+  const page = useStepMotion<HTMLDivElement>(active + '/' + (subpage ?? ''));
+  const previous = useRef<HTMLSpanElement | null>(null);
+  const moving = useRef<Animation | null>(null);
+  const tier = useMotionTier();
+  useLayoutEffect(() => {
+    const tab = nav.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    const next = tab?.querySelector<HTMLSpanElement>('.nw-form-marker');
+    const old = previous.current;
+    previous.current = next ?? null;
+    if (tier !== 'standard') moving.current?.cancel();
+    if (!tab || !next || !old || old === next) return;
+    if (tier === 'standard' && old.isConnected && next.animate) {
+      // Read the moving highlight before cancellation, including rapid arrow keys.
+      const from = old.getBoundingClientRect();
+      const to = next.getBoundingClientRect();
+      moving.current?.cancel();
+      if (from.width && to.width) {
+        moving.current = next.animate([
+          { transform: `translateX(${from.left - to.left}px) scaleX(${from.width / to.width})` },
+          { transform: 'none' },
+        ], { duration: motionDuration('swap', tier), easing: settleEasing });
+      }
+    }
+    tab.focus();
+  }, [active, tier]);
   const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const n = tabs.length;
     const next = {
@@ -61,10 +81,11 @@ export function Panel<T extends string>({
         {tabs.map(({ id, label, compact }, i) => {
           const Icon = tabIcons[id] ?? SlidersHorizontal;
           return (
-            <button type="button" role="tab" key={id} data-testid={`${name}-tab-${id}`}
+            <button type="button" role="tab" key={id} data-no-press data-testid={`${name}-tab-${id}`}
               id={`${name}-tab-${id}`} aria-controls={`${name}-page-${id}`} aria-label={label}
               disabled={locked || tabsDisabled} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
               onKeyDown={e => move(e, i)} onClick={() => onTab(id)}>
+              <span className="nw-form-marker" aria-hidden />
               <Icon size={16} aria-hidden />
               {lang === 'en' && compact ? <>
                 <span className="nw-form-long">{label}</span>
@@ -75,7 +96,7 @@ export function Panel<T extends string>({
         })}
       </div>
       {tabs.map(({ id }) => (
-        <div key={id} className="nw-form-page" role="tabpanel" hidden={active !== id} tabIndex={0}
+        <div key={id} ref={active === id ? page : null} className="nw-form-page" role="tabpanel" hidden={active !== id} tabIndex={0}
           id={`${name}-page-${id}`} aria-labelledby={`${name}-tab-${id}`}>
           {id === persistent?.id ? persistent.content : active === id && children}
         </div>
@@ -112,7 +133,7 @@ export function Toggle({ checked, onChange, title, children, testId, disabled }:
         <strong>{title}</strong>
         {children && <p className="nw-form-help">{children}</p>}
       </div>
-      <button type="button" role="switch" aria-checked={checked} aria-label={title} data-testid={testId}
+      <button type="button" role="switch" data-no-press aria-checked={checked} aria-label={title} data-testid={testId}
         disabled={disabled} onClick={() => onChange(!checked)}>
         <span />
       </button>

@@ -199,6 +199,10 @@ describe('Phase 2B · 4-Lane IA convergence (#84, #99)', () => {
     );
     expect(graphHtml).toContain('data-testid="practice-embedded-graph"');
     expect(graphHtml).toContain('GRAPH-EMBED');
+    const rail = graphHtml.slice(graphHtml.indexOf('data-testid="review-mode-rail"'), graphHtml.indexOf('</header>'));
+    expect(rail).toMatch(/data-testid="review-open-graph"[^>]*aria-pressed="true"/);
+    expect(graphHtml.match(/data-testid="review-open-graph"/g)).toHaveLength(1);
+    expect(rail).toMatch(/id="practice-tab-fsrs"[^>]*tabindex="0"/);
   });
 });
 

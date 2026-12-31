@@ -9,6 +9,7 @@ import type { TeacherConnection } from '@/lib/api';
 import type { Lang } from '@/lib/types';
 import type { useJobController } from '@/lib/useJobController';
 import { formatClock } from '@/lib/utils';
+import { usePopoverPresence } from '@/lib/prismMotion';
 import { stageLabel } from '@/lib/i18n';
 import { progressLabel } from '@/lib/jobLifecycle';
 
@@ -162,7 +163,9 @@ export function DynamicIsland({
   const ui = useWorkspace();
   const zh = lang === 'zh';
   const remaining = useStore(ui.clock.remaining);
+  const lesson = useStore(ui.liveStatus);
   const jobs = useJobHeaders();
+  const showPanel = usePopoverPresence(open);
   const done = useStore(ui.completion);
   const dueFlash = useDueFlash(due + remediation);
   const { handlePauseJob, handleResumeJob, handleCancelJob, handleOfflineBridgeFromIsland } = controller;
@@ -186,11 +189,10 @@ export function DynamicIsland({
           : mood === 'done' ? 'done'
             : 'idle';
 
-  const beamState = mood === 'active' ? 'running' : mood === 'paused' ? 'paused' : 'idle';
   const idleLabel = zh ? '奶蛙引擎' : 'NaiWa Engine';
 
   const status = locked ? (zh ? '闭卷进行中' : 'Exam in progress')
-    : live ? (zh ? '正在讲解' : 'Teaching live')
+    : live ? lesson?.label || (zh ? '正在准备课堂' : 'Preparing lesson')
     : jobs.length > 1 ? (zh ? `${jobs.length} 项后台任务` : `${jobs.length} background jobs`)
     : jobs[0] ? jobs[0].label
     : done ? (done.kind === 'set' ? (zh ? '本组完成' : 'Set complete') : (zh ? '已完成' : 'Completed'))
@@ -200,7 +202,7 @@ export function DynamicIsland({
   const headline = open && mood === 'idle' ? (zh ? '长任务中心' : 'Activity center') : status;
 
   // Keep collapsed subline honest & job-centric; never impersonate a connection dot.
-  const subline = mood === 'active' && live ? (zh ? '流式生成中' : 'Streaming response')
+  const subline = mood === 'active' && live ? lesson?.elapsed
     : (mood === 'active' || mood === 'paused') && jobs[0] ? (
       jobs[0].phase === 'paused'
         ? (zh ? '已暂停' : 'Paused')
@@ -218,7 +220,7 @@ export function DynamicIsland({
   const panelStatus = locked
     ? { text: zh ? '闭卷锁屏中' : 'Closed exam', tone: 'warn' as const }
     : live
-      ? { text: zh ? 'AI 讲解进行中' : 'Streaming turn', tone: 'ok' as const }
+      ? { text: status, tone: 'ok' as const }
       : jobs.length > 0
         ? {
             text: running
@@ -242,11 +244,8 @@ export function DynamicIsland({
       data-testid="dynamic-island"
       data-menu="jobs"
       data-mood={mood}
-      data-state={beamState}
-      data-expanded={open || mood !== 'idle'}
       data-open={open}
     >
-      <span className="prism-border-beam" aria-hidden="true" />
       <button
         type="button"
         className="nw-island-trigger"
@@ -263,7 +262,7 @@ export function DynamicIsland({
           aria-atomic="true"
           data-testid={mood === 'done' ? 'island-done-pill' : undefined}
         >
-          <span key={headline}>{headline}</span>
+          <span key={mood}>{headline}</span>
           {subline && <small title={subline}>{subline}</small>}
         </span>
         {mood === 'done' ? <Check aria-hidden />
@@ -282,117 +281,120 @@ export function DynamicIsland({
           {locked ? <Lock /> : <Clock3 />}<span className="nw-time" data-testid="mock-countdown">{formatClock(remaining)}</span>
         </button>
       )}
-      {open && (
+      {showPanel && (
         <section
+          inert={!open}
           id="nw-island-panel"
           className="nw-popover nw-jobs"
           data-testid="island-live-panel"
           aria-label={zh ? '奶蛙 · 长任务中心' : 'NaiWa · Activity center'}
         >
-          <div className="nw-island-status-bar">
-            <span className="nw-island-status-pill" data-tone={panelStatus.tone}>
-              {panelStatus.text}
-            </span>
-            <span className="nw-island-course-cue" title={courseName || courseCue}>
-              <BookOpenCheck size={13} aria-hidden />
-              {jobs.length > 0
-                ? (zh ? `${jobs.length} 项任务` : `${jobs.length} job(s)`)
-                : courseCue}
-            </span>
-          </div>
+          <div className="nw-jobs-body">
+            <div className="nw-island-status-bar">
+              <span className="nw-island-status-pill" data-tone={panelStatus.tone}>
+                {panelStatus.text}
+              </span>
+              <span className="nw-island-course-cue" title={courseName || courseCue}>
+                <BookOpenCheck size={13} aria-hidden />
+                {jobs.length > 0
+                  ? (zh ? `${jobs.length} 项任务` : `${jobs.length} job(s)`)
+                  : courseCue}
+              </span>
+            </div>
 
-          {locked && <button type="button" className="nw-btn quiet" onClick={onExam}>
-            <Lock />{zh ? '返回考场' : 'Return to exam'}<ArrowRight />
-          </button>}
-          {live && (
-            <div className="nw-island-live">
-              <OpticalAperture state="active" size="xs" />
-              <div className="nw-island-live-copy">
-                <strong>{zh ? '正在实时生成本轮回复' : 'Streaming current turn'}</strong>
-                <PrismProgressBar value={65} max={100} tone="prism" thin indeterminate />
-              </div>
-            </div>
-          )}
-          {jobs.map(job => {
-            const id = job.jobId;
-            const paused = job.phase === 'paused';
-            const phase = job.phase === 'starting' ? (zh ? '等待受理' : 'Awaiting receipt')
-              : job.phase === 'accepted' ? (zh ? '已受理' : 'Accepted')
-              : job.phase === 'pause_requested' ? (zh ? '等待暂停确认' : 'Pause requested')
-              : job.phase === 'cancel_requested' ? (zh ? '停止请求已收到，等待任务结束' : 'Stop requested, awaiting completion')
-              : job.phase === 'committing' ? (zh ? '正在保存结果' : 'Committing')
-              : paused ? (zh ? '已暂停' : 'Paused') : progressLabel(job.progress, lang);
-            const stage = job.progress?.stage || job.stage;
-            const hasTotal = Boolean(job.progress && job.progress.total > 0);
-            const pct = hasTotal ? Math.round((job.progress!.current / job.progress!.total) * 100) : null;
-            return <div key={id} className="nw-island-job">
-              <div className="nw-island-job-head">
-                <strong>{job.label}</strong>
-                {pct !== null && <span className="nw-island-job-pct">{pct}%</span>}
-              </div>
-              <p>{phase || (stage && stageLabel(stage, lang))}
-                {job.operationId && <span title={job.operationId}> · #{job.operationId.slice(0, 8)}</span>}
-                {hasTotal ? ' · ' + job.progress!.current + ' / ' + job.progress!.total : null}</p>
-              <PrismProgressBar
-                value={hasTotal ? job.progress!.current : 40}
-                max={hasTotal ? job.progress!.total : 100}
-                tone={paused ? 'warn' : 'prism'}
-                indeterminate={!hasTotal && !paused}
-                thin
-              />
-              <div className="nw-actions">
-                {job.isIndexJob && <button type="button" className="nw-btn" data-testid={paused ? 'island-resume-btn' : 'island-pause-btn'}
-                  onClick={() => void (paused ? handleResumeJob(id) : handlePauseJob(id))}>
-                  {paused ? <Play /> : <Pause />}{paused ? (zh ? '继续' : 'Resume') : (zh ? '暂停' : 'Pause')}</button>}
-                {job.hasBridge && <button type="button" className="nw-btn" data-testid="island-bridge-btn" onClick={() => void handleOfflineBridgeFromIsland(id)}>
-                  <Unplug />{zh ? '转离线' : 'Offline'}</button>}
-                <button type="button" className="nw-btn" data-testid="island-cancel-btn" onClick={() => void handleCancelJob(id)}>
-                  <Square />{zh ? '取消' : 'Cancel'}</button>
-              </div>
-            </div>;
-          })}
-          {!locked && (
-            <div className="nw-island-links">
-              <button type="button" className="nw-island-model-btn" data-testid="island-model-switch" onClick={onModel} title={routeSummary}>
-                <Settings2 />
-                <span className="nw-island-model-meta">
-                  <small>{zh ? 'AI 老师连接与路由' : 'AI teacher & routing'}</small>
-                  <span className="nw-island-model">{routeSummary}</span>
-                </span>
-                <span className="nw-island-switch-tag">{zh ? '设置' : 'Setup'}</span>
-                <ArrowRight />
-              </button>
-              {(onVision || onMaterials) && (
-                <div className="nw-cockpit-grid">
-                  {onVision && (
-                    <button type="button" className="nw-cockpit-tile" data-testid="island-jump-vision" onClick={onVision}>
-                      <Camera />
-                      <span>{zh ? '识图解题' : 'Vision solver'}</span>
-                    </button>
-                  )}
-                  {onMaterials && (
-                    <button type="button" className="nw-cockpit-tile" data-testid="island-jump-materials" onClick={onMaterials}>
-                      <LibraryBig />
-                      <span>{zh ? '课程资料' : 'Materials'}</span>
-                    </button>
-                  )}
+            {locked && <button type="button" className="nw-btn quiet" onClick={onExam}>
+              <Lock />{zh ? '返回考场' : 'Return to exam'}<ArrowRight />
+            </button>}
+            {live && (
+              <div className="nw-island-live">
+                <OpticalAperture state="active" size="xs" />
+                <div className="nw-island-live-copy">
+                  <strong>{[status, lesson?.elapsed].filter(Boolean).join(' · ')}</strong>
+                  <PrismProgressBar value={65} max={100} tone="prism" thin indeterminate />
                 </div>
-              )}
-              {due > 0 && <button type="button" onClick={() => onReview('fsrs')}>
-                <Layers /><span>{zh ? '到期复习' : 'Due cards'}</span><b>{due}</b><ArrowRight />
-              </button>}
-              {remediation > 0 && <button type="button" onClick={() => onReview('remediation')}>
-                <ShieldAlert /><span>{zh ? '卡壳补救' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
-              </button>}
-            </div>
-          )}
-          {!locked && !live && !jobs.length && !due && !remediation && (
-            <p className="nw-island-footnote">
-              {zh
-                ? '顶部仅汇总长任务（流式讲解、识图解析与资料索引）；下一条消息的实际模型与去向显示在输入框旁。'
-                : 'Long-running jobs appear here; the next turn’s actual model and destination appear beside the composer.'}
-            </p>
-          )}
+              </div>
+            )}
+            {jobs.map(job => {
+              const id = job.jobId;
+              const paused = job.phase === 'paused';
+              const phase = job.phase === 'starting' ? (zh ? '等待受理' : 'Awaiting receipt')
+                : job.phase === 'accepted' ? (zh ? '已受理' : 'Accepted')
+                : job.phase === 'pause_requested' ? (zh ? '等待暂停确认' : 'Pause requested')
+                : job.phase === 'cancel_requested' ? (zh ? '停止请求已收到，等待任务结束' : 'Stop requested, awaiting completion')
+                : job.phase === 'committing' ? (zh ? '正在保存结果' : 'Committing')
+                : paused ? (zh ? '已暂停' : 'Paused') : progressLabel(job.progress, lang);
+              const stage = job.progress?.stage || job.stage;
+              const hasTotal = Boolean(job.progress && job.progress.total > 0);
+              const pct = hasTotal ? Math.round((job.progress!.current / job.progress!.total) * 100) : null;
+              return <div key={id} className="nw-island-job">
+                <div className="nw-island-job-head">
+                  <strong>{job.label}</strong>
+                  {pct !== null && <span className="nw-island-job-pct">{pct}%</span>}
+                </div>
+                <p>{phase || (stage && stageLabel(stage, lang))}
+                  {job.operationId && <span title={job.operationId}> · #{job.operationId.slice(0, 8)}</span>}
+                  {hasTotal ? ' · ' + job.progress!.current + ' / ' + job.progress!.total : null}</p>
+                <PrismProgressBar
+                  value={hasTotal ? job.progress!.current : 40}
+                  max={hasTotal ? job.progress!.total : 100}
+                  tone={paused ? 'warn' : 'prism'}
+                  indeterminate={!hasTotal && !paused}
+                  thin
+                />
+                <div className="nw-actions">
+                  {job.isIndexJob && <button type="button" className="nw-btn" data-testid={paused ? 'island-resume-btn' : 'island-pause-btn'}
+                    onClick={() => void (paused ? handleResumeJob(id) : handlePauseJob(id))}>
+                    {paused ? <Play /> : <Pause />}{paused ? (zh ? '继续' : 'Resume') : (zh ? '暂停' : 'Pause')}</button>}
+                  {job.hasBridge && <button type="button" className="nw-btn" data-testid="island-bridge-btn" onClick={() => void handleOfflineBridgeFromIsland(id)}>
+                    <Unplug />{zh ? '转离线' : 'Offline'}</button>}
+                  <button type="button" className="nw-btn" data-testid="island-cancel-btn" onClick={() => void handleCancelJob(id)}>
+                    <Square />{zh ? '取消' : 'Cancel'}</button>
+                </div>
+              </div>;
+            })}
+            {!locked && (
+              <div className="nw-island-links">
+                <button type="button" className="nw-island-model-btn" data-testid="island-model-switch" onClick={onModel} title={routeSummary}>
+                  <Settings2 />
+                  <span className="nw-island-model-meta">
+                    <small>{zh ? 'AI 老师连接与路由' : 'AI teacher & routing'}</small>
+                    <span className="nw-island-model">{routeSummary}</span>
+                  </span>
+                  <span className="nw-island-switch-tag">{zh ? '设置' : 'Setup'}</span>
+                  <ArrowRight />
+                </button>
+                {(onVision || onMaterials) && (
+                  <div className="nw-cockpit-grid">
+                    {onVision && (
+                      <button type="button" className="nw-cockpit-tile" data-testid="island-jump-vision" onClick={onVision}>
+                        <Camera />
+                        <span>{zh ? '识图解题' : 'Vision solver'}</span>
+                      </button>
+                    )}
+                    {onMaterials && (
+                      <button type="button" className="nw-cockpit-tile" data-testid="island-jump-materials" onClick={onMaterials}>
+                        <LibraryBig />
+                        <span>{zh ? '课程资料' : 'Materials'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+                {due > 0 && <button type="button" onClick={() => onReview('fsrs')}>
+                  <Layers /><span>{zh ? '到期复习' : 'Due cards'}</span><b>{due}</b><ArrowRight />
+                </button>}
+                {remediation > 0 && <button type="button" onClick={() => onReview('remediation')}>
+                  <ShieldAlert /><span>{zh ? '卡壳补救' : 'Remediation'}</span><b>{remediation}</b><ArrowRight />
+                </button>}
+              </div>
+            )}
+            {!locked && !live && !jobs.length && !due && !remediation && (
+              <p className="nw-island-footnote">
+                {zh
+                  ? '顶部仅汇总长任务（流式讲解、识图解析与资料索引）；下一条消息的实际模型与去向显示在输入框旁。'
+                  : 'Long-running jobs appear here; the next turn’s actual model and destination appear beside the composer.'}
+              </p>
+            )}
+          </div>
         </section>
       )}
     </div>

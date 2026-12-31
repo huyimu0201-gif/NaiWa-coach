@@ -1,9 +1,11 @@
 import { CLI_NAMES, modelProvider, type ModelRole } from '@/components/preferences/modelPrivacy';
 import { providerInfo, recommendedModel, teacherTestPassed } from './teacherSetup';
 import type { DoctorResult, Lang, ModelJobResult, ProviderPreset, SettingsConfig } from './types';
+import type { TeacherConnection } from './api';
 
 export type ConnectionDraft = Partial<SettingsConfig> & { api_key?: string; anthropic_api_key?: string };
 export type ConnectionResult = ModelJobResult & {
+  connection?: TeacherConnection;
   latency_ms?: number;
   model?: string;
   model_source?: 'reported' | 'requested' | 'default';
@@ -62,21 +64,33 @@ export function connectionTarget(draft: ConnectionDraft, role: ModelRole) {
   };
 }
 
+function diagnosticDetails(warning: string, diagnostic?: string) {
+  const safe = warning.match(/^(?:HTTP \d{3}|CLI failed \(exit -?\d+\))$/)?.[0];
+  // Never display free-form CLI output, secrets, paths or account metadata.
+  const fields = typeof diagnostic === 'string' ? diagnostic.split(' · ').filter(item =>
+    /^(?:stage=(?:launcher|queue|login|first_frame|first_answer|stream|final|protocol|request)|timeout=\d{1,3}(?:\.\d{1,2})?s|exit=(?:None|-?\d{1,12})(?: \(terminated\))?|stdin_eof=(?:sent|broken_pipe|pending)|stdout_eof=(?:received|missing)|stderr=(?:empty|redacted|quota|auth|network|transport|timeout|cli_protocol|not_signed_in))$/.test(item)) : [];
+  return [safe, ...fields].filter(Boolean).join(' · ') || undefined;
+}
+
 export function responseStatus(result: ConnectionResult | undefined, provider: string, elapsed: number) {
   const latency = typeof result?.latency_ms === 'number' && Number.isFinite(result.latency_ms)
     ? result.latency_ms : elapsed;
   const latencyMs = Math.max(0, Math.round(latency));
-  if (result && teacherTestPassed(result, provider)) {
+  const conn = result?.connection;
+  const reachableOnly = Boolean(conn && conn.provider === provider && provider !== 'offline'
+    && result?.provider === provider && !result.error && !result.warning && !result.cache_hit
+    && conn.connection_reachable && conn.protocol_ok === null && !conn.last_error);
+  if (result && (reachableOnly || teacherTestPassed(result, provider))) {
     // Do not display arbitrary service output, endpoint paths or tokens as model IDs.
     const model = typeof result.model === 'string' && /^[\w.][\w.:+/@-]{0,191}$/.test(result.model)
       && !/(?:^|\/)(?:sk-|sess-|rk-|AIza|gsk_|ghp_)|:\/|^file:/i.test(result.model) ? result.model : '';
-    return { ok: true as const, model, source: result.model_source, latencyMs };
+    return { ok: true as const, model, source: result.model_source, latencyMs, reachableOnly };
   }
   const warning = typeof result?.warning === 'string' ? result.warning : '';
   return {
     ok: false as const, latencyMs,
-    error: warning === 'API key missing' ? warning : result?.error_code || result?.error || warning || 'unavailable',
-    detail: warning.match(/^(?:HTTP \d{3}|CLI failed \(exit -?\d+\))$/)?.[0],
+    error: warning === 'API key missing' ? warning : result?.error_code || conn?.last_error || result?.error || warning || 'unavailable',
+    detail: diagnosticDetails(warning, result?.diagnostic),
   };
 }
 
@@ -86,5 +100,6 @@ export function responseLabel(status: Extract<TestStatus, { ok: true }>, lang: L
   const zh = lang === 'zh';
   const name = !status.model ? (zh ? '服务未返回模型名' : 'Model not reported')
     : status.source === 'requested' ? (zh ? '请求模型 ' : 'Requested ') + status.model : status.model;
-  return [zh ? '连接成功' : 'Connected', `${status.latencyMs} ms`, name].join(' · ');
+  const label = status.reachableOnly ? (zh ? '服务可达' : 'Reachable') : (zh ? '连接成功' : 'Connected');
+  return [label, `${status.latencyMs} ms`, name].join(' · ');
 }

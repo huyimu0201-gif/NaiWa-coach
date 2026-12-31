@@ -38,6 +38,49 @@ def _launcher(monkeypatch, script):
     monkeypatch.setattr(cli, "executable", lambda *_: [sys.executable, "-I", "-u", "-c", script])
 
 
+def test_cold_lesson_distinguishes_discovery_metadata_and_answer(tmp_path, monkeypatch):
+    from cram_coach import operations, web
+
+    script = """
+import sys, json
+if '--help' in sys.argv:
+    print('--model --output-format stream-json --input-format stream-json --print-timeout --sandbox --print')
+else:
+    json.load(sys.stdin.buffer)
+    for kind, value in [('agent_response',' '),('user_input','QUESTION'),('user_input','QUESTION'),
+                        ('thinking','PRIVATE'),('agent_response','lesson')]:
+        print(json.dumps(dict(event='step_update',step_update=dict(step_type=kind,text_delta=value))))
+    print(json.dumps(dict(event='result',result=dict(status='SUCCESS',response='lesson'))))
+"""
+    monkeypatch.setattr(cli, "executable", lambda *_: [sys.executable, "-I", "-u", "-c", script])
+    service.handle(tmp_path, "demo")
+    jobs = web.Jobs(tmp_path)
+    jobs.log_path = tmp_path / "events.jsonl"
+    for n in range(2):
+        op = f"lesson-test-{n}"
+        key = jobs.start(dict(task="tutor_live", course="Orbit", operation_id=op,
+                              id=1, defer_check=True))["job"]
+        frames = list(jobs.events(jobs.table[key], named=True))
+        assert frames[-1]["state"] == "completed"
+        assert frames[-1]["result"]["provider"] == "agy", frames[-1]["result"].get("warning")
+        assert "".join(x.get("delta", "") for x in frames).strip() == "lesson"
+        labels = [x["progress"]["stage"] for x in frames if x.get("progress")]
+        assert labels[0] == "preparing" and labels.index("waiting_response") < labels.index("receiving")
+        assert labels.index("starting_cli") < labels.index("waiting_response")
+        assert ("discovery" in labels) == (n == 0)
+        operations._records.join()
+        raw = jobs.log_path.read_text("utf8")
+        assert "PRIVATE" not in raw and "QUESTION" not in raw
+        rows = [json.loads(row) for row in raw.splitlines()]
+        trace = [r for r in rows if r["operation_id"] == op]
+        assert [r["probe"] for r in trace if r["stage"] == "cli_started"] == ([1, 0] if n == 0 else [0])
+        stages = [r["stage"] for r in trace if not r.get("probe")]
+        assert "stdin_sent" in stages
+        assert stages.count("cli_input_seen") == 1
+        assert stages.index("first_cli_frame") < stages.index("cli_input_seen") < stages.index("first_answer_frame")
+        assert stages.index("first_raw_byte") < stages.index("first_answer_frame") < stages.index("first_delta")
+
+
 def test_live_agy_one_ndjson_request_eof_and_no_newline_reply(tmp_path, monkeypatch):
     gate = tmp_path / "received"
     script = f"""

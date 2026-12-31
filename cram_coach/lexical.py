@@ -75,7 +75,19 @@ def _aliases(title, anchor, body):
     return json.dumps(sorted(pairs), ensure_ascii=False)
 
 
+EXAM_FOCUS = re.compile(
+    r"期末(?:考试|复习)?(?:考点|重点|范围|提纲|大纲)|考(?:试|核)(?:大纲|范围|重点|要点)|"
+    r"高频(?:考点|考题|题型|题目|主题)|必考|必背|复习(?:提纲|重点)|老师[划画]?重点|"
+    r"(?:final[ _-]*)?exam[ _-]*(?:outline|topics?|focus|scope)|high[ -]frequency[ -](?:questions?|topics?)",
+    re.I,
+)
+
+
 def register(db):
+    from .source_refs import page_revision
+
+    db.create_function("naiwa_revision", 4, page_revision, deterministic=True)
+    db.create_function("naiwa_focus", 1, lambda body: int(bool(EXAM_FOCUS.search(body or ""))), deterministic=True)
     db.create_function("naiwa_tokenize", 1, tokenize, deterministic=True)
     db.create_function("naiwa_aliases", 3, _aliases, deterministic=True)
 
@@ -94,9 +106,28 @@ def _index(where):
     )
 
 
+def _page_signals(db):
+    # Only a digest and a candidate bit. Visibility, solution stripping and
+    # quotation checks must still run under the reader's current permissions.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='page_signals'").fetchone():
+        return
+    db.execute("""CREATE TABLE page_signals(
+        page_id INTEGER PRIMARY KEY, revision TEXT NOT NULL, may_focus INTEGER NOT NULL)""")
+    db.execute("""INSERT INTO page_signals
+        SELECT id,naiwa_revision(num,ocr,body,anchor),naiwa_focus(body) FROM pages""")
+    for event, action in (("insert", "INSERT"), ("delete", "DELETE"),
+                          ("update", "UPDATE OF id,num,ocr,body,anchor")):
+        remove = "DELETE FROM page_signals WHERE page_id=old.id;" if event != "insert" else ""
+        add = """INSERT INTO page_signals VALUES(new.id,
+            naiwa_revision(new.num,new.ocr,new.body,new.anchor),naiwa_focus(new.body));""" if event != "delete" else ""
+        db.execute(f"""CREATE TRIGGER page_signals_{event} AFTER {action} ON pages
+            BEGIN {remove} {add} END""")
+
+
 def migrate(db):
     """Build once, then cover imports, OCR, paper sealing and snapshot restores."""
     register(db)
+    _page_signals(db)
     if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='page_fts'"
     ).fetchone():

@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -77,7 +78,12 @@ def classroom(page):
     t = page.get_by_test_id
     t("live-example").wait_for()
     page.evaluate("document.fonts.ready")
-    page.evaluate("window.scrollTo({top:112,behavior:'instant'})")
+    # Measure a reader in history, outside the 48px auto-follow zone at every DPI.
+    t("live-transcript").evaluate("""thread => {
+        const dock = document.querySelector('.nw-composer-dock').getBoundingClientRect();
+        const end = thread.getBoundingClientRect().bottom + scrollY;
+        window.scrollTo({top: Math.min(112, end - dock.top - 80), behavior: 'instant'});
+    }""")
     field = t("live-question-input")
     field.evaluate("e => e.focus({preventScroll:true})")
     page.wait_for_timeout(260)
@@ -85,6 +91,8 @@ def classroom(page):
     field.evaluate("e=>e.blur()")
     t("live-prism-composer").evaluate("""dock => {
         const foot=dock.querySelector('.nw-composer-footer');
+        const end=document.querySelector('[data-testid=live-transcript]').getBoundingClientRect().bottom;
+        if (end - dock.getBoundingClientRect().top + 12 <= 48) throw Error('reader is following');
         const css=getComputedStyle(dock);
         if (!css.backdropFilter.includes('28px') ||
             getComputedStyle(document.documentElement).overflowAnchor !== 'none' ||
@@ -99,7 +107,7 @@ def classroom(page):
     }""")
     t("live-example").click()
     expect(t("live-stream")).to_contain_text("正方向")
-    expect(t("live-thinking-status")).to_contain_text("已等待")
+    expect(t("live-thinking-status")).to_contain_text(re.compile(r"已用 [1-9]\d* 秒"))
     t("live-thinking-status").wait_for(state="detached")
     t("live-class").get_by_test_id("connection-recovery").wait_for()
     page.wait_for_timeout(400)

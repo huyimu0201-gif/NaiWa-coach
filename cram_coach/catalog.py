@@ -128,18 +128,10 @@ def concept(db, course, args):
     cid = _identifier(args["id"])
     if args.get("archived") or "pages" in args or cid is None:
         raise ValueError("Expected an active topic without an explicit page selection")
-    # Only the first request per revision builds all verification reservations.
-    node = next(
-        (
-            item
-            for item in outline.overview(db, course)["concepts"]
-            if item["id"] == cid
-        ),
-        None,
-    )
+    node = outline.metadata(db, course, cid)
     if node is None:
         node = learn.topic(db, course, cid)
-        verification.enrich(db, course, [node])
+        verification.enrich(db, course, [node], verification.teaching_pool(db, course))
     sources = pages(db, course, dict(args, concept_id=cid))
     preview = questions(db, course, dict(concept_id=cid, limit=3))
     return dict(

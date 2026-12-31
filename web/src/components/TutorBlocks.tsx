@@ -9,7 +9,6 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import { apiPost } from '@/lib/api';
 import type { ConceptSummary, Lang, PageRecord, TeachingBlock, TutorResponse } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -52,11 +51,8 @@ function StepsBlock({
 
       <div className="space-y-2">
         {steps.slice(0, revealed).map((st) => (
-          <motion.div
+          <div
             key={st.number}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 32 }}
             className="flex gap-2.5 rounded-xl border border-[var(--line)]/80 bg-[var(--paper)]/75 p-2.5 text-xs"
           >
             <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-mono text-[10px] font-bold text-[var(--solid-ink)]">
@@ -65,7 +61,7 @@ function StepsBlock({
             <div className="min-w-0 flex-1">
               <StreamMarkdown content={st.text} pages={pages} onOpenPage={onOpenPage} lang={lang} />
             </div>
-          </motion.div>
+          </div>
         ))}
       </div>
 
@@ -359,7 +355,7 @@ export function TutorVisualBar({
       </div>
 
       {fetchedBlocks.length > 0 ? (
-        <div className="relative space-y-2.5">
+        <div className="relative space-y-2.5 nw-swap-in">
           <button
             type="button"
             onClick={() => {

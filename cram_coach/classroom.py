@@ -30,15 +30,7 @@ def ordered(db, course, nodes):
 def order(db, course, cid=None):
     from . import indexing
 
-    tree = indexing.tree(db, course)
-    ids = [n["id"] for chapter in tree["chapters"] for section in chapter["sections"]
-           for n in section["concepts"]]
-    manual = [row[0] for row in db.execute(
-        "SELECT concept_id FROM outline_positions WHERE course=? ORDER BY position", (course,)
-    )]
-    if manual:
-        ranks = {key: i for i, key in enumerate(manual)}
-        ids.sort(key=lambda key: ranks.get(key, len(manual)))
+    ids = indexing.progression(db, course)
     revision = sha256(json.dumps([study_cards.scope(db, course), ids]).encode()).hexdigest()
     if cid is not None and cid not in ids:
         raise LookupError("Unknown concept")
@@ -61,10 +53,16 @@ def save_order(db, course, args):
                    ((course, i, n) for n, i in enumerate(ids)))
 
 
-def draft(db, course, args):
-    from . import tutor
+class StaleDraft(ValueError):
+    """A newer save or a clear has already advanced this draft."""
 
-    session, lesson, turns = tutor.load(db, course, args.get("session_id"))
+
+def draft(db, course, args):
+    sid = args.get("session_id")
+    if type(sid) is not int:
+        raise ValueError("Expected integer session_id")
+    if not db.execute("SELECT 1 FROM tutor_sessions WHERE course=? AND id=?", (course, sid)).fetchone():
+        raise LookupError("Unknown tutor session")
     check_id, attempt = args.get("check_id"), args.get("attempt")
     purpose = args.get("purpose")
     parent = args.get("parent_turn_id", 0)
@@ -72,18 +70,22 @@ def draft(db, course, args):
     if (not isinstance(check_id, str) or not check_id or len(check_id) > 160
             or type(attempt) is not int or not 0 <= attempt < 2**31
             or purpose not in ("answer", "ask", "retest", "recall")
-            or type(parent) is not int or parent and parent not in {t["id"] for t in turns}
+            or type(parent) is not int or parent and not db.execute(
+                "SELECT 1 FROM tutor_turns WHERE id=? AND session_id=?", (parent, sid)
+            ).fetchone()
             or not isinstance(anchor, str) or len(anchor) > 256):
         raise ValueError("Invalid draft key")
-    key = (course, session["id"], check_id, attempt, purpose, parent, anchor)
+    key = (course, sid, check_id, attempt, purpose, parent, anchor)
     where = """course=? AND session_id=? AND check_id=? AND attempt=? AND purpose=?
                AND parent_turn_id=? AND anchor=?"""
     row = db.execute(f"SELECT * FROM tutor_drafts WHERE {where}", key).fetchone()
     if "text" not in args:
         return dict(draft=dict(row) if row else None)
-    if not row and (lesson.get("flow") != "live" or not any(
-        c.get("check_id") == check_id for c in lesson["checks"]
-    )):
+    if not row and not db.execute(
+        """SELECT 1 FROM tutor_sessions t, json_each(t.lesson_json,'$.checks') item
+           WHERE t.id=? AND json_extract(t.lesson_json,'$.flow')='live'
+             AND json_extract(item.value,'$.check_id')=?""", (sid, check_id)
+    ).fetchone():
         raise ValueError("Refresh stale check")
     text = args["text"]
     if not isinstance(text, str) or len(text) > 200000 or "\0" in text:
@@ -92,8 +94,10 @@ def draft(db, course, args):
     if type(cursor) is not int or not 0 <= cursor <= len(text):
         raise ValueError("Invalid cursor")
     revision = args.get("revision")
-    if type(revision) is not int or revision != (row["revision"] if row else 0):
-        raise ValueError("Refresh stale draft")
+    if type(revision) is not int or revision < 0:
+        raise ValueError("Invalid draft revision")
+    if revision != (row["revision"] if row else 0):
+        raise StaleDraft("Refresh stale draft")
     # An empty acknowledged revision is a tombstone. A late save cannot revive it.
     db.execute("""INSERT INTO tutor_drafts VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
                   ON CONFLICT DO UPDATE SET text=excluded.text,cursor=excluded.cursor,
@@ -152,9 +156,8 @@ def _batch(db, course, args):
             return task.band != 0, positions.get(task.concept_id, len(positions)), task.order()
 
         reason = "先处理紧急复习，再按目录顺序学习。"
-    result = priority.build(db, course, args, batch_order=key)
-    resume = db.execute("SELECT kind,target_id,updated_at FROM study_resume WHERE course=?",
-                        (course,)).fetchone()
+    result = priority.build(db, course, args, batch_order=key, batch_only=True)
+    resume = sprint.saved_resume(db, course)
     drafts = db.execute(
         """SELECT session_id,check_id,attempt,purpose,parent_turn_id,anchor,updated_at,revision
            FROM tutor_drafts WHERE course=? AND text!='' ORDER BY updated_at DESC""", (course,)
@@ -174,7 +177,7 @@ def _batch(db, course, args):
             """SELECT id FROM scheduled_cards WHERE course=? AND due_at>=?
                ORDER BY due_at,id LIMIT 8""", (course, end.isoformat())
         )]
-    return dict(course=course, goal=goal, reason=reason, resume=dict(resume) if resume else None,
+    return dict(course=course, goal=goal, reason=reason, resume=resume,
                 drafts=list(map(dict, drafts)), minutes=result["minutes"],
                 planned_minutes=result["planned_minutes"], queue=queue, stop_after=len(queue),
                 practice_available=any(t["question_id"] is not None for t in queue),
@@ -199,7 +202,10 @@ def dispatch(db, course, action, args):
     elif action == "tutor_thread":
         from . import conversation, learn
         learn.topic(db, course, cid)
-        result = conversation.project(db, course, cid)
+        exclude = args.get("exclude_session_id")
+        if exclude is not None and (type(exclude) is not int or not 0 < exclude < 2**63):
+            raise ValueError("Expected positive integer exclude_session_id")
+        result = conversation.project(db, course, cid, exclude_session_id=exclude)
         result["progression"] = order(db, course, cid)
     elif action == "study_batch":
         result = _batch(db, course, args)

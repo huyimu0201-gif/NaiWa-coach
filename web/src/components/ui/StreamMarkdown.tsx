@@ -25,14 +25,16 @@ const formulas = createRenderCache<HTMLSpanElement>(96, 16000);
 const markdown = createRenderCache<React.ReactNode[]>(160);
 const code = createRenderCache<CodeLine[]>(64, 80000);
 
-const MathFormula = React.memo(function MathFormula({ tex, displayMode }: { tex: string; displayMode: boolean }) {
+const MathFormula = React.memo(function MathFormula({ tex, displayMode, literal }: {
+  tex: string; displayMode: boolean; literal?: string;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
     let cancelled = false;
-    node.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
+    node.textContent = literal ?? (displayMode ? `$$${tex}$$` : `$${tex}$`);
     void Promise.all([import('katex'), ensureMathStyles()]).then(([{ default: katex }]) => {
       if (cancelled) return;
       const template = formulas.read(`${Number(displayMode)}:${tex}`, () => {
@@ -47,7 +49,7 @@ const MathFormula = React.memo(function MathFormula({ tex, displayMode }: { tex:
       node.replaceChildren(...Array.from(template.childNodes, child => child.cloneNode(true)));
     }).catch(() => { /* Keep literal TeX if the asset or formula fails. */ });
     return () => { cancelled = true; };
-  }, [tex, displayMode]);
+  }, [tex, displayMode, literal]);
 
   return (
     <span
@@ -56,6 +58,23 @@ const MathFormula = React.memo(function MathFormula({ tex, displayMode }: { tex:
       className={displayMode ? 'block my-2 overflow-x-auto' : 'inline-block align-baseline'}
     />
   );
+});
+
+// Student prose stays literal, including citations and Markdown punctuation.
+const STUDENT_MATH = /\\[\\$]|`[^`\n]*`|\$\$(?:\\[\s\S]|[^\\$])+\$\$|\$(?:\\[^\n]|[^\\$\n])+\$|\\\((?:\\[^)\n]|[^\\\n])+\\\)|\\\[(?:\\[^\]]|[^\\])+\\\]/gu;
+
+export const StudentText = React.memo(function StudentText({ content }: { content: string }) {
+  const nodes: React.ReactNode[] = [];
+  let start = 0;
+  for (const { 0: token, index } of content.matchAll(STUDENT_MATH)) {
+    if (token.startsWith('`') || token.length === 2) continue;
+    const width = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2;
+    const displayMode = token.startsWith('$$') || token.startsWith('\\[');
+    nodes.push(content.slice(start, index), <MathFormula key={index} tex={token.slice(width, -width)}
+      displayMode={displayMode} literal={token} />);
+    start = index + token.length;
+  }
+  return <div className="cc-md whitespace-pre-wrap">{nodes}{content.slice(start)}</div>;
 });
 
 const CodeBlock = React.memo(function CodeBlock({
@@ -132,6 +151,15 @@ function Citation(props: React.ComponentProps<typeof SourceCitation>) {
 }
 
 const noPages: PageRecord[] = [];
+
+type FinishedBlocksProps = Pick<StreamMarkdownProps, 'pages' | 'onOpenPage' | 'lang'> & { blocks: string[] };
+// The splitter snapshots the array on every delta, even when only the open
+// paragraph grew. A replay may replace paragraphs without changing the count.
+const FinishedBlocks = React.memo(function FinishedBlocks({ blocks, ...props }: FinishedBlocksProps) {
+  return blocks.map((block, index) => <MarkdownBlock key={index} {...props} content={block} />);
+}, (a, b) => a.pages === b.pages && a.onOpenPage === b.onOpenPage && a.lang === b.lang &&
+  a.blocks.length === b.blocks.length && a.blocks.every((block, index) => block === b.blocks[index]));
+
 export const StreamMarkdown = React.memo(function StreamMarkdown({
   content, streaming = false, pages = noPages, onOpenPage, lang = 'zh', className,
 }: StreamMarkdownProps) {
@@ -146,7 +174,7 @@ export const StreamMarkdown = React.memo(function StreamMarkdown({
   const props = { pages, onOpenPage, lang };
   return (
     <div className={cn('cc-md', className)} data-streaming={streaming || undefined}>
-      {completed.map((block, index) => <MarkdownBlock key={index} {...props} content={block} />)}
+      <FinishedBlocks {...props} blocks={completed} />
       {tail && <MarkdownBlock key="tail" {...props} content={tail} streaming={streaming} />}
       {streaming && pendingKind && (
         <p className="text-xs text-[var(--mute)] mt-1 select-none" role="status" data-testid="stream-pending-block">

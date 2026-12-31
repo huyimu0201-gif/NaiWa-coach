@@ -285,8 +285,8 @@ def _nodes(db, course):
             cid: (pages, focus)
             for cid, pages, focus in db.execute(
                 """SELECT cp.concept_id, count(*), count(t.file_id)
-                   FROM json_each(?) j JOIN concept_pages cp ON cp.concept_id=j.value
-                   JOIN active_pages p ON p.id=cp.page_id AND p.course=?
+                   FROM json_each(?) j CROSS JOIN concept_pages cp ON cp.concept_id=j.value
+                   CROSS JOIN active_pages p ON p.id=cp.page_id AND p.course=?
                    LEFT JOIN file_tiers t ON t.file_id=p.file_id AND t.course=p.course AND t.tier='T0'
                    GROUP BY cp.concept_id""",
                 (json.dumps([n["id"] for n in generated]), course),
@@ -301,7 +301,41 @@ def _nodes(db, course):
     return nodes
 
 
-def overview(db, course, plan=False, offset=0, *, args=None):
+def navigation(db, course, emergency, mode):
+    from .classroom import ordered
+
+    return course_cache.snapshot(
+        db, course, "navigation", (emergency, mode),
+        lambda: ordered(db, course, schedule(_nodes(db, course), emergency, mode)),
+    )
+
+
+def metadata(db, course, cid):
+    """Compute depth and placement against the same population as the outline.
+    Only this topic needs a question classification or a page sample.
+    """
+    from . import learning_evidence, learning_path, verification
+
+    exam, hours, mode = db.execute(
+        "SELECT exam,daily_hours,study_mode FROM courses WHERE name=?", (course,)
+    ).fetchone()
+    days = priority.exam_days(exam)
+    emergency = days is not None and 0 <= days <= 3
+    nodes = navigation(db, course, emergency, mode)
+    node = next((n for n in nodes if n["id"] == cid), None)
+    if node is None:
+        return None
+    states = learning_evidence.states(db, course)
+    for item in nodes:
+        item.update(states.get(item["id"], learning_evidence.EMPTY_STATE))
+    verification.enrich(db, course, [node], verification.teaching_pool(db, course), states=states)
+    node["sample"] = cid in learning_path._samples(nodes)
+    learning_path.enrich(db, course, dict(concepts=nodes, days=days, daily_hours=hours, emergency=emergency),
+                         target=cid)
+    return node
+
+
+def overview(db, course, plan=False, offset=0, *, args=None, validate=None):
     options = dict(args or {}, offset=offset)
     settings = db.execute(
         "SELECT exam,daily_hours,study_mode FROM courses WHERE name=?", (course,)
@@ -311,14 +345,14 @@ def overview(db, course, plan=False, offset=0, *, args=None):
         return _overview(db, course, settings, days, options, plan=True)
     return course_cache.snapshot(
         db, course, "outline", (days,),
-        lambda: _overview(db, course, settings, days, options, plan=False),
+        lambda: _overview(db, course, settings, days, options, plan=False), validate=validate,
     )
 
 
 def _overview(db, course, settings, days, options, *, plan):
     from .classroom import ordered
     emergency = days is not None and 0 <= days <= 3
-    nodes = _nodes(db, course)
+    nodes = _nodes(db, course) if plan else navigation(db, course, emergency, settings["study_mode"])
     allocation = priority.build(db, course, options, calendar=True) if plan else {}
     if plan:
         ranks = {}
@@ -329,7 +363,7 @@ def _overview(db, course, settings, days, options, *, plan):
                 node["priority_rank"] = ranks[node["id"]]
     result = (
         dict(
-            concepts=ordered(db, course, schedule(nodes, emergency, settings["study_mode"])),
+            concepts=ordered(db, course, schedule(nodes, emergency, settings["study_mode"])) if plan else nodes,
             study_mode=settings["study_mode"],
             daily_hours=settings["daily_hours"],
             days=days,
@@ -341,8 +375,14 @@ def _overview(db, course, settings, days, options, *, plan):
     )
     from . import learning_path, verification
 
-    result["coverage"] = material_tier.coverage(db, course, result["concepts"])
-    pool = verification.enrich(db, course, result["concepts"])
+    result["coverage"] = course_cache.snapshot(
+        db, course, "coverage", (), lambda: material_tier.coverage(db, course, result["concepts"])
+    )
+    # Chapter order follows the requested plan, even on a cache hit.
+    order = dict.fromkeys(n["chapter"] for n in result["concepts"])
+    by_chapter = {c["chapter"]: c for c in result["coverage"]}
+    result["coverage"] = [by_chapter[name] for name in order]
+    pool = verification.enrich(db, course, result["concepts"], verification.teaching_pool(db, course))
     course_cache.excluded_questions(db, course, pool)
     result["new_concept_ids"] = [
         n["id"] for n in result["concepts"] if n["study_state"] == "unseen"

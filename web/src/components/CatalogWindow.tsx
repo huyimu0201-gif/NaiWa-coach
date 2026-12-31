@@ -74,10 +74,10 @@ export function CatalogWindow({ course, conceptId, lang, onOpen }: {
           onClick={() => { if (tab !== key || file) choose(key); }}>{label}</button>)}
       </div>}
       {file && <p className="nw-help">{file.path}</p>}
-      {error ? <p role="alert">{error}</p> : !result ? <small role="status">{zh ? '正在读取…' : 'Loading…'}</small>
-        : !result.total ? <small>{zh ? '暂无可显示的条目' : 'No entries available'}</small> : <>
+      {error ? <p role="alert" className="nw-swap-in">{error}</p> : !result ? <small role="status">{zh ? '正在读取…' : 'Loading…'}</small>
+        : !result.total ? <small className="nw-swap-in">{zh ? '暂无可显示的条目' : 'No entries available'}</small> : <>
           <WindowNav offset={offset} lang={lang} total={result.total} move={setOffset} />
-          <div className="nw-catalog-rows" key={offset}>
+          <div className="nw-catalog-rows nw-swap-in" key={offset}>
             {(result.files ?? result.pages ?? result.questions)?.map(item =>
               <CatalogRow key={'path' in item ? item.file_id : item.id} item={item} onSelect={select} />)}
           </div>

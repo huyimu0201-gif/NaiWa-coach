@@ -9,6 +9,7 @@ import { createStudyStore, WorkspaceProvider, useWorkspace } from '../workspaceS
 import { useJobController } from '../useJobController';
 import { jobPhase, ownedLensJob, progressLabel } from '../jobLifecycle';
 import { livePacer } from '../liveClass';
+import { TEACHER_CONNECTION_CHANGED } from '../teacherSetup';
 
 const nativeFetch = globalThis.fetch;
 const nativeSource = globalThis.EventSource;
@@ -31,6 +32,51 @@ afterEach(() => {
 });
 
 describe('Jobs named SSE', () => {
+  it('keeps a committing follow-up attached without holding an SSE slot during the prior reply', async () => {
+    const before = stream;
+    const turn = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const received: string[] = [];
+    globalThis.fetch = (async (_, init) => {
+      const { action } = JSON.parse(String(init?.body));
+      calls.push(action);
+      return Response.json(action === 'start' ? { job: 'next' } : { state: 'committing' });
+    }) as typeof fetch;
+    let pending!: import('../api').JobHandle;
+    const start = startModelJob('tutor_live', { after_operation_id: 'previous' }, {
+      onDelta: text => received.push(text), onDone: () => received.push('done'),
+    }, { waitForStream: turn.promise, onPending: h => { pending = h; } });
+    await expect(pending.cancel()).rejects.toThrow();
+    expect(stream).toBe(before);
+    turn.resolve();
+    await start;
+    expect(stream.url).toBe('/events/next?format=sse&cursor=0');
+    stream.emit('delta', { delta: 'second', cursor: 1 });
+    stream.emit('done', { state: 'completed', result: {} });
+    expect(received).toEqual(['second', 'done']);
+    expect(calls).toEqual(['start', 'cancel']);
+  });
+
+  it('refreshes saved connection evidence once per terminal tutor turn only', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const target = new EventTarget();
+    let changes = 0;
+    target.addEventListener(TEACHER_CONNECTION_CHANGED, () => { changes++; });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: target });
+    try {
+      for (const task of ['test_teacher', 'tutor_live', 'tutor_live']) {
+        await startModelJob(task, {}, {}, { existingJob: 'stream' });
+        stream.emit('message', { state: 'running' });
+        stream.emit('done', { state: changes ? 'failed' : 'done', result: {} });
+        stream.emit('done', { state: 'done', result: {} });
+        if (task === 'test_teacher') expect(changes).toBe(0);
+      }
+      expect(changes).toBe(2);
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'window', descriptor);
+      else Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
   it('coalesces index progress per paint without delaying pause, commit or completion', async () => {
     const raf = globalThis.requestAnimationFrame;
     const cancel = globalThis.cancelAnimationFrame;
@@ -306,7 +352,7 @@ describe('Jobs named SSE', () => {
     expect(progressLabel({ stage: 'retry', current: 2, total: 3, file: 'rate_limit',
       retry_seconds: 8, remaining_seconds: 380 }, 'zh')).toBe('服务限流 · 8 秒后重试 · 剩余 380 秒');
     expect(progressLabel({ stage: 'queue', current: 4, total: 0, file: '', remaining_seconds: 42 }, 'en'))
-      .toBe('Queue position 4 · 42s left');
+      .toBe('Queue position 4 · timeout in 42s');
   });
 
   it('targets lens cancellation by course, owner, operation and registered job id', () => {

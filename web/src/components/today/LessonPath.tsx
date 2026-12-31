@@ -6,6 +6,7 @@ import { depthLabel, lessonPath } from '@/lib/today';
 import { toast } from '@/components/ui/sonner';
 import type { ConceptSummary, Lang, OutlineResponse } from '@/lib/types';
 import { StudyLandscape } from './StudyLandscape';
+import { StudyProgressTrack } from '../StudyProgressTrack';
 
 type Props = {
   course: string;
@@ -38,7 +39,7 @@ function Placement({ course, samples, zh, onRefresh, onClose }: Pick<Props, 'cou
       toast.error(zh ? '未能保存摸底结果，请刷新课程再试。' : 'Could not save. Refresh the course and try again.');
     } finally { setBusy(false); }
   }
-  return <div className="nw-placement" data-testid="placement">
+  return <div className="nw-placement nw-swap-in" data-testid="placement">
     <h3>{zh ? '30 秒摸底' : '30-second check-in'}</h3>
     <p className="nw-caption">{zh ? '凭第一感觉选。老师会结合考期和每天可用时间调整讲解深度，复习记录不变。'
       : 'Go with your first impression. This adjusts lesson depth alongside your exam date and daily time. Review history stays intact.'}</p>
@@ -139,7 +140,7 @@ export function LessonPath({ course, outline, lang, onLearn, onRefresh, onMock }
               {zh ? '全课已通 ' : 'Course progress '}<NumberFlow value={passed} /> / <NumberFlow value={total} />
             </NumberFlowGroup>
           </span>
-          <progress value={passed} max={total} aria-label={zh ? '全课进度' : 'Course progress'} />
+          <StudyProgressTrack value={passed} max={total} label={zh ? '全课进度' : 'Course progress'} />
         </div>
         <Coverage row={coverage.get(current.chapter)} zh={zh} />
       </div>

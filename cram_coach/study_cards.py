@@ -93,23 +93,47 @@ def check_scope(db, course, args):
         raise LookupError("Course replaced")
 
 
-def _source(db, course, pid):
+def _source_row(db, course, pid):
     if type(pid) is not int or not 0 < pid < 2**63:
         raise ValueError("Invalid source page")
     row = db.execute(
-        """SELECT p.filename,p.num,p.body,f.hash FROM active_pages p
+        """SELECT p.filename,p.num,p.body,f.hash,p.ocr FROM active_pages p
            LEFT JOIN files f ON f.id=p.file_id AND f.course=p.course
            WHERE p.course=? AND p.id=?""",
         (course, pid),
     ).fetchone()
-    if not row or papers.sealed(db, pid):
+    if row and not papers.sealed(db, pid):
+        return row
+
+
+def _identity(row):
+    if not row:
         return "", ""
-    version = _version(*row)
+    version = _version(row["filename"], row["num"], row["body"], row["hash"])
     return version, engine.citation(row)
 
 
-def page_context(db, course, page_id):
-    version, _ = _source(db, course, page_id)
+def _source(db, course, pid):
+    return _identity(_source_row(db, course, pid))
+
+
+def page_context(db, course, page_id, *, active_page=None):
+    if active_page is None:
+        version, _ = _source(db, course, page_id)
+    elif papers.sealed(db, page_id):
+        version = ""
+    else:
+        # Use the unredacted, active page from this read snapshot. A display
+        # filename or public excerpt would give a different card version.
+        file = db.execute(
+            "SELECT hash FROM files WHERE id=? AND course=?", (active_page["file_id"], course)
+        ).fetchone()
+        version, _ = _identity(dict(active_page, hash=file[0] if file else None))
+    return dict(scope_id=scope(db, course), page_version=version,
+                linked_cards=_links(db, course, page_id, version))
+
+
+def _links(db, course, page_id, version):
     links = []
     if version:
         for row in db.execute(
@@ -120,7 +144,7 @@ def page_context(db, course, page_id):
             (course, page_id, version),
         ):
             links.append(dict(row, region=json.loads(row["region"])))
-    return dict(scope_id=scope(db, course), page_version=version, linked_cards=links)
+    return links
 
 
 def _text(value, limit, *, optional=False):
@@ -175,9 +199,10 @@ def _stamp(page_version, region, digest, mode, masks, target, front, back):
 
 
 def create(db, course, args):
-    """Create the image and all sibling cards in the caller's write transaction."""
-    from . import srs
+    """Validate in the service read snapshot and commit all siblings atomically."""
+    from . import sprint, srs
 
+    snapshot = db.execute("PRAGMA data_version").fetchone()[0]
     check_scope(db, course, args)
     mode = args.get("mode")
     if mode not in ("all", "one", "excerpt"):
@@ -187,7 +212,8 @@ def create(db, course, args):
     page_version, source = "", ""
     region = None
     if pid is not None:
-        page_version, source = _source(db, course, pid)
+        row = _source_row(db, course, pid)
+        page_version, source = _identity(row)
         if not page_version or args.get("page_version") != page_version:
             raise LookupError("Source changed")
         if args.get("region") is not None:
@@ -198,12 +224,9 @@ def create(db, course, args):
     mid, digest, masks = None, "", []
     if mode == "excerpt":
         answer = _text(args.get("back"), 12000)
-        body, ocr = db.execute(
-            "SELECT body,ocr FROM active_pages WHERE id=? AND course=?", (pid, course)
-        ).fetchone()
         if (
             content_hygiene.empty_page(content_hygiene.clean(answer))
-            or content_hygiene.page_state(body, ocr=ocr) not in ("text", "low_density")
+            or content_hygiene.page_state(row["body"], ocr=row["ocr"]) not in ("text", "low_density")
         ):
             raise ValueError("请先核对原页文字，再保存摘录。")
     else:
@@ -215,13 +238,26 @@ def create(db, course, args):
             or len(encoded) > media.MAX_BYTES * 4 // 3
         ):
             raise ValueError("Invalid card image")
+
+    # Pillow may decode and re-encode several MiB. Keep both database readers
+    # and writers free until the input is ready to store.
+    db.commit()
+    if masks:
+        normalized = media._normalize(b64decode(encoded, validate=True), mime)
+    db.execute("BEGIN IMMEDIATE")
+    sprint.guard(db, course, "study_cards", args)
+    check_scope(db, course, args)
+    if pid is not None and db.execute("PRAGMA data_version").fetchone()[0] != snapshot:
+        if _source_row(db, course, pid) != row:
+            raise LookupError("Source changed")
+    if masks:
         # Unlike an explicit handwriting upload, this image must not gain an
         # upload capability usable by handwriting, OCR or closed exams.
-        image = media._store(db, course, b64decode(encoded, validate=True), mime)
+        image = media.store_normalized(db, course, normalized)
         mid = image["id"]
         if not papers.can_read(db, course, mid):
             raise LookupError("Hidden image")
-        digest = db.execute("SELECT digest FROM media WHERE id=?", (mid,)).fetchone()[0]
+        digest = image["digest"]
         if any(
             m["w"] * image["width"] < 1 or m["h"] * image["height"] < 1 for m in masks
         ):
@@ -278,7 +314,11 @@ def create(db, course, args):
             ),
         )
         ids.append(cid)
-    return dict(card_ids=ids)
+    result = dict(card_ids=ids)
+    if pid is not None and args.get("include_links") is True:
+        result.update(scope_id=args["scope_id"], page_version=page_version,
+                      linked_cards=_links(db, course, pid, page_version))
+    return result
 
 
 def _read_anchor(db, course, card_id, *, visible):
