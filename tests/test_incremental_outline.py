@@ -84,6 +84,31 @@ def history(data, cid):
         ]
 
 
+def test_incremental_canvas_tracks_sources_and_undo_without_copying_mastery(prepared, monkeypatch):
+    data, cid, _ = prepared
+    annotation = dict(id=cid, exam_weight="core", weight_reason="Original grouping",
+                      logic_summary="Start with the square tiles.")
+    with monkeypatch.context() as patch:
+        patch.setenv("NAIWA_COACH_REASONING_PROVIDER", "local")
+        patch.setenv("NAIWA_COACH_REASONING_MODEL", "fixture")
+        patch.setattr(providers, "run", lambda *a, **kw: dict(provider="local", text=json.dumps(
+            dict(nodes=[annotation]))))
+        service.model(data, "logic_canvas_generate", "Geo",
+                      route_token=api(data, "settings")["reasoning_route_token"])
+    original = api(data, "logic_canvas")
+    assert original["mode"] == "ai"
+    report = submit(data, api(data, "index_preview"))
+    current = api(data, "logic_canvas")
+    assert current["source_revision"] != original["source_revision"]
+    assert current["mode"] == "fallback" and current["stale"]
+    assert annotation["logic_summary"] not in str(current)
+    area, volume = sorted(current["nodes"], key=lambda n: n["title"])
+    assert area["id"] == cid and area["status"] == "mastered"
+    assert volume["title"] == "Volume" and volume["status"] == "unstarted"
+    api(data, "outline_undo", undo_id=report["undo_id"])
+    assert api(data, "logic_canvas") == original
+
+
 def test_merge_only_new_material_preserves_old_ids_and_history(prepared, monkeypatch):
     data, cid, calls = prepared
     saved = history(data, cid)

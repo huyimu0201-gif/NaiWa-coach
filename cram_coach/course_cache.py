@@ -21,21 +21,32 @@ _lock = Lock()
 _readers = WeakValueDictionary()
 
 
-# Each tuple describes the inputs to a projection. Writers rotate only the
-# affected tokens, in the same transaction as the underlying change.
+# Keep nested projections' inputs in their callers' keys. The whole-course
+# token is for optimistic writes (e.g. outline undo), never a snapshot key.
+_BANK = "source_token,exposure_token"
+_PROGRESS = _BANK + ",mastery_token"
+_STATS = _PROGRESS + ",review_token,schedule_token,exam_token"
+_WEAKNESSES = "source_token,mastery_token,review_token,schedule_token,evidence_token"
 _COLUMNS = {
     "needs_index": "source_token",
-    "bank.teaching": "source_token,exposure_token",
-    "bank.excluded": "source_token,exposure_token",
-    "logic_canvas": "source_token,exposure_token",
+    "bank.teaching": _BANK,
+    "bank.excluded": _BANK,
+    "logic_canvas": _BANK,
     "tree": "source_token,order_token",
     "navigation": "source_token,order_token,study_token",
     "progression": "source_token,order_token",
     "coverage": "source_token",
-    "outline": "source_token,order_token,exposure_token,study_token",
-    "dashboard": "source_token,order_token,exposure_token,study_token,dashboard_token",
+    "outline": _BANK + ",order_token,study_token",
+    "mastery.progress": _PROGRESS,
+    "srs.radar": "source_token,review_token",
+    "weak_chains": _WEAKNESSES,
+    "graph.structure": _WEAKNESSES,
+    "overview": _STATS,
+    "dashboard": _STATS + ",evidence_token,dashboard_token",
 }
-_TOKENS = ("source_token", "order_token", "exposure_token", "study_token", "dashboard_token")
+_TOKENS = tuple(dict.fromkeys(
+    column for fields in _COLUMNS.values() for column in fields.split(",")
+)) + ("lesson_token",)
 
 
 def _changed(columns):
@@ -61,11 +72,14 @@ def _assignments(table, event):
         rotate("order_token", "exam study_mode")
         rotate("exposure_token", "current")
         rotate("study_token", "daily_hours")
-        rotate("dashboard_token", "term step")
+        rotate("exam_token", "term exam")
+        rotate("dashboard_token", "step study_mode")
     elif table == "concepts":
         rotate("source_token", "id course chapter title section stars prereqs active origin locked")
         rotate("order_token", "mastery assessment")
         rotate("study_token")
+        rotate("evidence_token", "mastery mastery_level evergreen")
+        rotate("schedule_token", "lesson_passed")
     elif table == "questions":
         # Hints and generated variants are learner activity. Only the
         # original question bank participates in indexing and coverage.
@@ -73,8 +87,10 @@ def _assignments(table, event):
                     else f"{affected}.parent IS NULL")
         rotate("source_token", "id course page_id stem options answer analysis label parent frequency concept_id",
                when=original)
-        rotate("exposure_token", "id course page_id stem parent", when=f"{affected}.parent IS NOT NULL")
-        rotate("dashboard_token", "variant_change")
+        variant = f"{affected}.parent IS NOT NULL"
+        rotate("exposure_token", "id course page_id stem parent concept_id", when=variant)
+        rotate("mastery_token", "options answer variant_change", when=variant)
+        rotate("review_token", "id course page_id concept_id", when=variant)
     elif table in {"files", "pages", "file_tiers", "source_roots",
                    "retired_files", "paper_sealed", "paper_items", "concept_pages",
                    "outline_sources", "mobile_scopes"}:
@@ -83,33 +99,68 @@ def _assignments(table, event):
         rotate("order_token")
     elif table in {"learning_state", "learning_events"}:
         rotate("study_token")
+        rotate("evidence_token")
     elif table == "concept_notes":
         # Outline only exposes whether a card exists, never its text.
         changed = ("(old.card IS NULL) != (new.card IS NULL) OR old.concept_id IS NOT new.concept_id"
                    if event == "update" else f"{affected}.card IS NOT NULL")
         rotate("study_token", when=changed)
-    elif table in {"question_views", "verification_trials", "paper_reveals", "mock_items", "card_anchors"}:
+    elif table in {"question_views", "verification_trials"}:
         rotate("exposure_token")
-    elif table in {"attempts", "t0_events", "srs_cards", "mock_exams"}:
-        fields = {"srs_cards": "course question_id", "mock_exams": "course id"}
-        if table != "srs_cards" or event == "update":
-            rotate("exposure_token", fields.get(table, ""))
-        else:
-            rotate("exposure_token", when=f"{affected}.question_id IS NOT NULL")
+    elif table == "mock_items":
+        rotate("exposure_token", "exam_id question_id")
+        rotate("schedule_token", "dispute_priority_log_id")
+    elif table in {"paper_reveals", "card_anchors"}:
+        rotate("exposure_token", "card_id page_id" if table == "card_anchors" else "")
+        rotate("schedule_token")
+    elif table in {"media", "question_images", "paper_originals"}:
+        # Occlusion cards can enter or leave visible_card_anchors independently.
+        rotate("schedule_token")
+    elif table == "mock_exams":
+        rotate("exposure_token", "course id")
+        rotate("exam_token", "course id status mode started_at duration_min")
+    elif table == "srs_cards":
+        rotate("exposure_token", "course question_id",
+               when="" if event == "update" else f"{affected}.question_id IS NOT NULL")
+        rotate("review_token")
+    elif table == "attempts":
+        rotate("exposure_token", "course id qid response")
+        rotate("review_token", "course id qid score uncertain mistake_tag")
+    elif table == "t0_events":
+        rotate("exposure_token", "course qid")
         rotate("dashboard_token")
-    elif table in {"review_logs", "t0_mastery", "srs_parameters", "study_resume", "tutor_sessions", "memories"}:
+    elif table == "t0_mastery":
+        rotate("mastery_token")
+    elif table == "review_logs":
+        rotate("review_token")
+    elif table == "tutor_sessions":
+        rotate("schedule_token", "course id current_step")
+        rotate("evidence_token", "course id concept_id mode current_step status lesson_json")
         rotate("dashboard_token")
+    elif table in {"memories", "memory_history"}:
+        rotate("evidence_token")
+    elif table in {"srs_parameters", "study_resume"}:
+        rotate("dashboard_token")
+    elif table in {"study_feedback", "legal_cache"}:
+        # Read live by the classroom. Neither is independent mastery evidence
+        # or a change to the indexed sources.
+        rotate("lesson_token")
+    else:
+        raise KeyError(table)
     return ", ".join(changes)
+
+
+def missing_tokens(db):
+    existing = {r[1] for r in db.execute("PRAGMA table_info(course_revisions)")}
+    return [column for column in _TOKENS if column not in existing]
 
 
 def ensure_schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS course_revisions(
         course TEXT PRIMARY KEY, course_rev INTEGER NOT NULL DEFAULT 0,
         token BLOB NOT NULL DEFAULT (randomblob(16)))""")
-    existing = {r[1] for r in db.execute("PRAGMA table_info(course_revisions)")}
-    for column in _TOKENS:
-        if column not in existing:
-            db.execute(f"ALTER TABLE course_revisions ADD COLUMN {column} BLOB")
+    for column in missing_tokens(db):
+        db.execute(f"ALTER TABLE course_revisions ADD COLUMN {column} BLOB")
     columns = ",".join(_TOKENS)
     values = ",".join("randomblob(16)" for _ in _TOKENS)
     db.execute(f"INSERT OR IGNORE INTO course_revisions(course,{columns}) SELECT name,{values} FROM courses")
@@ -129,7 +180,7 @@ def ensure_schema(db):
     owners = dict.fromkeys(
         (
             "files pages questions concepts file_tiers source_roots attempts "
-            "t0_mastery t0_events memories tutor_sessions srs_cards srs_parameters "
+            "t0_mastery t0_events memories memory_history tutor_sessions srs_cards srs_parameters media "
             "study_resume mock_exams learning_state learning_events question_views verification_trials "
             "study_feedback legal_cache outline_positions"
         ).split(),
@@ -139,6 +190,7 @@ def ensure_schema(db):
     for parent, column, tables in (
         ("files", "id", "retired_files"),
         ("pages", "page_id", "paper_sealed outline_sources"),
+        ("media", "media_id", "question_images paper_originals"),
         ("questions", "question_id", "paper_items paper_reveals"),
         ("concepts", "concept_id", "concept_pages concept_notes"),
         ("srs_cards", "card_id", "review_logs card_anchors"),
@@ -159,7 +211,7 @@ def ensure_schema(db):
 
 
 def _key(db, course, name, flags):
-    columns = _COLUMNS.get(name, "token")
+    columns = _COLUMNS[name]
     row = db.execute(f"SELECT {columns} FROM course_revisions WHERE course=?", (course,)).fetchone()
     if row:
         return course, tuple(row), name, flags

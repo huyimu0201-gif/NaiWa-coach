@@ -137,29 +137,36 @@ class PreviewSource(NamedTuple):
     path: Path
     digest: str
     number: int
+    pdf_digest: str = ""
+
+
+def _previewable(db, pid, file_id):
+    from . import ingest, papers
+
+    if papers.sealed(db, pid) or not db.execute(
+        "SELECT 1 FROM active_pages WHERE id=?", (pid,)
+    ).fetchone():
+        return False
+    if db.execute(
+        "SELECT 1 FROM questions WHERE page_id=? AND label IN ('',?) AND (answer!='' OR analysis!='')",
+        (pid, ingest.OCR_LABEL),
+    ).fetchone():
+        return False
+    return not db.execute(
+        "SELECT 1 FROM text_only WHERE file_id=?", (file_id,)
+    ).fetchone()
 
 
 def preview_source(db, course, pid):
     """Resolve an allowed origin under the caller's course and exam snapshot."""
-    from . import ingest, papers
+    from . import verification
 
     p = db.execute(
         "SELECT file_id,num FROM pages WHERE course=? AND id=?", (course, pid)
     ).fetchone()
     if not p:
         raise LookupError("Unknown page")
-    if papers.sealed(db, pid) or not db.execute(
-        "SELECT 1 FROM active_pages WHERE id=?", (pid,)
-    ).fetchone():
-        return None
-    if db.execute(
-        "SELECT 1 FROM questions WHERE page_id=? AND label IN ('',?) AND (answer!='' OR analysis!='')",
-        (pid, ingest.OCR_LABEL),
-    ).fetchone():
-        return None
-    if db.execute(
-        "SELECT 1 FROM text_only WHERE file_id=?", (p["file_id"],)
-    ).fetchone():
+    if not _previewable(db, pid, p["file_id"]):
         return None
     f = db.execute(
         """SELECT r.root,b.path,f.hash FROM files f JOIN bindings b ON b.file_id=f.id
@@ -179,17 +186,29 @@ def preview_source(db, course, pid):
     src = root / f["path"]
     n = int(p["num"])
     try:
-        # A text transcript may have a PDF or image sidecar with the same
-        # basename as a sealed paper. Keep that raw preview private too.
+        # A transcript cannot grant access to a restricted PDF with the same basename.
         sibling = Path(f["path"]).with_suffix(".pdf").as_posix()
-        if db.execute(
-            """SELECT 1 FROM bindings b JOIN source_roots r ON r.id=b.root_id
-            JOIN paper_sources s ON s.file_id=b.file_id
+        pdf_digest = ""
+        for fid, digest, paper, page_id in db.execute(
+            """SELECT b.file_id,f.hash,s.file_id,p.id
+            FROM bindings b JOIN source_roots r ON r.id=b.root_id
+            JOIN files f ON f.id=b.file_id AND f.course=r.course
+            LEFT JOIN paper_sources s ON s.file_id=b.file_id
+            LEFT JOIN pages p ON p.file_id=f.id AND p.course=r.course AND p.num=?
             WHERE r.course=? AND r.root=? AND lower(b.path)=lower(?)""",
-            (course, f["root"], sibling),
-        ).fetchone():
-            return None
-        return PreviewSource(root, src, f["hash"], n)
+            (n, course, f["root"], sibling),
+        ):
+            if paper is not None:
+                return None
+            if fid == p["file_id"]:
+                continue
+            if not isinstance(digest, str) or not _previewable(db, page_id, fid):
+                return None
+            if db.execute("SELECT 1 FROM questions WHERE page_id=? LIMIT 1", (page_id,)).fetchone():
+                if page_id in verification.teaching_pool(db, course).pages:
+                    return None
+            pdf_digest = digest
+        return PreviewSource(root, src, f["hash"], n, pdf_digest)
     except (ValueError, OSError):
         return None
 
@@ -200,9 +219,14 @@ def preview(db, data, course, pid, *, pdf_reader=None):
         return render_preview(data, source, pdf_reader=pdf_reader)
 
 
+def _file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def render_preview(data, source, *, pdf_reader=None, cached_pdf=None):
     """Verify the origin even for a cached raster or a sibling image."""
-    root, src, digest, n = source
+    root, src, digest, n, pdf_digest = source
     try:
         if not regular(root, src):
             return None
@@ -216,30 +240,8 @@ def render_preview(data, source, *, pdf_reader=None, cached_pdf=None):
         pdf = src if native else src.with_suffix(".pdf")
         if not pic and not native and not (pdf.exists() and regular(root, pdf)):
             return None
-        reuse = native and pdf_reader and cached_pdf is not None and len(digest) == 64
-        disk_hit = False
-        if not pic and not (pdf_reader and native):
-            key = hashlib.sha256(
-                f"{pdf}:{pdf.stat().st_mtime_ns}:{digest}:{n}".encode()
-            ).hexdigest()
-            folder = Path(data).resolve() / "cache"
-            if folder.resolve() != folder:
-                return None
-            cached = folder / (key + ".png")
-            disk_hit = cached.exists()
-        # Only PDFium needs the full buffer. On either cache hit, still verify
-        # all original bytes without retaining a second copy of the PDF.
-        original = src.read_bytes() if native and not (pic or reuse or disk_hit) else None
-        if len(digest) == 64:
-            if original is None:
-                with src.open("rb") as stream:
-                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
-            else:
-                actual = hashlib.sha256(original).hexdigest()
-            if actual != digest:
-                return None
-        if pdf_reader and native:
-            return cached_pdf if reuse else pdf_reader(original, n)
+        if (pic or not native) and len(digest) == 64 and _file_digest(src) != digest:
+            return None
         if pic:
             if not regular(root, pic):
                 return None
@@ -247,16 +249,40 @@ def render_preview(data, source, *, pdf_reader=None, cached_pdf=None):
             return mime, media._normalize(pic.read_bytes(), mime)[0]
         if not native and not regular(root, pdf):
             return None
-        if disk_hit:
-            if folder.resolve() != folder or not regular(folder, cached):
+        pdf_digest = digest if native else pdf_digest
+        indexed = len(pdf_digest) == 64
+        if not indexed:
+            pdf_digest = _file_digest(pdf)
+        # On either cache hit verify the PDF without retaining a full copy.
+        if pdf_reader and native:
+            if cached_pdf is not None and indexed:
+                return cached_pdf if _file_digest(pdf) == pdf_digest else None
+        else:
+            key = hashlib.sha256(
+                f"{pdf}:{pdf.stat().st_mtime_ns}:{pdf_digest}:{n}".encode()
+            ).hexdigest()
+            folder = Path(data).resolve() / "cache"
+            if folder.resolve() != folder:
                 return None
-            return "image/png", media._normalize(cached.read_bytes(), "image/png")[0]
+            cached = folder / (key + ".png")
+            if cached.exists():
+                if indexed and _file_digest(pdf) != pdf_digest:
+                    return None
+                if folder.resolve() != folder or not regular(folder, cached):
+                    return None
+                return "image/png", media._normalize(cached.read_bytes(), "image/png")[0]
+        # Render exactly the bytes we verified, including a transcript's sidecar.
+        original = pdf.read_bytes()
+        if hashlib.sha256(original).hexdigest() != pdf_digest:
+            return None
+        if pdf_reader and native:
+            return pdf_reader(original, n)
         folder.mkdir(exist_ok=True)
         if folder.resolve() != folder:
             return None
         import pypdfium2 as pdfium
 
-        with PDF_LOCK, pdfium.PdfDocument(original if pdf == src else str(pdf)) as doc:
+        with PDF_LOCK, pdfium.PdfDocument(original) as doc:
             if not 1 <= n <= len(doc):
                 return None
             sheet = doc[n - 1]

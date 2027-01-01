@@ -82,6 +82,7 @@ def new_workspace(browser, url, theme, hd=False, course="电路基础"):
     p.goto(url + "/?no_onboarding=1", wait_until="networkidle")
     expect(p.locator("html")).to_have_attribute("data-theme", theme)
     w.tid("nav-practice").click()
+    w.tid("practice-tab-drill").click()
     expect(w.tid("practice-stem")).to_contain_text("分压电路")
     return w
 
@@ -112,6 +113,16 @@ def verify_area(t, expected):
     expect(t("source-highlight-label")).to_contain_text("制卡选区")
     actual = area(t)
     assert all(abs(a - b) < 0.004 for a, b in zip(actual, expected)), (actual, expected)
+
+
+def verify_generated_source(t):
+    # The generated Chinese stem isn't a verbatim quote from this English PDF.
+    # A highlight should appear only when the learner picks a region.
+    expect(t("source-image").locator("img")).to_have_attribute("alt", "Circuit Notes.pdf p.2")
+    expect(t("source-pane")).to_contain_text("本页未匹配到文字位置")
+    expect(t("source-highlight")).to_have_count(0)
+    t("source-image").press("Enter")
+    expect(t("source-highlight")).to_have_attribute("data-picked", "true")
 
 
 def choose_region(t, start, end):
@@ -163,10 +174,7 @@ def full_flow(browser, url, output):
     )
 
     t("practice-verify-source").click()
-    expect(t("source-image").locator("img")).to_have_attribute(
-        "alt", "Circuit Notes.pdf p.2"
-    )
-    t("source-highlight").wait_for()
+    verify_generated_source(t)
     assert not p.evaluate(
         "performance.getEntriesByType('resource').some(r => /konva-/i.test(r.name))"
     )
@@ -237,9 +245,8 @@ def themes(browser, url):
         w = new_workspace(browser, url, theme)
         p, t = w.page, w.tid
         t("practice-verify-source").click()
-        t("source-highlight").wait_for()
+        verify_generated_source(t)
         samples = [inspect(w, theme + "/split")]
-        t("source-image").press("Enter")
         initial = area(t)
         t("source-image").press("ArrowRight")
         assert area(t)[0] > initial[0]
@@ -251,7 +258,7 @@ def themes(browser, url):
             # and remain closable after rotating back to the wide layout.
             p.set_viewport_size(dict(width=960, height=960))
             t("practice-verify-source").click()
-            t("source-highlight").wait_for()
+            verify_generated_source(t)
             t("source-excerpt").click()
             t("excerpt-front").fill("转屏后的未保存摘录")
             p.set_viewport_size(dict(width=1440, height=1024))
@@ -332,24 +339,33 @@ def choices(browser, url):
 def exam(browser, url):
     w = new_workspace(browser, url, "warm")
     p, t = w.page, w.tid
-    t("nav-mock").click()
+    t("review-open-mock").click()
     t("mock-mode-closed").click()
     t("mock-setup").get_by_label("题数上限").fill("1")
     t("mock-create-btn").click()
     t("mock-active-exam").wait_for()
-    expect(t("util-search")).to_be_disabled()
+    expect(t("mock-countdown")).to_be_visible()
+    expect(t("nav-practice")).to_be_disabled()
+    expect(t("review-mode-rail")).to_have_count(0)
+    expect(t("util-search")).to_have_count(0)
+    p.keyboard.press("Control+k")
+    expect(t("search-modal")).to_have_count(0)
+    assert not any(a["action"] == "mock_get" for a in w.actions)
     for key in ("mock-verify-source", "source-pane", "source-citation"):
         expect(t(key)).to_have_count(0)
     t("mock-answer-input").fill("R1")
     t("mock-flag-btn").click()
+    w.settle("closed-exam", idle=False)
+    p.reload(wait_until="networkidle")
+    expect(t("mock-answer-input")).to_have_value("R1")
+    expect(t("nav-practice")).to_be_disabled()
+    assert sum(a["action"] == "mock_create" for a in w.actions) == 1
     t("mock-submit-btn").click()
     t("mock-report").wait_for(timeout=20000)
+    expect(t("nav-practice")).to_be_enabled()
     assert not any(a["action"] == "source_context" for a in w.actions)
     t("mock-verify-source").click()
-    expect(t("source-image").locator("img")).to_have_attribute(
-        "alt", "Circuit Notes.pdf p.2"
-    )
-    t("source-highlight").wait_for()
+    verify_generated_source(t)
     inspect(w, "post-exam")
     p.context.close()
     print(

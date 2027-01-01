@@ -34,9 +34,18 @@ print(json.dumps([COURSE, ids, questions]))
 """
 
 
+def open_graph(t, tab="trace"):
+    t("review-open-graph").click()
+    t("graph-view").wait_for()
+    if t("graph-show-full-views").is_visible():
+        t("graph-show-full-views").click()
+    t("graph-tab-" + tab).click()
+
+
 def open_page(browser, url, course, theme, english=False):
     ctx = browser.new_context(
         viewport=dict(width=1440, height=960),
+        has_touch=True,
         reduced_motion="reduce",
         device_scale_factor=2,
         service_workers="block",
@@ -53,10 +62,11 @@ def open_page(browser, url, course, theme, english=False):
     )
     p.goto(url + "/?no_onboarding=1", wait_until="networkidle")
     expect(p.locator("html")).to_have_attribute("data-theme", theme)
-    workspace.tid("nav-graph").evaluate(
+    workspace.tid("nav-practice").click()
+    workspace.tid("review-open-graph").evaluate(
         "el => el.addEventListener('click', () => performance.mark('graph-open'), {once:true})"
     )
-    workspace.tid("nav-graph").click()
+    open_graph(workspace.tid)
     workspace.tid("graph-trace").wait_for()
     workspace.tid("trace-formula").locator(".katex").first.wait_for()
     return workspace
@@ -67,6 +77,10 @@ def sample(w):
     p.evaluate("document.fonts.ready")
     p.wait_for_timeout(180)
     contrast, layout = p.evaluate(CONTRAST), p.evaluate(GEOMETRY)
+    if contrast["checked"] < 10:
+        # On the translucent canvas, sample the actual background pixels.
+        w.settle("graph-canvas", idle=False)
+        contrast = w.audits["graph-canvas"]
     assert contrast["checked"] >= 10 and layout["controls"] > 0
     assert not contrast["failures"], (p.viewport_size, contrast["failures"][:3])
     assert not layout["issues"], (p.viewport_size, layout["issues"][:3])
@@ -114,7 +128,8 @@ def audit(browser, url, course, ids, output, shots):
                 t("pocket-device").click()
                 t("pocket-desktop").click()
                 t("priority-queue").wait_for()
-                p.keyboard.press("Alt+5")
+                p.keyboard.press("Alt+3")
+                open_graph(t)
                 t("graph-trace").wait_for()
             rows.append(sample(w))
         t(f"trace-step-{middle}").focus()
@@ -143,6 +158,8 @@ def audit(browser, url, course, ids, output, shots):
                 ("mermaid", "strict-mermaid-diagram"),
             ):
                 t("graph-tab-" + tab).click()
+                if tab == "dag":
+                    t("dag-mode-all").click()
                 t(marker).wait_for()
                 rows.append(sample(w))
         print(
@@ -188,8 +205,7 @@ def exercise(browser, url, course, ids, questions):
         "question_id"
     ] == a
 
-    t("nav-graph").click()
-    t("graph-tab-paths").click()
+    open_graph(t, "paths")
     t("weak-trace").first.click()
     t(f"trace-step-{last}").wait_for()
     t("trace-repair").click()
@@ -197,7 +213,7 @@ def exercise(browser, url, course, ids, questions):
     expect(t("practice-stem")).to_contain_text("匀加速")
 
     for kind, check in (("rescue", "确认已知"), ("minimum", "还剩 2 题")):
-        t("nav-graph").click()
+        open_graph(t)
         t("trace-" + kind).click()
         expect(t("practice-plan")).to_contain_text(check)
         expect(t("practice-stem")).to_contain_text("制动距离")
@@ -210,9 +226,9 @@ def exercise(browser, url, course, ids, questions):
         for item in w.actions
     )
 
-    t("nav-graph").click()
-    t("graph-tab-dag").click()
-    t(f"graph-node-{first}").click()
+    open_graph(t, "dag")
+    t("dag-mode-all").click()
+    t(f"graph-node-digest-{first}").click()
     t("node-digest-drawer").wait_for()
     p.keyboard.press("Escape")
     t("node-digest-drawer").wait_for(state="hidden")

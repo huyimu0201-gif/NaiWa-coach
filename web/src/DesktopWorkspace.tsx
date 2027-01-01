@@ -32,6 +32,8 @@ import type {
 } from '@/lib/types';
 import '@/styles/workspace.css';
 import type { PracticeTab } from '@/views/PracticeView';
+import type { PendingExam } from '@/views/MockExamView';
+import type { GradingTier } from '@/components/preferences/modelPrivacy';
 
 const AudioBriefModalContent = lazy(() => import('@/components/AudioBrief'));
 const DashboardView = memo(DashboardViewComponent);
@@ -92,7 +94,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const outlineRequest = useRef(0);
   const restoredTab = useRef(false);
   const [pendingSessionId, setPendingSessionId] = useState<number | null>(null);
-  const [pendingExamId, setPendingExamId] = useState<number | null>(null);
+  const [pendingExam, setPendingExam] = useState<PendingExam | null>(null);
   const [practiceSubTab, setPracticeSubTab] = useState<PracticeTab>('fsrs');
   const [graphState, setGraphState] = useState<{ mode: HistoryGraphMode; nodeId: number | null }>({ mode: 'repair', nodeId: null });
   const graphStateRef = useRef(graphState);
@@ -245,7 +247,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
       concealCourse(targetCourse, exam);
       if (activeCourse.current !== targetCourse) return;
       ui.clock.sync(exam);
-      setPendingExamId(exam.exam_id);
+      setPendingExam(exam.exam_id);
       setView('mock');
       playSound('lock', true);
       toast.warning(
@@ -407,7 +409,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     sourceTextRegistry.clear();
     setSelectedConceptId(null);
     setPendingSessionId(null);
-    setPendingExamId(null);
+    setPendingExam(null);
     setSourceCard(null);
     setPlan([]);
     setTrace(undefined);
@@ -801,7 +803,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   }, [course, selected, courseLocked, applyExamLock, loadCourseContext, changeLibrary]);
 
   const handleExamStateChanged = useCallback(
-    (exam: MockExam | null) => {
+    (exam: MockExam | null, tier: GradingTier = 'local') => {
       if (!exam || exam.course !== activeCourse.current) return;
       ui.clock.sync(exam.status === 'active' ? exam : null);
       if (exam.mode === 'closed' && typeof BroadcastChannel !== 'undefined') {
@@ -810,6 +812,11 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         bus.close();
       }
       if (exam.status === 'active' && exam.mode === 'closed') {
+        // Locking hides the entire Review lane, including its embedded exam.
+        if (view === 'practice') {
+          setPendingExam({ paper: exam, tier });
+          setView('mock');
+        }
         concealCourse(exam.course, {
           exam_id: exam.exam_id,
           mode: 'closed',
@@ -826,7 +833,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
         loadCourseContext(exam.course);
       }
     },
-    [loadCourseContext, concealCourse, ui],
+    [loadCourseContext, concealCourse, ui, view],
   );
 
   const refreshDashboard = useCallback(async () => {
@@ -835,12 +842,12 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   }, [course, loadCourseContext]);
   const resumeExam = useCallback((id: number) => {
     if (courseLocked) {
-      setPendingExamId(id);
+      setPendingExam(id);
       setView('mock');
       return;
     }
     recordHistory({ view: 'practice', practiceTab: 'mock' });
-    setPendingExamId(id);
+    setPendingExam(id);
     setPracticeSubTab('mock');
     setView('practice');
   }, [courseLocked, recordHistory]);
@@ -1147,8 +1154,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                     embeddedMock={archived ? undefined : (
                       <MockExamView
                         course={course}
-                        pendingExamId={pendingExamId}
-                        onPendingExamConsumed={() => setPendingExamId(null)}
+                        pendingExam={pendingExam}
+                        onPendingExamConsumed={() => setPendingExam(current => current === pendingExam ? null : current)}
                         settings={settings}
                         onRunAsyncJob={runAsyncJob}
                         onExamStateChanged={handleExamStateChanged}
@@ -1207,8 +1214,8 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
                 ) : (
                   <MockExamView
                     course={course}
-                    pendingExamId={pendingExamId}
-                    onPendingExamConsumed={() => setPendingExamId(null)}
+                    pendingExam={pendingExam}
+                    onPendingExamConsumed={() => setPendingExam(current => current === pendingExam ? null : current)}
                     settings={settings}
                     onRunAsyncJob={runAsyncJob}
                     onExamStateChanged={handleExamStateChanged}

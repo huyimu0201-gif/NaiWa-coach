@@ -167,6 +167,63 @@ test('409 preserves local edits without overwriting the other tab on unmount', a
   expect(rows.get('A')).toMatchObject({ text: 'resolved', revision: 2 });
 });
 
+test('editing after a 409 while its revision is loading saves the edit across A → B → A', async () => {
+  await open('A');
+  rows.set('A', { revision: 1, text: 'other tab', cursor: 1 });
+  const hold = Promise.withResolvers<void>();
+  beforeRead = () => hold.promise;
+  await act(async () => {
+    draft.setText('my draft');
+    void draft.flush();
+  });
+  expect(draft.conflict).toBe(true);
+  beforeRead = undefined;
+  act(() => draft.setText('🪐resolved', 2));
+  await open('B');
+  expect(draft.text).toBe('');
+  await open('A');
+  await act(async () => { hold.resolve(); await draft.flush(); });
+  expect(draft.conflict).toBe(false);
+  expect(rows.get('A')).toMatchObject({ text: '🪐resolved', cursor: 1, revision: 2 });
+  expect(writes.map(w => [w.check_id, w.revision])).toEqual([['A', 0], ['A', 1]]);
+});
+
+test('editing before the 409 arrives still protects the newer remote draft on reload', async () => {
+  await open('A');
+  const hold = Promise.withResolvers<void>();
+  beforeWrite = () => hold.promise;
+  await act(async () => {
+    draft.setText('first');
+    void draft.flush();
+  });
+  rows.set('A', { revision: 1, text: 'other tab', cursor: 1 });
+  act(() => draft.setText('typed before conflict'));
+  await act(async () => { hold.resolve(); await draft.flush(); });
+  await open();
+  await open('A');
+  expect(draft.conflict).toBe(true);
+  expect(draft.text).toBe('typed before conflict');
+  expect(rows.get('A')?.text).toBe('other tab');
+  expect(writes).toHaveLength(1);
+});
+
+test('a force reload waiting in the queue never discards input typed after the request', async () => {
+  rows.set('A', { revision: 2, text: 'old', cursor: 3 });
+  await open('A');
+  const hold = Promise.withResolvers<void>();
+  beforeRead = () => hold.promise;
+  let reload!: Promise<void>;
+  await act(async () => {
+    void draft.reload();
+    reload = draft.reload(true);
+  });
+  act(() => draft.setText('new'));
+  await act(async () => { hold.resolve(); await reload; });
+  expect(draft.text).toBe('new');
+  await act(async () => { await draft.flush(); });
+  expect(rows.get('A')).toMatchObject({ text: 'new', revision: 3 });
+});
+
 test('a failed terminal clear keeps the local copy and a confirmed clear cannot revive it', async () => {
   await open('A');
   act(() => draft.setText('ready'));

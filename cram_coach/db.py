@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Lock
 import tomllib
 
-from . import lexical, time_machine
+from . import course_cache, lexical, time_machine
 
 
 def default_data_dir(home=None):
@@ -111,9 +111,7 @@ def connect(data=DEFAULT, *, check_same_thread=True, defer_verification=None):
                         not db.execute("SELECT 1 FROM pragma_table_info('review_logs') WHERE name='event_order'").fetchone()
                         or version < VERSION
                         or not _has_lifecycle(db)
-                        or not db.execute(
-                            "SELECT 1 FROM pragma_table_info('course_revisions') WHERE name='source_token'"
-                        ).fetchone()
+                        or course_cache.missing_tokens(db)
                         or db.execute(
                             """SELECT count(*) FROM pragma_table_info('courses')
                                WHERE name IN ('remaining_hours','intake_prompt_day')"""
@@ -315,7 +313,7 @@ def migrate(db):
     from .public_text import protect_legacy
 
     protect_legacy(db)
-    from . import classroom, course_cache, legal_freshness, study_settings
+    from . import classroom, legal_freshness, study_settings
 
     study_settings.ensure_schema(db)
     legal_freshness.ensure_schema(db)

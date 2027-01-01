@@ -110,6 +110,38 @@ def test_reclassifying_append_removes_only_the_new_auto_link_and_undo_restores_i
     assert service.handle(data, "tree", "Scope") == before
 
 
+@pytest.mark.parametrize("action, args", [
+    ("study_feedback", dict(concept_id=2, mastery_level=1)),
+    ("memory_save", dict(concept_id=2, layer="L2", text="Check the units")),
+])
+def test_incremental_merge_keeps_topics_with_only_learner_feedback(data, action, args):
+    add(data, "old", "Velocity")
+    add(data, "extra", "Pressure")
+    approved = preview(data)
+    service.handle(data, action, "Scope", **args)
+    assert publish(data, approved)["published"]
+    node = service.handle(data, "concept", "Scope", id=2)["concept"]
+    assert node["title"] == "Pressure" and not node["verified_mastery"]
+
+
+@pytest.mark.parametrize("action, args", [
+    ("placement", dict(answers=[dict(id=1, assessment=0)])),
+    ("lesson_skip", dict(concept_id=1)),
+    ("study_feedback", dict(concept_id=1, mastery_level=1)),
+    ("memory_save", dict(concept_id=1, layer="L2", text="Check the units")),
+])
+def test_sync_keeps_learning_history_when_the_only_page_is_replaced(data, action, args):
+    add(data, "notes", "Pressure")
+    service.handle(data, action, "Scope", **args)
+    (data.parent / "notes/0.md").write_text("Anchor: Speed\nA different topic", "utf8")
+    assert service.handle(data, "sync", "Scope")["updated"] == 1
+    nodes = {node["title"]: node for node in service.handle(data, "outline", "Scope")["concepts"]}
+    assert nodes["Pressure"]["id"] == 1
+    assert not nodes["Speed"]["verified_mastery"] and not nodes["Speed"]["assessed"]
+    if action == "lesson_skip":
+        assert nodes["Pressure"]["in_remediation"] and not nodes["Speed"]["in_remediation"]
+
+
 def test_coverage_only_commit_blocks_competing_inflight_merge_and_preserves_undo(data, monkeypatch):
     add(data, "old", "Entropy")
     add(data, "extra", "Entropy")

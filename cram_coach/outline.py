@@ -671,6 +671,27 @@ def _record_publication(db, course, backup, covered, *, undoable=True):
         ).lastrowid
 
 
+# Both local sync and incremental publication may retire an automatic topic
+# only after checking its sources AND the learner's history. A zero placement
+# is an explicit answer, and skipping a lesson need not set a mastery level.
+DISPOSABLE_TOPIC = """
+    c.origin IN ('auto','source','directory')
+    AND NOT (c.locked OR c.evergreen OR c.mastery OR c.assessed OR c.assessment OR c.lesson_passed)
+    AND c.mastery_level IS NULL
+    AND NOT EXISTS (SELECT 1 FROM concept_notes WHERE concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM concept_messages WHERE concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM concept_lineage WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM learning_state WHERE concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM learning_events WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM study_feedback WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM memories WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM srs_cards WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM tutor_sessions WHERE course=c.course AND concept_id=c.id)
+    AND NOT EXISTS (SELECT 1 FROM courses WHERE practice_concept=c.id)
+    AND c.id NOT IN (SELECT j.value FROM concepts d,json_each(d.prereqs) j
+                     WHERE d.active AND d.course=? AND j.value IS NOT NULL)"""
+
+
 def merge_additions(db, course, nodes, allowed, question_topics, targets):
     """Append citations to stable IDs. Never replace a learned topic on an addition."""
     from . import ai_index, indexing
@@ -682,24 +703,13 @@ def merge_additions(db, course, nodes, allowed, question_topics, targets):
     # Only retire a disposable placeholder with no older pages or learner state.
     provisional = defaultdict(set)
     for cid, pid in db.execute(
-        """WITH added AS (SELECT value AS pid FROM json_each(?))
+        f"""WITH added AS (SELECT value AS pid FROM json_each(?))
            SELECT c.id,m.page_id FROM added a CROSS JOIN concept_pages m ON m.page_id=a.pid
            CROSS JOIN concepts c ON c.id=m.concept_id
-           WHERE c.course=? AND c.active AND c.origin IN ('auto','source','directory')
-           AND NOT (c.locked OR c.evergreen OR c.mastery OR c.assessed OR c.assessment OR c.lesson_passed)
-           AND c.mastery_level IS NULL
+           WHERE c.course=? AND c.active
            AND NOT EXISTS (SELECT 1 FROM concept_pages x WHERE x.concept_id=c.id
                            AND x.page_id NOT IN (SELECT pid FROM added))
-           AND NOT EXISTS (SELECT 1 FROM concept_notes WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM concept_messages WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM concept_lineage WHERE concept_id=c.id AND course=c.course)
-           AND NOT EXISTS (SELECT 1 FROM learning_state WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM learning_events WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM srs_cards WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM tutor_sessions WHERE concept_id=c.id)
-           AND NOT EXISTS (SELECT 1 FROM courses WHERE practice_concept=c.id)
-           AND c.id NOT IN (SELECT j.value FROM concepts d,json_each(d.prereqs) j
-                            WHERE d.active AND d.course=? AND j.value IS NOT NULL)""",
+           AND {DISPOSABLE_TOPIC}""",
         (json.dumps(sorted(allowed)), course, course)
     ):
         provisional[cid].add(pid)

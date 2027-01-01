@@ -358,19 +358,11 @@ def _publish(db, course, groups, directory, revision):
     # learning history outlive the source file, as do prerequisites in use.
     if groups:
         db.execute(
-            """UPDATE concepts AS c SET active=0
-          WHERE c.course=? AND c.active AND NOT c.locked AND NOT c.evergreen
-          AND c.origin IN ('auto','directory','source') AND c.assessment=0
-          AND c.mastery=0 AND c.mastery_level IS NULL
+            f"""UPDATE concepts AS c SET active=0
+          WHERE c.course=? AND c.active
           AND NOT EXISTS (SELECT 1 FROM concept_pages cp JOIN active_pages p ON p.id=cp.page_id
                           WHERE cp.concept_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM concept_notes n WHERE n.concept_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM concept_messages m WHERE m.concept_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM srs_cards s WHERE s.course=c.course AND s.concept_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM tutor_sessions t WHERE t.course=c.course AND t.concept_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM courses h WHERE h.name=c.course AND h.practice_concept=c.id)
-          AND c.id NOT IN (SELECT j.value FROM concepts d,json_each(d.prereqs) j
-                           WHERE d.active AND d.course=?)""",
+          AND {outline.DISPOSABLE_TOPIC}""",
             (course, course),
         )
     if (

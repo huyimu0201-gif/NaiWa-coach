@@ -12,10 +12,14 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 ## What's new in v7.2.0-prism
 
-- **Resume the right lesson.** Today lets you return to your last topic while the next practice set loads. If you switch topics, a late response can no longer reopen the previous lesson.
-- **Keep your drafts.** Switching lessons, retrying a failed save, or receiving a delayed reply preserves newer edits. A stale tab cannot overwrite a newer draft.
-- **Follow the teacher's reply.** The classroom distinguishes preparation from incoming text. When you scroll up to read earlier messages, a link takes you to the new answer.
-- **Check your backup.** You can read your course while the daily backup is checked. The library shows when verification is in progress and offers a retry if it fails.
+Already running 7.2.0? Download the refreshed EXE above and check its SHA-256 against the release notes. The version number stays the same.
+
+- **Add a lecture without starting over.** Incremental indexing merges new pages into the existing outline and preserves study history when a source changes. Batched progress updates and a lighter activity indicator address stalls during indexing.
+- **Resume while Today loads.** Open your last lesson while the next practice set loads. The course cache now refreshes only the views affected by a change. SQLite reuses idle connections, and daily backup checks run in the background.
+- **Know when `agy` is ready.** A reachable command and a model that answered now have distinct statuses. Slow replies get time to arrive, and the local lesson stays available on timeout.
+- **Keep your latest draft.** If you keep typing while a save conflict resolves, a delayed reload can no longer replace those edits. Switching topics also discards late lesson responses.
+- **Move through a lesson at your pace.** Apple-inspired motion gives buttons, panels and lesson steps consistent timing. Rapid navigation preserves focus and scroll position. Reduced motion follows your system preference.
+- **Choose a Prism theme.** Alabaster, Obsidian, Crystal and Parchment use distinct glass tints, shadows and focus rings to separate reading text from floating controls.
 
 ![AI teacher settings with the Qwen recommendation list open and no credentials entered](docs/assets/teacher-v63-zh.jpg)
 

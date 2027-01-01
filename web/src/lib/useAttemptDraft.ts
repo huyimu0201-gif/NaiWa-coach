@@ -186,17 +186,18 @@ function createDraft(id: string, key: DraftKey | null, initialText = '') {
     return result;
   }
 
-  async function read(force = false) {
+  async function read({ overwriteEdit, afterConflict }: { overwriteEdit?: number; afterConflict?: boolean } = {}) {
     if (!server) return;
-    const start = edit;
     try {
       const { draft: row } = await studyApi.draft(server);
       const revision = row?.revision ?? 0;
       const updatedAt = row?.updated_at ?? null;
       const text = row?.text ?? '';
       const cursor = row?.cursor ?? utf16ToCodepoints(text, text.length);
-      if (pending && !(force && start === edit) && (text !== state.text || cursor !== state.cursor)) {
-        update({ revision, updatedAt, loaded: true, conflict: state.conflict || revision !== state.revision }, true);
+      if (pending && overwriteEdit !== edit && (text !== state.text || cursor !== state.cursor)) {
+        // The 409 already marked this conflict. An edit since then resolved it.
+        const conflict = state.conflict || (!afterConflict && revision !== state.revision);
+        update({ revision, updatedAt, loaded: true, conflict }, true);
         return;
       }
       pending = false;
@@ -232,7 +233,7 @@ function createDraft(id: string, key: DraftKey | null, initialText = '') {
     } catch (error) {
       if (isDraftConflictError(error)) {
         update({ conflict: true }, true);
-        await read();
+        await read({ afterConflict: true });
       }
       return false;
     } finally {
@@ -292,7 +293,10 @@ function createDraft(id: string, key: DraftKey | null, initialText = '') {
         },
       };
     },
-    reload: (force = false) => enqueue(() => read(force)),
+    reload(force = false) {
+      const overwriteEdit = force ? edit : undefined;
+      return enqueue(() => read({ overwriteEdit }));
+    },
     clearAfterSuccess(revision: number, submittedText?: string) {
       const submittedEdit = edit;
       if (server && (pending || (!listeners.size && readLocalFallback(id)?.pending))) return Promise.resolve(false);

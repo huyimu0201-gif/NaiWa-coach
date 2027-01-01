@@ -23,7 +23,7 @@ from threading import Thread, Event, Condition
 from dataclasses import dataclass, field
 from . import exam_kit, exports, media, mock_exam, snapshots, sprint
 from .db import ConnectionPool, connect
-from .search import preview
+from . import pdf_anchors
 from .providers import RouteChanged, job_status
 from .service import INDEX_TASKS, REUSE_ONLY_READS, DraftError, anki_package, handle, model, run_index
 from .verification import ConsumedCheck, StaleCheck
@@ -1216,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
                     with closing(connect(jobs.data)) as db:
                         db.execute("BEGIN")
                         sprint.guard(db, p["course"], action, p)
-                        photo = preview(db, jobs.data, p["course"], int(p["id"]))
+                        photo = pdf_anchors.dispatch(db, jobs.data, p["course"], action, p)
                     if photo:
                         return self.send(photo[1], mime=photo[0])
                     out = None

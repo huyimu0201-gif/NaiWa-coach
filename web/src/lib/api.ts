@@ -56,8 +56,13 @@ export function setExamLockedHandler(fn: ExamLockedHandler | null) {
 }
 
 function maybeNotifyExamLocked(status: number, data: unknown, course?: string) {
-  if (status === 423) clearStudyCache();
-  if (status !== 423 || !examLockedHandler) return;
+  if (status !== 423) return;
+  invalidateLockedCourse(course);
+  notifyExamLocked(data, course);
+}
+
+function notifyExamLocked(data: unknown, course?: string) {
+  if (!examLockedHandler) return;
   if (typeof data === 'object' && data !== null && 'exam' in data) {
     const exam = (data as { exam?: ExamLockInfo | null }).exam;
     if (exam && course) {
@@ -82,7 +87,10 @@ const zonedRequests = new Set([
   'lesson_start', 'tutor_start', 'tutor_state', 'tutor_next', 'tutor_reply', 'explain',
   'mock_create', 'mock_submit', 'mock_adjudicate', 'vision_save',
 ]);
-const validators = new Map<string, { course?: string; etag: string; value: unknown }>();
+type CourseAccess = { locked: boolean; scope_id?: string };
+type AccessByCourse = Map<string, CourseAccess>;
+const pendingReads = new Set<AccessByCourse>();
+const validators = new Map<string, { course?: string; etag: string; value: unknown; access?: AccessByCourse }>();
 let validatorEpoch = 0;
 function clearValidators(course?: string) {
   validatorEpoch++;
@@ -91,11 +99,40 @@ function clearValidators(course?: string) {
   }
 }
 
+function invalidateLockedCourse(course?: string) {
+  if (course) for (const pending of pendingReads) pending.set(course, { locked: true });
+  clearStudyCache();
+}
+
+function conflictsWithAccess(updates: AccessByCourse, access?: AccessByCourse) {
+  if (!access) return false;
+  for (const [course, prior] of access) {
+    const current = updates.get(course);
+    if (current && (prior.locked !== current.locked ||
+      (prior.scope_id && current.scope_id && prior.scope_id !== current.scope_id))) return true;
+  }
+  return false;
+}
+
+function reconcileAccess(updates: AccessByCourse) {
+  for (const [course, access] of updates) {
+    for (const pending of pendingReads) {
+      // A dashboard has no scope. Keep the identity from an earlier exam_lock.
+      pending.set(course, { locked: access.locked, scope_id: access.scope_id ?? pending.get(course)?.scope_id });
+    }
+    if (access.locked) navigationCache.invalidate(prefix(course));
+  }
+  for (const [key, entry] of validators) {
+    if (conflictsWithAccess(updates, entry.access)) validators.delete(key);
+  }
+}
+
 async function request<T>(
   action: string,
   params: Record<string, unknown> = {},
   notify = true,
   signal?: AbortSignal,
+  retry = false,
 ): Promise<T> {
   const task = action === 'start' ? params.task : action;
   const timezone = typeof task === 'string' && zonedRequests.has(task) && params.timezone === undefined
@@ -104,42 +141,62 @@ async function request<T>(
     ...(action === 'start' && !params.operation_id && { operation_id: operationId() }) });
   const epoch = validatorEpoch;
   const timedPlan = action === 'graph' && !!params.plan;
-  const prior = timedPlan ? undefined : validators.get(body);
-  const res = await fetch(action === 'study_cards' ? '/api/study-cards' : '/api', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(prior && { 'If-None-Match': prior.etag }),
-    },
-    body,
-    signal,
-  });
-  if (res.status === 304 && prior) {
-    if (validators.get(body) !== prior) {
-      return request<T>(action, params, notify, signal);
+  const prior = timedPlan || retry ? undefined : validators.get(body);
+  // Remember decisions observed while waiting, including on the very first read.
+  const pending = conditionalReads.has(action) || navigation.has(action) ? new Map<string, CourseAccess>() : undefined;
+  if (pending) pendingReads.add(pending);
+  let res, data;
+  try {
+    res = await fetch(action === 'study_cards' ? '/api/study-cards' : '/api', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(prior && { 'If-None-Match': prior.etag }),
+      },
+      body,
+      signal,
+    });
+    if (res.status === 304 && prior) {
+      if (validators.get(body) !== prior) return request<T>(action, params, notify, signal, true);
+      data = prior.value;
+    } else {
+      const ct = res.headers.get('content-type') || '';
+      data = ct.includes('application/json') ? await res.json() : await res.text();
     }
-    return prior.value as T;
+  } finally {
+    if (pending) pendingReads.delete(pending);
   }
-  const ct = res.headers.get('content-type') || '';
-  const data = ct.includes('application/json') ? await res.json() : await res.text();
-  if (!res.ok) {
-    const courseName = typeof params.course === 'string' ? params.course : undefined;
-    if (notify) maybeNotifyExamLocked(res.status, data, courseName);
-    else if (res.status === 423) clearStudyCache();
+  const course = typeof params.course === 'string' ? params.course : undefined;
+  if (!res.ok && !(res.status === 304 && prior)) {
+    if (notify) maybeNotifyExamLocked(res.status, data, course);
+    else if (res.status === 423) invalidateLockedCourse(course);
     const msg =
       typeof data === 'object' && data && 'error' in data
         ? String((data as { error: unknown }).error)
         : `HTTP ${res.status}`;
     throw new ApiError(msg, res.status, data);
   }
+  // A protected response requires an unlocked course. Only explicit reports
+  // can change the permission observed by another request.
+  const reportsLock = (action === 'exam_lock' || action === 'dashboard') && typeof data?.locked === 'boolean';
+  const summary = (action === 'overview' || action === 'home_summary') && Array.isArray(data?.courses);
+  let access: AccessByCourse | undefined;
+  if (summary) {
+    access = new Map((data as OverviewResponse).courses.map(row => [row.course, { locked: row.locked }]));
+  } else if (pending && course) {
+    access = new Map([[course, { locked: reportsLock && data.locked, scope_id: data?.scope_id }]]);
+  }
+  if (pending?.size && conflictsWithAccess(pending, access)) {
+    if (retry) throw new DOMException('Course access changed during revalidation', 'AbortError');
+    return request<T>(action, params, notify, signal, true);
+  }
+  if (access && (reportsLock || summary)) reconcileAccess(access);
+  if (res.status === 304) return data as T;
   const etag = res.headers.get('etag');
   if (etag && !timedPlan && conditionalReads.has(action) && epoch === validatorEpoch) {
     validators.delete(body);
     if (validators.size >= 32) validators.delete(validators.keys().next().value!);
-    validators.set(body, {
-      course: typeof params.course === 'string' ? params.course : undefined,
-      etag, value: data,
-    });
+    validators.set(body, { course, etag, value: data, access });
   }
   return data as T;
 }
@@ -196,7 +253,7 @@ export async function apiPost<T = unknown>(
     const key = navKey(action, course, params);
     const epoch = generation;
     const notify = (error: unknown) => {
-      if (error instanceof ApiError) maybeNotifyExamLocked(error.status, error.payload, course);
+      if (error instanceof ApiError && error.status === 423) notifyExamLocked(error.payload, course);
     };
     try {
       // A signalled read always revalidates. Join only an identical request
@@ -212,7 +269,10 @@ export async function apiPost<T = unknown>(
       if (navigationCache.peek(key)) {
         const lock = await permissions.load(prefix(course), () =>
           request<{ locked: boolean; exam: ExamLockInfo | null; scope_id?: string }>('exam_lock', { course }, false));
-        if (lock.locked) throw new ApiError('exam_locked', 423, lock);
+        if (lock.locked) {
+          invalidateLockedCourse(course);
+          throw new ApiError('exam_locked', 423, lock);
+        }
         const prior = navigationCache.peek<{ scope_id?: string }>(key)?.data.scope_id;
         if (prior && prior !== lock.scope_id) clearStudyCache(course);
       }

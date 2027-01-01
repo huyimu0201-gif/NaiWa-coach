@@ -48,6 +48,24 @@ def focused(data, cid, name="Circuits"):
     return service.handle(data, "review_queue", name, focus_card_id=cid)["cards"][0]
 
 
+def test_media_change_refreshes_cached_due_counts(tmp_path):
+    course(tmp_path)
+    ids = cards(tmp_path)
+
+    def counts():
+        return (service.handle(tmp_path, "dashboard", "Circuits")["due_count"],
+                service.handle(tmp_path, "overview")["courses"][0]["due_count"])
+
+    assert counts() == (len(ids), len(ids))
+    with closing(db.connect(tmp_path)) as conn, conn:
+        digest = conn.execute("SELECT digest FROM media").fetchone()[0]
+        conn.execute("UPDATE media SET digest='different' WHERE course='Circuits'")
+    assert counts() == (0, 0)
+    with closing(db.connect(tmp_path)) as conn, conn:
+        conn.execute("UPDATE media SET digest=? WHERE course='Circuits'", (digest,))
+    assert counts() == (len(ids), len(ids))
+
+
 def event(card, **extra):
     return (
         dict(

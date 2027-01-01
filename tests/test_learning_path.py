@@ -236,6 +236,8 @@ def test_restore_before_placement_columns_backfills_only_earned_progress(
     ):
         stripped.deserialize(src.read("study.sqlite"))
         stripped.executescript("""
+            -- This revision trigger also depends on the later lesson_passed column.
+            DROP TRIGGER rev_concepts_update;
             DROP VIEW scheduled_cards;
             DROP INDEX placement_by_course;
             ALTER TABLE concepts DROP COLUMN assessed;

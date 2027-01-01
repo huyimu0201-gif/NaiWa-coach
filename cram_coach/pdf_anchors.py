@@ -182,28 +182,39 @@ def _context(db, course, pid, reveal):
 def dispatch(db, data, course, action, args):
     if action == "resolve_citation":
         return _resolve(db, course, args)
-    pid = args["id"]
-    reveal = mastery.flag(args, "reveal")
-    if type(pid) is not int or not 0 < pid < 2**63:
-        raise ValueError("Invalid page id")
+    page, preview = _read(db, data, course, action, args)
+    if action == "preview":
+        return preview
+    if preview:
+        page.update(image=preview[0], glyphs=preview[1])
+    return page
+
+
+def _read(db, data, course, action, args):
+    if action == "preview":
+        # The raw image endpoint has no reveal operation.
+        pid, reveal, render = int(args["id"]), False, search.render_preview
+    else:
+        pid, reveal, render = args["id"], mastery.flag(args, "reveal"), _preview
+        if type(pid) is not int or not 0 < pid < 2**63:
+            raise ValueError("Invalid page id")
     version = db.execute("PRAGMA data_version").fetchone()[0]
     page, source = _context(db, course, pid, reveal)
     if not page["current"] or (not source and not reveal):
-        return page
+        return page, None
     # Release even the read snapshot while waiting for PDFium. If another
     # connection commits, refresh all disclosure checks before using the image.
     db.commit()
-    image, glyphs = _preview(data, source) if source else (None, [])
+    preview = render(data, source) if source else None
     db.execute("BEGIN IMMEDIATE" if reveal else "BEGIN")
     sprint.guard(db, course, action, args)
     if db.execute("PRAGMA data_version").fetchone()[0] != version:
         fresh, origin = _context(db, course, pid, reveal)
         if not fresh["current"] or fresh.get("partial"):
-            return fresh
+            return fresh, None
         if origin != source or any(fresh[k] != page[k] for k in ("scope_id", "page_version", "source_revision")):
             raise LookupError("Source changed")
         page = fresh
     if reveal:
         verification.expose_page(db, course, pid)
-    page.update(image=image, glyphs=glyphs)
-    return page
+    return page, preview

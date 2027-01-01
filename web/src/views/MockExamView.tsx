@@ -63,9 +63,13 @@ import { AICrossGradeDiff } from '@/components/ui/AIWorkbench';
 import { registerLittleSourceText } from '@/lib/littleSource';
 import { toast } from '@/components/ui/sonner';
 
+// A freshly created closed paper moves from Review to the dedicated exam
+// view. Only this in-memory transition carries the explicit grading choice.
+export type PendingExam = number | { paper: MockExam; tier: GradingTier };
+
 export interface MockExamViewProps {
   course: string;
-  pendingExamId?: number | null;
+  pendingExam?: PendingExam | null;
   onPendingExamConsumed?: () => void;
   settings: SettingsConfig | null;
   onRunAsyncJob: <T>(
@@ -74,7 +78,7 @@ export interface MockExamViewProps {
     label: string,
     onDone?: (result: T) => void,
   ) => Promise<T | null>;
-  onExamStateChanged: (exam: MockExam | null) => void;
+  onExamStateChanged: (exam: MockExam | null, tier?: GradingTier) => void;
   onOpenPage: OpenSource;
   onJumpToConcept: (conceptId: number) => void;
   onJumpToFsrs: () => void;
@@ -150,7 +154,7 @@ export function MockExamView(props: MockExamViewProps) {
 
 function CourseExam({
   course,
-  pendingExamId = null,
+  pendingExam = null,
   onPendingExamConsumed,
   settings,
   onRunAsyncJob,
@@ -227,7 +231,7 @@ function CourseExam({
 
   const consumed = useRef(false);
   const initExam = useCallback(
-    (loaded: MockExam, keepActiveIdx = false, initialTier: GradingTier = 'local') => {
+    (loaded: MockExam, keepActiveIdx = false, initialTier: GradingTier = 'local', notify = true) => {
       if (!loaded || loaded.error || loaded.course !== course || !Array.isArray(loaded.items)
           || (loaded.status === 'submitted' && !loaded.report)) {
         toast.error(loaded?.error || (lang === 'zh' ? '试卷数据不完整，请重新打开。' : 'Incomplete exam. Please reopen it.'));
@@ -260,7 +264,7 @@ function CourseExam({
         // V5-05: Keep submitted exam summary so report & sprint_pack can always be reopened after switching courses.
         setRecentSubmitted(upsertSubmittedExam(loaded));
       }
-      onExamStateChanged(loaded);
+      if (notify) onExamStateChanged(loaded, initialTier);
     },
     [course, lang, onExamStateChanged],
   );
@@ -268,7 +272,7 @@ function CourseExam({
   // P0-03 & V5-05: Auto-restore active/pending exam and load recent submitted reports on course switch
   useEffect(() => {
     // Clearing the navigation request must not reset a just-restored report.
-    if (consumed.current && pendingExamId == null) {
+    if (consumed.current && pendingExam == null) {
       consumed.current = false;
       return;
     }
@@ -295,8 +299,15 @@ function CourseExam({
     setOfflineExam(null);
 
     if (!course) return;
+    if (pendingExam && typeof pendingExam === 'object') {
+      consumed.current = true;
+      // Review already announced the lock to the workspace and other tabs.
+      initExam(pendingExam.paper, false, pendingExam.tier, false);
+      onPendingExamConsumed?.();
+      return;
+    }
     const savedRaw = sessionStorage.getItem(activeExamStorageKey(course));
-    const targetId = pendingExamId ?? (savedRaw ? Number(savedRaw) : null);
+    const targetId = pendingExam ?? (savedRaw ? Number(savedRaw) : null);
     if (!targetId || !Number.isFinite(targetId)) return;
 
     let cancelled = false;
@@ -306,12 +317,12 @@ function CourseExam({
         if (cancelled) return;
         initExam(loaded);
         setRestoring(false);
-        consumed.current = pendingExamId != null;
+        consumed.current = pendingExam != null;
         onPendingExamConsumed?.();
       })
       .catch((error) => {
         if (!cancelled) {
-          consumed.current = pendingExamId != null;
+          consumed.current = pendingExam != null;
           setRestoring(false);
           if (error instanceof ApiError && error.status === 404) {
             sessionStorage.removeItem(activeExamStorageKey(course));
@@ -328,7 +339,7 @@ function CourseExam({
     return () => {
       cancelled = true;
     };
-  }, [course, pendingExamId]);
+  }, [course, pendingExam]);
 
   // Register submitted item text for Little Tutor verbatim selection
   useEffect(() => {

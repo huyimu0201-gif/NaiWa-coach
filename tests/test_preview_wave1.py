@@ -5,11 +5,14 @@ from contextlib import closing
 from functools import partial
 import os
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
 from cram_coach import db, media, pdf_anchors, search, service, sprint
-from wave3_pdf_fixture import COURSE, TITLE, seed
+from cram_coach.demo_data import diagram
+from test_v5_platform import local_server
+from wave3_pdf_fixture import COURSE, TITLE, seed, write_pdf
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +53,47 @@ def test_cached_pdf_checks_digest_even_if_mtime_and_size_match(slides, monkeypat
     changed = run("source_context", id=pid)
     assert not changed["image"] and not changed["glyphs"]
     assert rendered == [2]
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_transcript_preview_respects_the_bound_pdfs_permissions_and_digest(tmp_path, private):
+    data, folder = tmp_path / "db", tmp_path / "slides"
+    folder.mkdir()
+    pdf = folder / TITLE
+    note = pdf.with_suffix(".md")
+    note.write_text("## Page 1\nCircuit basics\n## Page 2\nVoltage dividers", encoding="utf-8")
+    write_pdf(pdf, private=private, revision="VERSION A")
+    run = partial(service.handle, data, course=COURSE)
+    run("ingest", path=folder, offline=True)
+    [text] = run("resolve_citation", filename=note.name, num=2)["matches"]
+    [native] = run("resolve_citation", filename=pdf.name, num=2)["matches"]
+    if not private:
+        assert run("source_context", id=text["id"])["image"]
+        stat = pdf.stat()
+        write_pdf(pdf, revision="VERSION B")
+        os.utime(pdf, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert stat.st_size == pdf.stat().st_size
+    assert not run("source_context", id=native["id"])["image"]
+    page = run("source_context", id=text["id"])
+    assert not page["image"] and not page["glyphs"]
+    assert "Voltage dividers" in page["body"]
+
+
+def test_unindexed_sidecar_replacement_cannot_hit_an_old_raster(tmp_path):
+    data, folder = tmp_path / "db", tmp_path / "slides"
+    folder.mkdir()
+    pdf = folder / TITLE
+    pdf.with_suffix(".md").write_text(
+        "## Page 1\nCircuit basics\n## Page 2\nVoltage dividers", encoding="utf-8"
+    )
+    run = partial(service.handle, data, course=COURSE)
+    run("ingest", path=folder, offline=True)
+    write_pdf(pdf)
+    assert run("source_context", id=2)["image"]
+    stat = pdf.stat()
+    pdf.write_bytes(b"!" * stat.st_size)
+    os.utime(pdf, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert not run("source_context", id=2)["image"]
 
 
 def test_disk_and_reader_cache_hits_drop_full_buffers_and_honor_safe_mode(
@@ -131,6 +175,56 @@ def test_exam_started_during_preview_blocks_result(slides, monkeypatch, reveal):
     monkeypatch.setattr(pdf_anchors, "_preview", start_exam)
     with pytest.raises(sprint.ExamLocked):
         run("source_context", id=pid, reveal=reveal)
+
+
+@pytest.mark.parametrize("change,status", [("exam", 423), ("page", 404), ("safe", 404)])
+def test_raw_preview_rechecks_permissions_and_version_after_render(
+    slides, monkeypatch, change, status
+):
+    data, _, pid, run = slides
+    render = search.render_preview
+
+    def change_while_rendering(*args, **kwargs):
+        image = render(*args, **kwargs)
+        if change == "exam":
+            run("mock_create", mode="closed", count=1)
+        else:
+            with closing(db.connect(data)) as other, other:
+                other.execute("PRAGMA busy_timeout=0")
+                other.execute("BEGIN IMMEDIATE")
+                if change == "page":
+                    other.execute("UPDATE pages SET anchor='changed' WHERE id=?", (pid,))
+                else:
+                    other.execute("UPDATE source_roots SET safe=1 WHERE course=?", (COURSE,))
+        return image
+
+    with local_server(data) as api:
+        preview = partial(api, action="preview", course=COURSE, id=pid)
+        assert preview().startswith(b"\x89PNG")
+        monkeypatch.setattr(search, "render_preview", change_while_rendering)
+        with pytest.raises(HTTPError) as exc:
+            preview()
+        assert exc.value.code == status
+
+
+def test_raw_preview_respects_holdout_on_an_answerless_duplicate(tmp_path):
+    data, folder = tmp_path / "db", tmp_path / "slides"
+    folder.mkdir()
+    (folder / "questions.md").write_text(
+        "## Page 1\nAnchor: Multiplication\nQ: 2*4\nAnswer: 8\nQ: 71*3\nAnswer: 213\n"
+        "## Page 2\nAnchor: Multiplication\nQ: 2*4\nQ: 71*3", encoding="utf-8"
+    )
+    (folder / "questions.p2.png").write_bytes(diagram("formula"))
+    run = partial(service.handle, data, course=COURSE)
+    run("ingest", path=folder, offline=True)
+    assert run("source_context", id=2)["partial"]
+    with local_server(data) as api:
+        preview = partial(api, action="preview", course=COURSE, id="2")
+        assert preview() is None
+        assert preview(reveal=True) is None
+        assert run("source_context", id=2)["partial"]
+        run("source_context", id=2, reveal=True)
+        assert preview().startswith(b"\x89PNG")
 
 
 def test_card_save_can_return_current_links_without_another_preview(slides):
