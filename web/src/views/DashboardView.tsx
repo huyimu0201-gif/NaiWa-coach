@@ -600,27 +600,6 @@ export function DashboardView(props: DashboardProps) {
             </button>
           )}
 
-          <p className="nw-caption" data-testid="today-review-breakdown" aria-live="polite">
-            {loading || !remediation
-              ? (zh ? '待复习总数暂未更新' : 'Review total pending')
-              : (
-                <NumberFlowGroup>
-                  {zh ? (
-                    <>
-                      <NumberFlow value={dashboard.due_count + remediation.due_count} /> 项 ={' '}
-                      <NumberFlow value={dashboard.due_count} /> 张到期闪卡 +{' '}
-                      <NumberFlow value={remediation.due_count} /> 个待补救考点
-                    </>
-                  ) : (
-                    <>
-                      <NumberFlow value={dashboard.due_count + remediation.due_count} /> reviews ={' '}
-                      <NumberFlow value={dashboard.due_count} /> due cards +{' '}
-                      <NumberFlow value={remediation.due_count} /> topics to revisit
-                    </>
-                  )}
-                </NumberFlowGroup>
-              )}
-          </p>
           <div className="nw-today-tracks">
           <section className="nw-sheet nw-capabilities nw-due-track" data-testid="today-due-track">
             <div className="nw-cap-head">

@@ -249,14 +249,14 @@ export function LibraryView({
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </button>
           {scope && tab === 'courses' && (
-            <button type="button" className="nw-btn nw-library-utility" data-testid="library-cheatsheet-btn" disabled={busy}
+            <button type="button" className="nw-btn quiet nw-library-utility" data-testid="library-cheatsheet-btn" disabled={busy}
               title={zh ? '速查表与导出分享' : 'Cheatsheet & export'} aria-label={zh ? '速查表' : 'Cheatsheet'}
               onClick={() => panel.set({ kind: 'cheatsheet' })}>
               <FileSpreadsheet /><span>{zh ? '速查表' : 'Cheatsheet'}</span>
             </button>
           )}
           {scope && tab === 'courses' && (
-            <button className="nw-btn nw-library-brief" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
+            <button className="nw-btn quiet nw-library-brief" data-testid="brief-toggle" disabled={busy} aria-expanded={briefOpen}
               title={zh ? '音频简报' : 'Audio brief'} aria-label={zh ? '音频简报' : 'Audio brief'}
               onClick={() => setBriefScope(briefOpen ? undefined : scope)}>
               <Play /><span>{zh ? '音频简报' : 'Audio brief'}</span>
@@ -268,7 +268,7 @@ export function LibraryView({
               <Smartphone /><span>{zh ? '手机离线带走' : 'Take offline'}</span>
             </button>
           )}
-          <button className="nw-btn nw-library-utility" onClick={portable} disabled={busy}
+          <button className="nw-btn quiet nw-library-utility" onClick={portable} disabled={busy}
             title={zh ? '便携备份' : 'Backup ZIP'} aria-label={zh ? '便携备份' : 'Backup ZIP'}>
             <FileArchive /><span>{zh ? '便携备份' : 'Backup ZIP'}</span>
           </button>
@@ -314,13 +314,13 @@ export function LibraryView({
             </Suspense>
           )}
           <MaterialPicker lang={lang} variant="library" onSelect={openMaterials} disabled={busy} />
-          <div className="nw-course-list">
+          <div className="nw-sheet nw-course-list">
             {!courses.length && <p className="nw-blank">{zh ? '换了电脑？也可以从备份或回收站找回课程。' : 'You can also recover courses from backups or trash.'}</p>}
             {courses.map((c, index) => {
               const archived = c.status === 'archived';
               const current = course === c.name;
               const archiveLabel = archived ? (zh ? '取消归档' : 'Unarchive') : (zh ? '归档' : 'Archive');
-              return <article className="nw-sheet nw-course-card" key={c.name} data-testid="library-course"
+              return <article className="nw-course-card" key={c.name} data-testid="library-course"
                 aria-current={current ? 'true' : undefined} data-archived={archived}>
                 <div className="nw-course-summary">
                   <div className="nw-course-art">
@@ -333,7 +333,7 @@ export function LibraryView({
                     <p>{[c.term, c.mode === 'open' ? (zh ? '开卷' : 'Open book') : (zh ? '闭卷' : 'Closed book'),
                       c.exam || (zh ? '未设考期' : 'No exam date')].filter(Boolean).join(' · ')}</p>
                     {onOpenGraph && (
-                      <button type="button" className="nw-pill nw-course-logic" disabled={busy}
+                      <button type="button" className="nw-btn nw-course-logic" disabled={busy}
                         data-testid={`course-logic-canvas-${c.name}`} onClick={() => onOpenGraph(c.name, 'mindmap')}>
                         <Workflow aria-hidden />{zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'}
                       </button>

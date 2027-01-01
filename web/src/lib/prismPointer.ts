@@ -99,19 +99,16 @@ const RIM_PALETTES: Record<ThemeKey, ThemeRimPalette> = {
   },
 };
 
+/** Only chrome that floats (or the Hero) catches light. Resting tonal surfaces
+ *  have no edge to trace, so a rim there would redraw the box we removed. */
 const RIM_SURFACE_SELECTOR = [
   '.nw-activity',
   '.nw-focus-hero',
-  '.nw-sheet',
-  '.nw-card',
+  '.nw-composer-dock',
   '.nw-popover',
   '.nw-drawer-frame .glass-drawer',
-  '.study-sheet',
-  '.study-review-strip',
-  '.nw-budget-bar .nw-segment',
   '.nw-picker-welcome',
   '.nw-island-links button',
-  '.nw-review-primary-tab',
 ].join(',');
 
 interface SurfaceEntry {

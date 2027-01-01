@@ -133,6 +133,7 @@ export function WorkspaceFrame(props: Props) {
   const isSubView = view === 'tutor' || view === 'graph' || view === 'mock' || view === 'vision';
   const showBack = !courseLocked && (canBack || isSubView);
   const reviewBadge = dueCount + remediationCount;
+  const homeLabel = zh ? 'NaiWa Coach 首页' : 'NaiWa Coach home';
 
   const brand = (
     <button
@@ -141,7 +142,8 @@ export function WorkspaceFrame(props: Props) {
       data-testid="util-home"
       onClick={onHome}
       disabled={courseLocked}
-      aria-label={zh ? 'NaiWa Coach 首页' : 'NaiWa Coach home'}
+      aria-label={homeLabel}
+      title={homeLabel}
     >
       <img src="/assets/app-icon-192.png" width={28} height={28} alt="" />
       <span>NaiWa <b>Coach</b></span>
@@ -157,6 +159,11 @@ export function WorkspaceFrame(props: Props) {
         {RAIL_LANES.map((lane) => {
           const Icon = lane.Icon;
           const label = zh ? lane.zh : lane.en;
+          const hasReviews = lane.id === 'practice' && reviewBadge > 0 && !archived;
+          const hint = hasReviews
+            ? (zh ? `复习 · ${dueCount} 张到期闪卡，${remediationCount} 个待补救考点`
+              : `Review · ${dueCount} cards due, ${remediationCount} topics to revisit`)
+            : (zh ? lane.hintZh : lane.hintEn);
           const disabled =
             (lane.id !== 'library' && !course) ||
             (courseLocked && lane.id !== 'dashboard') ||
@@ -167,9 +174,7 @@ export function WorkspaceFrame(props: Props) {
               type="button"
               key={lane.id}
               aria-current={current ? 'page' : undefined}
-              title={lane.id === 'practice' && zh && !archived
-                ? `${reviewBadge} 项 = ${dueCount} 张到期闪卡 + ${remediationCount} 个待补救考点 · ${lane.shortcut}`
-                : `${zh ? lane.hintZh : lane.hintEn} · ${lane.shortcut}`}
+              title={`${hint} · ${lane.shortcut}`}
               aria-keyshortcuts={lane.shortcut}
               data-testid={`nav-${lane.id}`}
               aria-label={label}
@@ -188,7 +193,7 @@ export function WorkspaceFrame(props: Props) {
             >
               <Icon />
               <span>{label}</span>
-              {lane.id === 'practice' && reviewBadge > 0 && !archived && <small><NumberFlow value={reviewBadge} /></small>}
+              {hasReviews && <small><NumberFlow value={reviewBadge} /></small>}
             </button>
           );
         })}

@@ -97,6 +97,31 @@ test('layout is deterministic, prioritizes core topics, and keeps rows disjoint 
   expect(new Set(captions.map(p => JSON.stringify(p))).size).toBe(3);
 });
 
+test('four short chapters balance across two rows and route the outer links clear of headings', () => {
+  const topics = [1, 2, 3, 4].map(i => node(i, String(i), 'key'));
+  const { headers, positions } = layoutCanvas([], topics);
+  expect(headers[0].y).toBe(headers[1].y);
+  expect(headers[2].y).toBe(headers[3].y);
+  expect(headers[0].y).toBeLessThan(headers[2].y);
+  const [left, right] = routeCanvasEdges([edge(1, 3, true), edge(2, 4, true)], positions, null);
+  expect(left.hoverCaption.x).toBeLessThan(positions.get(1)!.x);
+  expect(right.hoverCaption.x).toBeGreaterThan(positions.get(2)!.x + topicWidth);
+});
+
+test('a short window opens a dense course on complete chapter columns without losing topics', () => {
+  const topics = Array.from({ length: 36 }, (_, i) => node(i, String(Math.floor(i / 4)), 'key'));
+  const compact = layoutCanvas([], topics, 286);
+  const wide = layoutCanvas([], topics, 478);
+  expect(compact.positions.size).toBe(topics.length);
+  expect(compact.headers[0].count).toBeLessThan(wide.headers[0].count);
+  for (const layout of [compact, wide]) {
+    expect(layout.previewHeight).toBeLessThan(layout.height);
+    for (const { y } of layout.positions.values()) {
+      expect(y + topicHeight <= layout.previewHeight || y > layout.previewHeight).toBe(true);
+    }
+  }
+});
+
 test('a focus card offers a verified citation and a lesson, never an unversioned jump', () => {
   const ref = { file_id: 1, page_id: 5, source_revision: 'v1', span: null, filename: '讲义.pdf', num: 3 };
   const render = (source_ref: LogicNode['source_ref'], archived = false) => renderToStaticMarkup(

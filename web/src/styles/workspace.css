@@ -119,53 +119,45 @@
   width: 112px; height: auto; aspect-ratio: 8/5; object-fit: cover; flex: none;
   border-radius: 10px; background: var(--side); outline: 1px solid var(--glass-hairline); outline-offset: -1px;
 }
-/* L1 Smoked Liquid Frosted Glass Sheet */
-.nw-sheet {
+/* Resting group: a tonal plane with no stroke, shadow or blur of its own. */
+.nw-sheet, .nw-card {
   position: relative;
   isolation: isolate;
   z-index: 0;
   min-width: 0;
+  background: var(--tone-rest);
+  border-radius: 18px;
+  border: 1px solid transparent;
+  transition: border-color var(--motion-swap) var(--ease-out), background-color var(--motion-swap) var(--ease-out);
+}
+/* Sheets that really float above the page keep the full Prism treatment. */
+.nw-sheet:is(.nw-discard, .nw-capture, .nw-command, .nw-guide, .nw-focus-hero, .nw-trial-hero) {
   background:
     linear-gradient(176deg, color-mix(in srgb, var(--glass-rim-highlight) 11%, transparent), transparent 26%),
     var(--glass-surface-1);
   backdrop-filter: blur(18px) saturate(1.34);
   -webkit-backdrop-filter: blur(18px) saturate(1.34);
   border-radius: 20px;
-  border: 1px solid var(--glass-hairline);
+  border-color: var(--glass-hairline);
   box-shadow:
     inset 0 1px 0 var(--glass-rim-highlight),
     inset 0 -1px 0 var(--glass-bevel-bottom),
     var(--shadow-card);
-  transition: border-color var(--motion-swap) var(--ease-out);
 }
-/* L2 Sharp Smoked Reading / Interactive Card (confines cursor-tracking rim below overlays) */
-.nw-card {
-  position: relative;
-  isolation: isolate;
-  z-index: 0;
-  min-width: 0;
-  border-radius: 18px;
+.nw-shade .nw-sheet:is(.nw-discard, .nw-capture) {
   background:
-    linear-gradient(176deg, color-mix(in srgb, var(--glass-rim-highlight) 9%, transparent), transparent 24%),
-    var(--glass-surface-2);
-  border: 1px solid var(--glass-hairline);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim-highlight),
-    inset 0 -1px 0 var(--glass-bevel-bottom),
-    var(--shadow-card);
-  transition: border-color var(--motion-swap) var(--ease-out);
+    linear-gradient(176deg, color-mix(in srgb, var(--glass-rim-highlight) 11%, transparent), transparent 26%),
+    var(--elevated);
+  border-color: var(--glass-hairline-strong);
+  box-shadow: inset 0 1px 0 var(--glass-rim-highlight), var(--glass-shadow-float);
 }
 .nw-focus-hero { isolation: isolate; z-index: 0; }
 .nw-prism-rim-cv, .prism-rim-cv { z-index: 2; }
-/* Avoid double/redundant backdrop-filter inside nested glass panels & heavy scroll/canvas sheets for 60fps.
-   Keep `.nw-composer-dock` excluded so the sticky ask-teacher dock always preserves lush smoked frosted glass. */
-:is(.nw-sheet, .nw-popover, .glass-drawer, .nw-drawer-frame, .nw-graph, .study-space, .nw-catalog-rows, .nw-course-pop) .nw-sheet:not(.nw-composer-dock),
-.nw-sheet:is(.nw-graph-map, .nw-graph-index, .nw-mindmap, .nw-paths, .nw-trace, .nw-mermaid) {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  background:
-    linear-gradient(176deg, color-mix(in srgb, var(--glass-rim-highlight) 8%, transparent), transparent 24%),
-    var(--glass-surface-2);
+/* A sheet inside a sheet adds no second box. Keep `.nw-composer-dock` excluded so the
+   sticky ask-teacher dock always preserves its frosted glass. */
+.nw-sheet .nw-sheet:not(.nw-composer-dock) {
+  background: none;
+  border-radius: 12px;
 }
 :where(.nw-btn, .nw-icon, .nw-pill, .nw-tabs button, .nw-subtabs button, .nw-segment button, .nw-nav button,
     .nw-search, .nw-brand, .nw-course-trigger, .nw-course-option) {
@@ -179,13 +171,8 @@
 .nw-shell :is(button, .nw-btn):disabled { opacity: .56; }
 .nw-btn {
   padding: 6px 15px;
-  border: 1px solid var(--control-border);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-highlight) 14%, transparent), transparent 48%),
-    var(--glass-surface-2);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim-soft),
-    0 1px 2px color-mix(in srgb, #000 5%, transparent);
+  border: 1px solid transparent;
+  background: var(--tone-well);
   transition:
     color var(--motion-quick) var(--ease-out),
     background-color var(--motion-quick) var(--ease-out),
@@ -195,12 +182,7 @@
     transform var(--motion-quick) var(--ease-out),
     box-shadow var(--motion-quick) var(--ease-out);
 }
-.nw-btn:not(:disabled):hover {
-  border-color: var(--control-border-hover);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-highlight) 20%, transparent), transparent 52%),
-    var(--elevated);
-}
+.nw-btn:not(:disabled):hover { background: var(--tone-hover); }
 .nw-input:not(:disabled):hover { border-color: var(--input-border-hover); }
 .nw-icon, .nw-btn.quiet { background: none; color: var(--mute); border-color: transparent; box-shadow: none; }
 .nw-btn.quiet { padding-inline: 10px; }
@@ -249,9 +231,8 @@
 .nw-tabs > button:hover { color: var(--ink); }
 .nw-segment {
   display: inline-flex;
-  background: color-mix(in srgb, var(--ink) 5%, var(--glass-surface-1));
-  border: 1px solid var(--control-border);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 7%, transparent);
+  background: var(--tone-well);
+  border: 1px solid transparent;
   gap: 3px; padding: 3px; border-radius: 12px; min-width: 0; align-items: stretch;
 }
 .nw-segment button {
@@ -259,13 +240,10 @@
   color: var(--mute); border-radius: 9px; border: 1px solid transparent;
 }
 .nw-segment button[aria-pressed=true] {
-  color: var(--ink);
-  background: var(--glass-surface-3);
+  color: var(--accent);
+  background: var(--elevated);
   font-weight: 640;
-  border-color: var(--control-border);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim-highlight),
-    0 2px 6px -2px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: 0 1px 3px color-mix(in srgb, #000 16%, transparent);
 }
 .nw-input {
   color: var(--ink);
@@ -292,25 +270,14 @@
   border-color: var(--focus);
   box-shadow: 0 0 0 3px var(--focus-glow);
 }
-.study-secondary,
-.nw-form .nw-form-button:not(.primary):not(.plain) {
-  border-color: var(--control-border);
-}
-.study-secondary:not(:disabled):hover,
-.nw-form .nw-form-button:not(.primary):not(.plain):not(:disabled):hover {
-  border-color: var(--control-border-hover);
-}
+/* Answer choices are form fields, so they keep a visible 3:1 edge. */
+:is(.live-options, .tb-ratings) .study-secondary { border-color: var(--control-border); }
+:is(.live-options, .tb-ratings) .study-secondary:not(:disabled):hover { border-color: var(--control-border-hover); }
 .nw-bar, .nw-rail { position: fixed; }
 .nw-rail {
   top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: 18px; padding: 0 12px 16px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--window-surface) 90%, transparent), transparent 200px),
-    radial-gradient(ellipse 200px 300px at 0% 14%, color-mix(in srgb, var(--desk-mint) 13%, transparent), transparent 74%),
-    color-mix(in srgb, var(--side) 78%, transparent);
-  backdrop-filter: blur(24px) saturate(1.42);
-  -webkit-backdrop-filter: blur(24px) saturate(1.42);
-  z-index: 35; width: var(--rail); border-right: 1px solid var(--glass-hairline);
-  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--glass-rim-soft) 50%, transparent);
+  background: var(--tone-side);
+  z-index: 35; width: var(--rail); border-right: 1px solid var(--hair);
   overflow: auto; scrollbar-width: thin;
 }
 .nw-brand {
@@ -341,7 +308,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   margin-left: auto; font-size: 11.5px; font-weight: 620; padding: 1px 7px; border-radius: 999px;
   font-variant-numeric: tabular-nums; color: var(--accent);
 }
-.nw-rail-bottom { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--glass-hairline); gap: 3px; }
+.nw-rail-bottom { margin-top: auto; padding-top: 12px; gap: 3px; }
 .nw-rail-toolbox { display: grid; gap: 3px; }
 .nw-rail-tools-toggle {
   position: relative; display: flex; align-items: center; justify-content: start;
@@ -394,32 +361,29 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-bar-trailing { justify-content: end; }
 .nw-bar .nw-icon, .nw-bar .nw-btn.quiet { flex-shrink: 0; }
 .nw-back-btn { padding-inline: 9px; font-size: 13px; }
+/* Secondary topbar controls stay quiet at rest. The engine pill is the one focal surface. */
 .nw-topbar-search {
-  display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px;
-  min-height: 36px; border-radius: 11px; border: 1px solid var(--control-border);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--glass-rim-highlight) 12%, transparent), transparent 46%),
-    color-mix(in srgb, var(--glass-surface-2) 86%, transparent);
+  display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px;
+  min-height: 36px; border-radius: 10px; border: 1px solid transparent;
+  background: transparent;
   color: var(--mute); font-size: 13px; font-weight: 520;
-  box-shadow: inset 0 1px 0 var(--glass-rim-soft);
   transition: border-color var(--motion-swap) var(--ease-out), background-color var(--motion-swap) var(--ease-out), color var(--motion-swap) var(--ease-out);
 }
-.nw-topbar-search:hover { color: var(--ink); border-color: var(--control-border-hover); background: var(--glass-surface-3); }
-.nw-topbar-search svg { width: 15px; height: 15px; }
+.nw-topbar-search:is(:hover, :focus-visible) { color: var(--ink); background: var(--tone-well); }
+.nw-topbar-search svg { width: 16px; height: 16px; }
 .nw-topbar-search kbd {
-  font: 520 11.5px var(--font-sans); color: var(--mute); border: 1px solid var(--glass-hairline-strong);
-  background: color-mix(in srgb, var(--paper) 45%, transparent);
-  padding: 1px 6px; border-radius: 5px;
+  font: 520 11.5px var(--font-sans); color: var(--mute);
+  background: var(--tone-well);
+  padding: 2px 6px; border-radius: 5px;
 }
 .nw-topbar-search { position: relative; }
-.nw-topbar-search:focus-visible::after, .nw-rail .nw-nav > button[aria-keyshortcuts]:focus-visible::after {
-  content: attr(data-shortcut); position: absolute; top: calc(100% + 6px); right: 0;
+.nw-topbar-search:focus-visible::after, .nw-rail .nw-nav > button:focus-visible::after {
+  position: absolute; top: calc(100% + 6px); right: 0;
   border-radius: 7px; background: var(--ink); color: var(--card); box-shadow: var(--shadow-island);
   padding: 4px 8px; font: 550 12px var(--font-sans); white-space: nowrap; z-index: 1; pointer-events: none;
 }
-.nw-rail .nw-nav > button[aria-keyshortcuts]:focus-visible::after {
-  content: attr(aria-keyshortcuts); right: 4px;
-}
+.nw-topbar-search:focus-visible::after { content: attr(data-shortcut); }
+.nw-rail .nw-nav > button[aria-keyshortcuts]:focus-visible::after { content: attr(aria-keyshortcuts); right: 4px; }
 .nw-more-pop { width: min(252px, 88vw); padding: 8px; gap: 2px; }
 .nw-more-actions { display: grid; gap: 2px; }
 .nw-more-actions .nw-btn { width: 100%; justify-content: start; padding-inline: 10px; color: var(--ink); }
@@ -441,22 +405,18 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
 .nw-catalog-row span { color: var(--mute); flex: 1; }
 .nw-catalog-row svg { margin-inline-start: auto; flex-shrink: 0; }
 .nw-study-mode {
-  flex: none; display: inline-flex; align-items: stretch; padding: 3px;
+  flex: none; display: inline-flex; align-items: stretch;
   gap: 2px;
-  background: color-mix(in srgb, var(--ink) 5%, var(--glass-surface-1));
-  border: 1px solid var(--control-border);
-  border-radius: 11px;
-  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 6%, transparent);
 }
 .nw-study-mode button {
   font: 550 12px/1.35 var(--font-sans); background: transparent; border: 1px solid transparent;
   padding: 5px 10px; color: var(--mute); border-radius: 8px; white-space: nowrap;
 }
-.nw-study-mode button:is(:hover,[aria-pressed=true],.nw-study-mode-compact) {
+.nw-study-mode button:hover { color: var(--ink); background: var(--tone-well); }
+.nw-study-mode button:is([aria-pressed=true],.nw-study-mode-compact) {
   color: var(--accent);
-  background: var(--glass-surface-3);
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--glass-hairline));
-  box-shadow: inset 0 1px 0 var(--glass-rim-soft);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-weight: 620;
 }
 .nw-study-mode button:disabled { opacity: .65; }
 .nw-study-mode .nw-study-mode-compact { display: none; }
@@ -759,7 +719,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   background: var(--opaque-l0) !important;
 }
 :root[data-prism-reduced-trans="1"] .nw-bar::before,
-:root[data-prism-reduced-trans="1"] :is(.nw-rail, .nw-today-secondary, .study-review-strip) {
+:root[data-prism-reduced-trans="1"] :is(.nw-rail, .nw-today-secondary) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background: var(--opaque-l1) !important;
@@ -784,8 +744,7 @@ html:not([data-native-frame]) .nw-shell[data-native=true] .nw-rail .nw-brand > s
   }
   .nw-bar::before,
   .nw-rail,
-  .nw-today-secondary,
-  .study-review-strip {
+  .nw-today-secondary {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: var(--opaque-l1) !important;
@@ -873,6 +832,33 @@ html[data-native-frame] .nw-shade {
   .nw-rail .nw-nav > button > span { white-space: normal; overflow-wrap: anywhere; }
   .nw-rail .nw-nav small { position: absolute; min-width: 17px; top: 2px; right: 2px; font-size: 12px; font-weight: 650; padding: 1px 4px; line-height: 1.2; }
   .nw-rail .nw-nav + .nw-nav { border-top: 1px solid var(--glass-border); padding-top: 10px; }
+}
+/* Leave room for the course outline without collapsing the mobile navigation menu. */
+@media (min-width: 640px) {
+  .nw-shell[data-view-mode=tutor] { --rail: 68px; }
+  [data-view-mode=tutor] .nw-rail {
+    padding-inline: 9px;
+    background: var(--tone-well);
+  }
+  [data-view-mode=tutor] .nw-rail :is(.nw-brand, .nw-nav > button) {
+    padding-inline: 0;
+    justify-content: center;
+  }
+  [data-view-mode=tutor] .nw-rail .nw-nav > button { min-height: 44px; }
+  [data-view-mode=tutor] .nw-rail :is(.nw-brand > span, .nw-nav > button > span, small > *) { display: none; }
+  [data-view-mode=tutor] .nw-rail .nw-nav small {
+    position: absolute; top: 6px; right: 6px;
+    width: 7px; min-width: 0; height: 7px; padding: 0; border: none;
+    background: var(--accent);
+  }
+}
+@media (min-width: 640px) and (min-height: 420px) {
+  [data-view-mode=tutor] .nw-rail { overflow: visible; }
+  [data-view-mode=tutor] .nw-rail .nw-nav > button:focus-visible::after {
+    content: attr(title);
+    inset: 50% auto auto calc(100% + 16px);
+    transform: translateY(-50%);
+  }
 }
 /* Half-screen & mid-width header density (#83, #84):
    Collapse auxiliary badges & search text first; preserve Back + full readable course title at 1055x844 & 854x694. */
@@ -1022,13 +1008,8 @@ html[data-native-frame] .nw-shade {
   inset: 0 0 auto;
   height: calc((100% - 3 * var(--lane-gap)) / 4);
   transform: translateY(calc(var(--lane-index) * (100% + var(--lane-gap))));
-  border-radius: 12px;
-  background:
-    linear-gradient(180deg, var(--aperture-c, var(--accent)), var(--aperture-a, var(--accent))) left 3px center / 3px 54% no-repeat,
-    linear-gradient(122deg, color-mix(in srgb, var(--accent) 14%, var(--glass-surface-3)), color-mix(in srgb, var(--glass-surface-2) 86%, transparent));
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--glass-hairline));
-  box-shadow: inset 0 1px 0 var(--glass-rim-highlight), inset 0 -1px 0 var(--glass-bevel-bottom),
-    0 6px 18px -10px color-mix(in srgb, var(--accent) 36%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
 }
 :root[data-prism-motion=standard] .nw-rail .nw-lane-nav::before {
   transition: transform var(--motion-enter) var(--ease-out);
@@ -1038,12 +1019,7 @@ html[data-native-frame] .nw-shade {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
-  padding: 4px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--ink) 5%, var(--glass-surface-1));
-  border: 1px solid var(--control-border);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 6%, transparent);
+  gap: 2px;
   max-width: 100%;
 }
 .nw-subtabs > button {
@@ -1065,11 +1041,7 @@ html[data-native-frame] .nw-shade {
 .nw-subtabs > button[aria-pressed="true"] {
   color: var(--accent);
   font-weight: 650;
-  background: var(--glass-surface-3);
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--control-border));
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim-highlight),
-    0 4px 12px -6px color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
 }
 
 /* --- 2. Flagship Single-Thread "问老师" Studio --- */
@@ -1259,25 +1231,14 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
     0 14px 36px -16px var(--aperture-halo),
     var(--glass-shadow-float);
 }
-.nw-composer-dock::before {
-  content: "";
-  position: absolute;
-  left: -8px;
-  right: -8px;
-  bottom: calc(100% + 1px);
-  height: 20px;
-  pointer-events: none;
-  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--reading-surface, var(--card)) 62%, transparent) 100%);
-}
 .nw-composer-dock::after {
   content: "";
   position: absolute;
-  left: -12px;
-  right: -12px;
-  top: calc(100% - 2px);
-  height: 22px;
+  inset: 100% 0 auto;
+  height: 18px;
   pointer-events: none;
-  background: var(--reading-surface, var(--card));
+  background: linear-gradient(transparent, var(--paper));
+  mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent);
 }
 .nw-composer-dock:focus-within {
   border-color: var(--focus);
@@ -1416,6 +1377,11 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
   .nw-composer-status { text-align: start; }
   .nw-composer-status .study-caption:has(button) { justify-content: space-between; }
 }
+.nw-route {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
 .nw-route-pill {
   display: inline-flex;
   align-items: center;
@@ -1435,7 +1401,7 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
   white-space: nowrap;
   transition: border-color var(--motion-swap) var(--ease-out), color var(--motion-swap) var(--ease-out), background-color var(--motion-swap) var(--ease-out);
 }
-.nw-route-pill:hover {
+.nw-route-pill:is(:hover, [aria-expanded="true"]) {
   color: var(--ink);
   border-color: var(--control-border-hover);
   background: color-mix(in srgb, var(--card) 82%, transparent);
@@ -1450,6 +1416,20 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
   background: color-mix(in srgb, var(--tint) 76%, transparent);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
 }
+.nw-route-pill[aria-expanded="true"] .nw-route-chevron { transform: rotate(180deg); }
+.nw-route-pop {
+  inset: auto auto calc(100% + 8px) 0;
+  width: min(390px, 100cqi);
+  max-height: min(48dvh, calc(100dvh - var(--bar-height) - 132px));
+  transform-origin: bottom left;
+  gap: 8px;
+  border-radius: 16px;
+  background-color: color-mix(in srgb, var(--elevated) 78%, var(--glass-surface-3));
+  overflow-wrap: anywhere;
+}
+.nw-route-pop > p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--mute); }
+.nw-route-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.nw-route-actions > button { padding-inline: 10px; font-size: 13px; }
 .nw-queued-pill {
   display: flex;
   align-items: center;
@@ -1870,8 +1850,6 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
   display: grid;
   gap: 14px;
   padding: var(--surface-pad);
-  background:
-    linear-gradient(138deg, color-mix(in srgb, var(--desk-amber) 14%, var(--glass-surface-2)), var(--glass-surface-1));
 }
 .nw-repair-chain {
   display: flex;
@@ -1883,21 +1861,20 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 3px 6px;
   min-height: 36px;
   border-radius: 11px;
   font-size: 13.5px;
   font-weight: 580;
   color: var(--ink);
-  background: var(--glass-surface-2);
-  border: 1px solid var(--control-border);
-  box-shadow: inset 0 1px 0 var(--glass-rim-highlight);
+  background: var(--tone-well);
 }
 .nw-repair-step[data-weak="true"] {
   color: var(--danger);
-  background: color-mix(in srgb, var(--danger-tint) 84%, var(--glass-surface-2));
-  border-color: color-mix(in srgb, var(--danger) 48%, var(--control-border));
+  background: var(--danger-tint);
 }
+.nw-repair-step .nw-btn { color: var(--ink); }
+.nw-repair-step .nw-state { background: none; padding: 0; }
 .nw-repair-omitted {
   font-size: 12.5px;
   color: var(--mute);

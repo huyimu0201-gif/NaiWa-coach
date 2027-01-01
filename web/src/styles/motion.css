@@ -66,11 +66,12 @@ details[open]::details-content { animation: nw-swap var(--motion-quick) var(--ea
 }
 
 /* A closed surface is inert before it fades. No item-level cascade or layout animation. */
-.nw-bar .nw-popover {
+.nw-bar .nw-popover, .nw-pop {
   transition: opacity var(--motion-quick) var(--ease-out), transform var(--motion-swap) var(--ease-out);
 }
-:root[data-prism-motion=standard] .nw-bar .nw-popover { --pop-from: translateY(-4px); }
-.nw-bar .nw-popover[inert] {
+:root[data-prism-motion=standard] :is(.nw-bar .nw-popover, .nw-pop) { --pop-from: translateY(-4px); }
+:root[data-prism-motion=standard] .nw-route-pop { --pop-from: translateY(4px); }
+:is(.nw-bar .nw-popover, .nw-pop)[inert] {
   pointer-events: none;
   opacity: 0;
   transform: var(--pop-from, none);
@@ -78,7 +79,7 @@ details[open]::details-content { animation: nw-swap var(--motion-quick) var(--ea
   transition-timing-function: var(--ease-in);
 }
 @starting-style {
-  .nw-bar .nw-popover { opacity: 0; transform: var(--pop-from, none); }
+  .nw-bar .nw-popover, .nw-pop { opacity: 0; transform: var(--pop-from, none); }
 }
 
 /* Clear delays as well as durations. Preserve final state transforms, e.g. open chevrons. */

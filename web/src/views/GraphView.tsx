@@ -21,10 +21,10 @@ const ChapterMindMap = lazy(() =>
 export type GraphMode = HistoryGraphMode;
 
 const FULL_MODES = [
-  ['trace', '错题溯源', 'Trace mistakes'],
-  ['dag', '先修关系', 'Prerequisites'],
-  ['paths', '薄弱路径', 'Weak links'],
-  ['mermaid', '流程图源码', 'Mermaid'],
+  ['trace', '错题溯源', 'Trace mistakes', 'Trace'],
+  ['dag', '先修关系', 'Prerequisites', 'Prereqs'],
+  ['paths', '薄弱路径', 'Weak links', 'Weak'],
+  ['mermaid', '流程图源码', 'Mermaid', 'Mermaid'],
 ] as const;
 
 type Open = (id: number) => void;
@@ -692,9 +692,9 @@ export function GraphView({
 
   return (
     <div className="nw-page nw-graph" data-testid="graph-view">
-      <header className="nw-heading">
+      <header className="nw-heading nw-graph-heading">
         <h1>{zh ? '知识图谱与先修补救' : 'Knowledge graph & repair'}</h1>
-        <div className="nw-subtabs" role="group" aria-label={zh ? '图谱视图' : 'Graph view'}>
+        <div className="nw-subtabs nw-graph-modes" role="group" aria-label={zh ? '图谱视图' : 'Graph view'}>
           <button
             type="button"
             aria-pressed={tab === 'repair'}
@@ -704,8 +704,9 @@ export function GraphView({
             {zh ? '先修补救' : 'Repair path'}
           </button>
           <button type="button" aria-pressed={tab === 'mindmap'}
-            className="nw-logic-entry" data-testid="graph-tab-mindmap" onClick={() => selectMode('mindmap')}>
-            <Workflow aria-hidden />{zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'}
+            title={zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'}
+            data-testid="graph-tab-mindmap" onClick={() => selectMode('mindmap')}>
+            <Workflow aria-hidden />{zh ? '逻辑画布' : 'Logic canvas'}
           </button>
           {!showFullModes ? (
             <button
@@ -713,19 +714,20 @@ export function GraphView({
               data-testid="graph-show-full-views"
               onClick={() => setShowFullModes(true)}
             >
-              {zh ? '更多图谱视图' : 'More views'}
+              {zh ? '更多视图' : 'More views'}
               <ChevronDown size={14} />
             </button>
           ) : (
-            FULL_MODES.map(([id, cn, en]) => (
+            FULL_MODES.map(([id, cn, en, short]) => (
               <button
                 key={id}
                 type="button"
+                title={zh ? cn : en}
                 aria-pressed={tab === id}
                 data-testid={'graph-tab-' + id}
                 onClick={() => selectMode(id)}
               >
-                {zh ? cn : en}
+                {zh ? cn : <><span className="nw-graph-long">{en}</span><span className="nw-graph-short">{short}</span></>}
                 {id === 'paths' && !!graph?.weak_chains?.length && ' · ' + graph.weak_chains.length}
               </button>
             ))

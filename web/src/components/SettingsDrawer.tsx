@@ -134,13 +134,13 @@ export function EffectiveRoutes({ summary, zh }: { summary?: RuntimeSummary | nu
   return <section className="nw-form-card" data-testid="settings-effective-routes">
     <SectionTitle>{zh ? 'AI 实际生效设置' : 'Effective AI settings'}</SectionTitle>
     {summary?.ai_routing ? <>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+      <dl className="nw-settings-routes">
         {routeTasks.map(([task, cn, en]) => {
           const route = summary.ai_routing[task];
           const status = routeStates[route?.status]?.[zh ? 0 : 1];
           return <div key={task} className="contents">
             <dt>{zh ? cn : en}</dt>
-            <dd className="break-words">{route && typeof route.provider === 'string' && typeof route.mode === 'string'
+            <dd>{route && typeof route.provider === 'string' && typeof route.mode === 'string'
               ? [route.provider, route.mode, status].filter(Boolean).join(' · ')
               : zh ? '暂未获取' : 'Unavailable'}</dd>
           </div>;
@@ -507,7 +507,7 @@ export function SettingsDrawer({
         tabs={prompt ? guidedTabs : schoolTabs}
         active={tab} subpage={expert} onTab={value => guard(() => { setTab(value); setExpert('menu'); }, true)} onClose={close} locked={saving}
         footer={<>
-          {onManual && <button type="button" className="nw-form-button" data-testid="settings-manual-btn"
+          {onManual && <button type="button" className="nw-form-button plain" data-testid="settings-manual-btn"
             disabled={saving} onClick={onManual}>{zh ? '查看完整使用手册' : 'View full manual'}</button>}
           {error && <div role="alert" className="nw-form-note danger w-full">{error}</div>}
           <span role="status" className="nw-form-change">

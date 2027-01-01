@@ -2,9 +2,9 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
   type ReactNode, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  AlertTriangle, ArrowDown, ArrowRight, BookmarkPlus, Calendar, CheckCircle2,
+  AlertTriangle, ArrowDown, ArrowRight, BookmarkPlus, CheckCircle2,
   ChevronDown, ChevronRight, Clock3, Headphones, ImagePlus, Loader2, MessageCircle,
-  MessageSquareQuote, PenLine, Send, ShieldCheck, Slash, Smartphone, Sparkles, Square, Undo2, X,
+  MessageSquareQuote, PenLine, Send, ShieldCheck, Slash, SlidersHorizontal, Smartphone, Sparkles, Square, Undo2, X,
 } from 'lucide-react';
 import {
   apiPost,
@@ -63,6 +63,7 @@ import { useTeacher } from '@/lib/teacher';
 import { classroomRoute, courseLocalOnly, saveCourseLocalOnly, useCourseLocalOnly } from '@/lib/coursePrivacy';
 import { registerLittleSourceText } from '@/lib/littleSource';
 import { CheckHelp, CheckNavigation, StudyFeedback, StudyIntakeEditor } from './StudyControls';
+import { ComposerRoute, compactRoute, type RouteAction } from './ComposerRoute';
 import { ContextManifestStrip } from './ContextManifestStrip';
 import { CitationPillGroup, VersionedCitePill } from './VersionedCitePill';
 import { ConnectionRecovery } from './preferences/ConnectionRecovery';
@@ -106,6 +107,8 @@ type Props = {
   onOpenLanPairing?: () => void;
   onOpenAudioBrief?: () => void;
   onVerifiedOrSkipped?: () => void;
+  /** Topic-level context that belongs in the collapsible lesson strip, e.g. prerequisites. */
+  lessonContext?: ReactNode;
 };
 
 type QueuedFollowup = SubmittedDraft & {
@@ -695,6 +698,7 @@ export function LiveClassroom({
   draft, pendingSelection = null, onClearPendingSelection, initialMedia = null, onInitialMediaConsumed,
   initialImagePrompt = false, onResult, onOpenPage, onNextTopic, onSettings, onCheckingChange,
   onOpenLanPairing, onOpenAudioBrief, onVerifiedOrSkipped, onLiveActivityChange, onIntakeSaved, studyStatus,
+  lessonContext,
 }: Props) {
   const state = tutor as TeacherState;
   const live = state.live!;
@@ -836,6 +840,7 @@ export function LiveClassroom({
   const [skippingLesson, setSkippingLesson] = useState(false);
   const [deferred, setDeferred] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [lessonDetailsOpen, setLessonDetailsOpen] = useState(false);
   const [selfAssessment, setSelfAssessment] = useState(live.feedback);
   const [connectionError, setConnectionError] = useState<{ error: unknown; code?: string } | null>(null);
 
@@ -1216,8 +1221,8 @@ export function LiveClassroom({
       if (visionRouteChanged) {
         const ok = window.confirm(
           zh
-            ? `识图模型或去向已变更为「${visionService}」，确认使用新服务发送图片？`
-            : `Vision route changed to "${visionService}". Confirm sending this image?`,
+            ? `识图模型或去向已变更为「${visionService}」，确认发送图片和随附文字？`
+            : `Vision route changed to "${visionService}". Send the image and any accompanying text?`,
         );
         if (!ok) return false;
       }
@@ -2135,6 +2140,55 @@ export function LiveClassroom({
     />
   );
 
+  // Status, plan, prerequisites and verification share one collapsible strip, so
+  // the prose starts right under the title. The strip stays mounted to keep a
+  // half-filled study plan when it closes.
+  const lessonDetailsToggle = (
+    <button
+      type="button"
+      className="study-quiet tb-details-toggle"
+      data-testid="lesson-details-toggle"
+      aria-expanded={lessonDetailsOpen}
+      aria-controls="lesson-details"
+      onClick={() => setLessonDetailsOpen(open => !open)}
+    >
+      <SlidersHorizontal size={14} aria-hidden />
+      {zh ? '学习选项' : 'Lesson options'}
+    </button>
+  );
+  const lessonDetails = (
+    <div className="tb-details nw-swap-in" id="lesson-details" data-testid="lesson-details" hidden={!lessonDetailsOpen}>
+      {!activeRetest && !recall && (
+        <div className="tb-details-actions">
+          <button
+            type="button"
+            className="study-quiet"
+            data-testid="live-test-me"
+            disabled={busy || retestBusy || skippingLesson}
+            onClick={() => { setLessonDetailsOpen(false); void run('retest'); }}
+          >
+            <ShieldCheck size={15} />
+            {zh ? '闭卷独立核验' : 'Closed-book retest'}
+          </button>
+          {phase !== 'complete' && (
+            <button
+              type="button"
+              className="study-quiet"
+              data-testid="live-skip-lesson"
+              disabled={busy || skippingLesson || deferred || retestBusy}
+              onClick={() => void handleSkipLesson()}
+            >
+              <Clock3 size={15} />
+              {zh ? '先放一放' : 'Defer'}
+            </button>
+          )}
+        </div>
+      )}
+      {lessonContext}
+      {!activeRetest && intake}
+    </div>
+  );
+
   const recovery = (
     <>
       {connectionError || tutor.error_code
@@ -2167,16 +2221,39 @@ export function LiveClassroom({
   );
 
   // Tactile frosted composer dock (`.nw-sheet.nw-composer-dock`)
+  const routeChanged = attachedMedia ? visionRouteChanged : (!localOnly && textRouteChanged);
+  const textOffline = !textRouteSig || localOnly;
+  const routeIsOffline = !attachedMedia && textOffline;
   const routePillText = attachedMedia
     ? (visionReady
-        ? `${zh ? '识图将发送至' : 'Vision route'} · ${visionService}`
+        ? `${zh ? '图片发往' : 'Image to'} ${compactRoute(visionRoute?.destination, visionRoute?.model || (zh ? '默认视觉模型' : 'Default vision model'))}`
         : (zh ? '请先开启视觉识图服务' : 'Configure vision model'))
-    : (!textRouteSig || localOnly)
+    : textOffline
       ? (zh ? '本课本地模式 · 不外发' : 'Course local mode · offline')
-      : `${zh ? '将发送至' : 'Next turn'} · ${reasoningService}`;
-
-  const routeChanged = attachedMedia ? visionRouteChanged : (!localOnly && textRouteChanged);
-  const routeIsOffline = !attachedMedia && (!textRouteSig || localOnly);
+      : `${zh ? '发往' : 'Next turn'} ${compactRoute(
+          settings?.reasoning_destination || (settings ? destination(settings, 'reasoning', lang) : ''),
+          (settings?.reasoning_effective_model ?? (settings?.reasoning_model || settings?.core_model)) ||
+            (zh ? '默认模型' : 'Default model'),
+        )}`;
+  const routeDetails = [
+    attachedMedia && (visionReady
+      ? (zh ? `图片和随附文字会发送给 ${visionService}。` : `The image and any accompanying text go to ${visionService}.`)
+      : (zh ? '识图需要先在设置中开启视觉模型。' : 'Reading images needs a vision model. Enable one in Settings.')),
+    textOffline && (zh ? '纯文字追问时，本课仅查本地讲义，不会外发。' : 'Text-only follow-ups stay local and use your course notes.'),
+    textRouteSig && (textOffline
+      ? (zh ? `单次授权 AI 时，${disclosure}` : `For one-time AI requests: ${disclosure}`)
+      : disclosure),
+  ].filter((line): line is string => Boolean(line));
+  const routeActions: RouteAction[] = [
+    attachedMedia && !visionReady && { key: 'vision', label: zh ? '开启视觉识图' : 'Enable vision', run: onSettings, primary: true },
+    routeChanged && { key: 'confirm', label: zh ? '确认新路线' : 'Confirm new route', primary: true,
+      run: () => { confirmRouteIfNeeded(Boolean(attachedMedia)); } },
+    textOffline && { key: 'enable', primary: !attachedMedia, disabled: busy, run: enableCourseAI,
+      label: textRouteSig ? (zh ? '为本课开启 AI 追问' : 'Enable AI for this course') : (zh ? '开启 AI 老师' : 'Connect AI teacher') },
+    !textOffline && { key: 'local', label: zh ? '本课切回本地' : 'Use local notes for this course', disabled: busy,
+      run: () => { setApprovedRoute(''); setLocalOnly(true); } },
+    { key: 'settings', label: zh ? '模型设置' : 'Model settings', run: onSettings },
+  ].filter((action): action is RouteAction => Boolean(action));
 
   const followUpComposer = (
     <section
@@ -2273,23 +2350,8 @@ export function LiveClassroom({
       {/* Composer footer: actual next-turn model/destination pill (#52, #100) + streaming status */}
       <div className="nw-composer-footer">
         <div className="nw-composer-route">
-          <button
-            type="button"
-            className="nw-route-pill"
-            title={routePillText}
-            data-testid="composer-route-pill"
-            data-changed={routeChanged ? 'true' : undefined}
-            data-offline={routeIsOffline ? 'true' : undefined}
-            onClick={() => {
-              if (attachedMedia && !visionReady) onSettings();
-              else if (routeIsOffline && textRouteSig) enableCourseAI();
-              else if (routeChanged) confirmRouteIfNeeded(Boolean(attachedMedia));
-              else onSettings();
-            }}
-          >
-            <span>{routePillText}</span>
-            {routeChanged && <strong>· {zh ? '路线已变更，点此确认' : 'Route changed'}</strong>}
-          </button>
+          <ComposerRoute lang={lang} label={routePillText} details={routeDetails}
+            changed={routeChanged} offline={routeIsOffline} actions={routeActions} />
 
           {questionConflict && (
             <span className="text-xs text-[var(--warn)]" role="status">
@@ -2299,7 +2361,7 @@ export function LiveClassroom({
         </div>
 
         <div className="nw-composer-status">
-          {streaming ? (
+          {streaming && (
             <span className="tb-thinking-status" role="status" data-testid="live-thinking-status">
               <span className="nw-aperture nw-aperture--sm" data-state="active" aria-hidden="true">
                 <span className="nw-aperture-halo" />
@@ -2317,15 +2379,6 @@ export function LiveClassroom({
                 )}
               </>}</Slot>
             </span>
-          ) : (!textRouteSig || localOnly) ? (
-            <small className="study-caption">
-              {zh ? '本课追问仅查本地讲义。' : 'Course follow-ups use local notes. '}
-              <button type="button" className="study-quiet" disabled={busy} onClick={enableCourseAI}>
-                {zh ? '为本课开启 AI 追问' : 'Enable AI for this course'}
-              </button>
-            </small>
-          ) : (
-            <small className="study-caption" title={disclosure}>{disclosure}</small>
           )}
         </div>
       </div>
@@ -2408,7 +2461,13 @@ export function LiveClassroom({
   if (recall) {
     return (
       <div className="live-class tb-article" data-testid="live-class" data-state-c data-keep-desktop>
-        {intake}
+        <header className="tb-header">
+          <div className="tb-header-top">
+            <div className="tb-meta-line"><span data-testid="dynamic-today-date">{formatDynamicTodayLabel(lang)}</span></div>
+            <div className="tb-header-actions">{lessonDetailsToggle}</div>
+          </div>
+          {lessonDetails}
+        </header>
         {recovery}
         <section className="nw-card nw-exercise-card tb-recall study-prose" data-testid="mistake-recall" aria-busy={busy}>
           <div className="nw-exercise-head study-between">
@@ -2512,14 +2571,12 @@ export function LiveClassroom({
         <header className="tb-header">
           <div className="tb-header-top">
             <div className="tb-meta-line">
+              <h2 ref={sectionTitle} className="tb-section-title">{sectionHeading}</h2>
               <span className="live-part">{String(step).padStart(2, '0')} / {String(sections.length).padStart(2, '0')}</span>
               <span className="tb-dot" aria-hidden>·</span>
               <span>{cram ? (zh ? '冲刺' : 'Cram') : depth}</span>
               <span className="tb-dot" aria-hidden>·</span>
-              <span className="inline-flex items-center gap-1" data-testid="dynamic-today-date">
-                <Calendar size={12} aria-hidden />
-                {formatDynamicTodayLabel(lang)}
-              </span>
+              <span data-testid="dynamic-today-date">{formatDynamicTodayLabel(lang)}</span>
               {strategyLabel && (
                 <>
                   <span className="tb-dot" aria-hidden>·</span>
@@ -2536,30 +2593,6 @@ export function LiveClassroom({
               )}
             </div>
             <div className="tb-header-actions">
-              {!activeRetest && (
-                <button
-                  type="button"
-                  className="study-quiet"
-                  data-testid="live-test-me"
-                  disabled={busy || retestBusy || skippingLesson}
-                  onClick={() => void run('retest')}
-                >
-                  <ShieldCheck size={15} />
-                  {zh ? '闭卷独立核验' : 'Closed-book retest'}
-                </button>
-              )}
-              {!activeRetest && phase !== 'complete' && (
-                <button
-                  type="button"
-                  className="study-quiet"
-                  data-testid="live-skip-lesson"
-                  disabled={busy || skippingLesson || deferred || retestBusy}
-                  onClick={() => void handleSkipLesson()}
-                >
-                  <Clock3 size={15} />
-                  {zh ? '先放一放' : 'Defer'}
-                </button>
-              )}
               {!activeRetest && textRouteSig && (
                 <button
                   type="button"
@@ -2589,9 +2622,9 @@ export function LiveClassroom({
                   <Sparkles size={14} />{zh ? '开启 AI 老师' : 'Connect AI teacher'}
                 </button>
               )}
+              {lessonDetailsToggle}
             </div>
           </div>
-          <h2 ref={sectionTitle} className="tb-section-title">{sectionHeading}</h2>
           <div className="live-track" aria-hidden>
             {sections.map((name, i) => (
               <span
@@ -2600,29 +2633,8 @@ export function LiveClassroom({
               />
             ))}
           </div>
+          {lessonDetails}
         </header>
-
-        {!activeRetest && intake}
-
-        {/* Course-level local privacy & effective service boundary (#52) */}
-        {textRouteSig && !activeRetest && (
-          <p className="study-caption tb-notice">
-            {localOnly
-              ? (zh ? '本课仅查本地讲义。单次授权 AI 时，' : 'Local only for this course. For one-time AI requests, ')
-              : (zh ? '本课使用 AI 时，' : 'For AI requests in this course, ')}
-            {disclosure}
-            {!localOnly && !online && (
-              <button
-                type="button"
-                className="study-quiet"
-                disabled={busy}
-                onClick={() => { setApprovedRoute(''); setLocalOnly(true); }}
-              >
-                {zh ? '本课切回本地' : 'Use local notes for this course'}
-              </button>
-            )}
-          </p>
-        )}
 
         {!activeRetest && inQuizState && recovery}
         {retestUnavailableReason && (

@@ -78,6 +78,12 @@ def classroom(page):
     t = page.get_by_test_id
     t("live-example").wait_for()
     page.evaluate("document.fonts.ready")
+    route = t("composer-route-pill")
+    route.click()
+    expect(t("composer-route-details")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(route).to_be_focused()
+    expect(t("composer-route-details")).to_have_count(0)
     # Measure a reader in history, outside the 48px auto-follow zone at every DPI.
     t("live-transcript").evaluate("""thread => {
         const dock = document.querySelector('.nw-composer-dock').getBoundingClientRect();
@@ -118,9 +124,27 @@ def classroom(page):
     return dict(samples=len(samples), dock_y_height_footer_scroll_delta=differences)
 
 
-def exercise(page, url, theme, out, first):
+def caption_contrast(image, caption):
+    from phase3_prism import contrast
+
+    # Dense glyphs cover most of the text box. Sample the pill's solid padding.
+    rect = caption.locator("rect").bounding_box()
+    text = caption.locator("text").bounding_box()
+    scale = image.info["scale"]
+    fill = image.getpixel((
+        round((rect["x"] + rect["width"] / 2) * scale),
+        round((rect["y"] + rect["height"] * 0.1) * scale),
+    ))
+    return max(
+        contrast(fill, image.getpixel((x, y)))
+        for x in range(round(text["x"] * scale), round((text["x"] + text["width"]) * scale))
+        for y in range(round(text["y"] * scale), round((text["y"] + text["height"]) * scale))
+    )
+
+
+def exercise(page, url, theme, out, first, hwnd):
     from playwright.sync_api import expect
-    from phase3_prism import screenshot, text_contrast
+    from phase3_prism import resize, screenshot, text_contrast
 
     t = page.get_by_test_id
     page.goto(f"{url}/?no_onboarding=1&theme={theme}", wait_until="domcontentloaded")
@@ -153,6 +177,7 @@ def exercise(page, url, theme, out, first):
         # frames are user feedback, so finish that interaction before idling.
         notice = page.locator("[data-sonner-toast]").filter(has_text="后台任务已取消")
         notice.wait_for()
+        page.mouse.move(1, 1)
         notice.wait_for(state="detached")
     t("logic-fullscreen").click()
     expect(t("logic-canvas")).to_have_attribute("data-fullscreen", "true")
@@ -165,7 +190,9 @@ def exercise(page, url, theme, out, first):
       return getComputedStyle(document.querySelector('.nw-logic-header')).backgroundColor
         === 'rgb(' + rgb.join(', ') + ')';
     }""")
-    page.locator(".nw-logic-edge-pill").first.wait_for()
+    t("logic-node-1").hover()
+    caption = page.locator(".nw-logic-edge-pill").first
+    expect(caption).to_be_visible()
     assert page.locator(".nw-logic-header button").evaluate_all("""buttons => buttons.every(b=>{
       const r=b.getBoundingClientRect();
       return r.left>=0 && r.right<=innerWidth && (r.top>=60 || r.right<=innerWidth-138);
@@ -185,12 +212,14 @@ def exercise(page, url, theme, out, first):
         node = page.locator(f'.nw-logic-node[data-weight="{weight}"]').first
         for selector in (".nw-logic-weight", "strong", ".nw-logic-progress"):
             ratios[weight + "." + selector.lstrip(".")] = round(text_contrast(image, node.locator(selector)), 3)
-    ratios["cross"] = round(text_contrast(image, page.locator(".nw-logic-edge-pill text").first), 3)
+    ratios["cross"] = round(caption_contrast(image, caption), 3)
     assert min(ratios.values()) >= 3, ratios
     t("logic-node-1").click()
     expect(t("logic-focus")).to_contain_text("速度与位移")
     expect(t("logic-focus").get_by_test_id("versioned-cite-pill")).to_be_visible()
-    expect(page.locator('.nw-logic-link[data-linked="true"] .nw-logic-edge-pill').first).to_be_visible()
+    page.mouse.move(1, 1)
+    expect(page.locator('.nw-logic-link[data-linked="true"]').first).to_be_visible()
+    expect(caption).to_be_visible()
     page.screenshot(path=out / (theme + "-focus.png"))
     if first:
         t("logic-focus").get_by_test_id("versioned-cite-pill").click()
@@ -212,6 +241,8 @@ def exercise(page, url, theme, out, first):
         t("logic-node-1").dblclick()
     else:
         t("logic-learn").click()
+    # The short fixture fits on a full screen. Use a shorter window to scroll back.
+    resize(page, hwnd, 1440, 560)
     result = classroom(page)
     page.screenshot(path=out / (theme + "-class.png"))
     assert page.evaluate("window.violations") == 0
@@ -253,7 +284,7 @@ def main():
             for i, theme in enumerate(THEMES):
                 resize(page, hwnd, 1440, 900)
                 page.emulate_media(reduced_motion="no-preference")
-                result = exercise(page, url, theme, out, not i)
+                result = exercise(page, url, theme, out, not i, hwnd)
                 assert not errors, errors
                 print(result, flush=True)
                 rows.append(result)

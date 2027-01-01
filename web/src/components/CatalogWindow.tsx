@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpenText, ChevronLeft, ChevronRight } from 'lucide-react';
 import { apiPost } from '@/lib/api';
+import { useOverlayLayer } from '@/lib/overlayStack';
 import type { Lang } from '@/lib/types';
 
 export const PAGE_SIZE = 50;
@@ -34,10 +35,13 @@ const CatalogRow = memo(function CatalogRow({ item, onSelect }: {
   </button>;
 });
 
-export function CatalogWindow({ course, conceptId, lang, onOpen }: {
+export function CatalogWindow({ course, conceptId, lang, onOpen, floating = false }: {
   course: string; conceptId?: number; lang: Lang; onOpen: Open;
+  /** Open as a popover from a toolbar instead of pushing the page down. */
+  floating?: boolean;
 }) {
   const zh = lang === 'zh';
+  const root = useRef<HTMLDetailsElement>(null);
   const [tab, setTab] = useState<Tab | null>(null);
   const [file, setFile] = useState<Material | null>(null);
   const [offset, setOffset] = useState(0);
@@ -49,11 +53,32 @@ export function CatalogWindow({ course, conceptId, lang, onOpen }: {
   const choose = useCallback((next: Tab | null, item: Material | null = null) => {
     setFile(item); setTab(next); setOffset(0); setResult(null);
   }, []);
+  const dismiss = useCallback(() => {
+    const el = root.current;
+    if (!el?.open) return;
+    if (el.contains(document.activeElement)) el.querySelector('summary')?.focus({ preventScroll: true });
+    el.open = false;
+  }, []);
   const select = useCallback((item: Material | Page | Question) => {
-    if ('path' in item) choose('pages', item);
-    else if ('filename' in item) onOpen(item.id, '(' + item.filename + ' p.' + item.num + ')');
+    if ('path' in item) { choose('pages', item); return; }
+    if (floating) dismiss();
+    if ('filename' in item) onOpen(item.id, '(' + item.filename + ' p.' + item.num + ')');
     else onOpen(item.page_id, '', item.snippet);
-  }, [choose, onOpen]);
+  }, [choose, onOpen, floating, dismiss]);
+  const popped = floating && tab !== null;
+  useOverlayLayer('catalog-popover', 'popover', popped, dismiss);
+  useEffect(() => {
+    if (!popped) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) dismiss();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [popped, dismiss]);
   useEffect(() => {
     if (!tab) return;
     const controller = new AbortController();
@@ -65,10 +90,11 @@ export function CatalogWindow({ course, conceptId, lang, onOpen }: {
       }).catch(err => { if (!controller.signal.aborted) setError(String(err)); });
     return () => controller.abort();
   }, [tab, course, conceptId, file, offset]);
-  return <details className="nw-catalog" onToggle={e => choose(e.currentTarget.open ? conceptId ? 'pages' : 'materials' : null)}>
-    <summary>{conceptId ? (zh ? '浏览本节全部原页' : 'Browse all source pages')
-      : (zh ? '浏览资料、原页与题库' : 'Browse materials, pages and questions')}</summary>
-    {tab && <>
+  return <details ref={root} className={floating ? 'nw-catalog nw-catalog-float' : 'nw-catalog'}
+    onToggle={e => choose(e.currentTarget.open ? conceptId ? 'pages' : 'materials' : null)}>
+    <summary>{floating && <BookOpenText size={15} aria-hidden />}<span>{conceptId ? (zh ? '浏览本节全部原页' : 'Browse all source pages')
+      : (zh ? '浏览资料、原页与题库' : 'Browse materials, pages and questions')}</span></summary>
+    {tab && <div className={floating ? 'nw-popover nw-pop nw-catalog-pop' : undefined}>
       {!conceptId && <div className="nw-actions">
         {tabs.map(([key, label]) => <button key={key} className="nw-btn quiet" type="button" aria-pressed={tab === key}
           onClick={() => { if (tab !== key || file) choose(key); }}>{label}</button>)}
@@ -82,6 +108,6 @@ export function CatalogWindow({ course, conceptId, lang, onOpen }: {
               <CatalogRow key={'path' in item ? item.file_id : item.id} item={item} onSelect={select} />)}
           </div>
         </>}
-    </>}
+    </div>}
   </details>;
 }

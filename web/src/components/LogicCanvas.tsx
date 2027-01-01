@@ -11,8 +11,8 @@ import { courseLocalOnly, useCourseLocalOnly } from '@/lib/coursePrivacy';
 import { useDialogFocus } from '@/lib/dialogFocus';
 import { labels } from '@/lib/graphTrace';
 import {
-  canvasGenerationRequest, filterCanvas, layoutCanvas, logicChain, relations, routeCanvasEdges, topicHeight, topicWidth,
-  weights, type CanvasFilter,
+  canvasCurve, canvasGenerationRequest, captionWidth, edgeMargin, filterCanvas, layoutCanvas, logicChain, relations,
+  routeCanvasEdges, topicHeight, topicWidth, weights, type CanvasFilter,
 } from '@/lib/logicCanvas';
 import { useOverlayLayer } from '@/lib/overlayStack';
 import { motionDuration, motionTiming, useMotionTier } from '@/lib/prismMotion';
@@ -21,6 +21,7 @@ import type { TeacherSettingsLike } from '@/lib/teacherSetup';
 import type { useJobController } from '@/lib/useJobController';
 import { useWorkspace, useStore } from '@/lib/workspaceStore';
 import { VersionedCitePill } from './VersionedCitePill';
+import { StudentText } from './ui/StreamMarkdown';
 
 export interface CanvasControls {
   jobs: Pick<ReturnType<typeof useJobController>, 'runAsyncJob' | 'handleCancelJob'>;
@@ -48,6 +49,7 @@ type Link = Edge<{
   path: ReturnType<typeof routeCanvasEdges>[number];
   zh: boolean;
   active: boolean;
+  adjacent: boolean;
 }, 'relation'>;
 const filters = [
   ['all', '全部', 'All'], ['core', '核心必考', 'Core'],
@@ -86,31 +88,30 @@ function ChapterHeading({ data }: NodeProps<Heading>) {
   );
 }
 
-// All bends stay in the gaps reserved by the grid. Long links leave the
-// column first, so they never pass through the face of an intervening card.
 function RelationEdge({ data, sourceX, sourceY, targetX, targetY }: EdgeProps<Link>) {
+  const [hover, setHover] = useState(false);
   if (!data) return null;
-  const { path: { start, end, vertical, caption, edge }, active, zh } = data;
-  const middleY = start.y + (start.y > end.y ? -1 : 1) * (topicHeight / 2 + 22);
-  const line = vertical || (start.x === end.x && start.y === end.y)
-    ? 'L' + targetX + ' ' + targetY
-    : 'H' + start.x + ' V' + middleY + ' H' + end.x + ' V' + end.y + ' H' + targetX;
+  const { path, active, zh } = data;
+  const { edge, target } = path;
+  const caption = hover ? path.hoverCaption : data.adjacent ? path.caption : undefined;
+  const curve = canvasCurve(path, { x: sourceX, y: sourceY }, { x: targetX, y: targetY });
+  const angle = target === 'top' ? 90 : target === 'bottom' ? -90 : target === 'left' ? 0 : 180;
   const relation = relations[edge.relation][zh ? 0 : 1];
   return (
-    <g className="nw-logic-link" data-linked={active} data-cross={edge.cross_chapter}>
+    <g className="nw-logic-link" data-linked={active || hover} data-cross={edge.cross_chapter}
+      onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}>
       <title>{edge.label} · {edge.rationale}</title>
-      <BaseEdge path={'M' + sourceX + ' ' + sourceY + ' ' + line} interactionWidth={0} />
-      <circle cx={sourceX} cy={sourceY} r="3" />
-      <path className="nw-logic-tip" d="M0 0 L-8 -4 L-8 4 Z"
-        transform={`translate(${targetX} ${targetY}) rotate(${vertical ? targetY > sourceY ? 90 : -90 : targetX > end.x ? 0 : 180})`} />
+      <BaseEdge path={curve} interactionWidth={18} />
+      <circle cx={sourceX} cy={sourceY} r="2.5" />
+      <path className="nw-logic-tip" d="M0 0 L-7 -3.5 L-7 3.5 Z"
+        transform={`translate(${targetX} ${targetY}) rotate(${angle})`} />
       {caption && (
         <EdgeLabelRenderer>
-          <svg className="nw-logic-link nw-logic-caption" data-linked={active} data-cross={edge.cross_chapter}
-            width="1" height="1" aria-hidden>
+          <svg className="nw-logic-caption" width="1" height="1" aria-hidden>
             <g className="nw-logic-edge-pill" transform={`translate(${caption.x} ${caption.y})`}>
-              <rect x="-40" y="-13" width="80" height="26" rx="13" />
+              <rect x={-captionWidth / 2} y="-13" width={captionWidth} height="26" rx="13" />
               <text y="1" textAnchor="middle" dominantBaseline="middle">
-                {edge.cross_chapter && (zh ? '跨章 · ' : '↗ ')}{relation}
+                {edge.cross_chapter && (zh ? '跨章·' : '↗ ')}{relation}
               </text>
             </g>
           </svg>
@@ -132,32 +133,42 @@ export function useViewportMotion() {
   }), [tier]);
 }
 
+function canvasInsets(width: number) {
+  return width < 720 ? { top: 116, bottom: 92 } : { top: 68, bottom: 68 };
+}
+
 // Fit small courses completely. Open a large course at a readable scale,
 // retaining a one-click overview in the flow controls. Never re-fit on focus.
-function InitialViewport({ layout, focus }: { layout: ReturnType<typeof layoutCanvas>; focus: number | null }) {
+function CanvasViewport({ layout, focus }: { layout: ReturnType<typeof layoutCanvas>; focus: number | null }) {
   const flow = useReactFlow();
   const width = useFlowStore(s => s.width);
   const height = useFlowStore(s => s.height);
+  const motion = useViewportMotion();
+  const { top, bottom } = canvasInsets(width);
+  const side = Math.min(106, width * .14);
   const current = useRef(focus);
   current.current = focus;
   useLayoutEffect(() => {
     if (!width || !height || !layout.width) return;
-    const fit = Math.min(1.1, (width - 72) / layout.width, (height - 52) / layout.height);
-    const leftMargin = (width - layout.width * fit) / 2;
-    const usableHeight = leftMargin < 128 ? height - 48 : height;
-    const zoom = Math.max(.76, Math.min(fit, (usableHeight - 24) / layout.height));
+    const usableHeight = height - top - bottom;
+    const fit = Math.min(1.1, (width - 2 * side) / layout.width, usableHeight / layout.height);
+    const zoom = layout.previewHeight < layout.height
+      ? Math.min(1.25, usableHeight / layout.previewHeight)
+      : Math.max(layout.minZoom, fit);
+    const margin = Math.max(side, edgeMargin * zoom);
     const topic = current.current != null ? layout.positions.get(current.current) : undefined;
     const offset = (size: number, length: number, center: number) => {
       const extra = size - length * zoom;
-      return extra >= 0 ? extra / 2 : Math.max(extra - 20, Math.min(20, size / 2 - center * zoom));
+      return extra >= 0 ? extra / 2 : Math.max(extra, Math.min(0, size / 2 - center * zoom));
     };
     void flow.setViewport({
-      x: offset(width, layout.width, (topic?.x ?? 0) + topicWidth / 2),
-      y: offset(usableHeight, layout.height, (topic?.y ?? 0) + topicHeight / 2),
+      x: margin + offset(width - 2 * margin, layout.width, (topic?.x ?? 0) + topicWidth / 2),
+      y: top + offset(usableHeight, layout.height, (topic?.y ?? 0) + topicHeight / 2),
       zoom,
     });
-  }, [layout, width, height, flow]);
-  return null;
+  }, [layout, width, height, flow, side, top, bottom]);
+  return <Controls showInteractive={false} orientation="horizontal"
+    fitViewOptions={{ padding: { top: `${top}px`, bottom: `${bottom}px`, x: `${side}px` }, maxZoom: 1.1, ...motion }} />;
 }
 
 export function LogicFocusCard({ item, canvas, zh, archived, close, learn, follow, left }: {
@@ -175,7 +186,7 @@ export function LogicFocusCard({ item, canvas, zh, archived, close, learn, follo
         <button type="button" className="nw-icon" aria-label={zh ? '关闭考点卡片' : 'Close topic'} onClick={close}><X /></button>
       </header>
       <h3>{item.title}</h3>
-      <p>{item.logic_summary}</p>
+      <StudentText content={item.logic_summary} />
       <p className="nw-logic-reason">{item.weight_reason}</p>
       <small>{zh ? `掌握 ${item.mastery_level}/5 · 到期复习 ${item.fsrs_due_count} 项`
         : `Mastery ${item.mastery_level}/5 · ${item.fsrs_due_count} due`}</small>
@@ -214,15 +225,20 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
   const flow = useReactFlow();
   const viewportMotion = useViewportMotion();
   const [left, setLeft] = useState(false);
+  const [hovered, setHovered] = useState<number | null>(null);
   const selected = filtered.nodes.find(n => n.id === focusedId);
   const focus = selected?.id ?? null;
-  const layout = useMemo(() => layoutCanvas(canvas.clusters, filtered.nodes), [canvas, filtered]);
+  const usableHeight = useFlowStore(s => {
+    const { top, bottom } = canvasInsets(s.width);
+    return s.height ? s.height - top - bottom : Infinity;
+  });
+  const layout = useMemo(() => layoutCanvas(canvas.clusters, filtered.nodes, usableHeight), [canvas, filtered, usableHeight]);
   const chain = useMemo(() => logicChain(filtered.edges, focus), [filtered, focus]);
   const select = useCallback((id: number, button: HTMLElement) => {
     // Keep the second click aimed at the same topic, even near a screen edge.
     const rect = stage.current?.getBoundingClientRect();
     const box = button.getBoundingClientRect();
-    setLeft(!!rect && box.left + box.width / 2 > rect.left + rect.width / 2 + 12);
+    setLeft(!!rect && box.left + box.width / 2 > rect.left + rect.width / 2);
     onFocus(id);
   }, [onFocus]);
   const nodes = useMemo<(Topic | Heading)[]>(() => [
@@ -236,12 +252,16 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
       data: { item, zh, select, learn, active: focus === item.id, linked: chain.nodes.has(item.id) },
     })),
   ], [layout, filtered, zh, select, learn, focus, chain]);
-  const edges = useMemo<Link[]>(() => routeCanvasEdges(filtered.edges, layout.positions, focus).map(path => ({
-    id: path.edge.id, source: String(path.edge.source), target: String(path.edge.target),
-    type: 'relation', sourceHandle: path.source, targetHandle: path.target,
-    zIndex: chain.links.has(path.edge.id) ? 1 : 0,
-    data: { path, zh, active: chain.links.has(path.edge.id) },
-  })), [layout, filtered, focus, chain, zh]);
+  const edges = useMemo<Link[]>(() => routeCanvasEdges(filtered.edges, layout.positions, hovered ?? focus).map(path => {
+    const { edge } = path;
+    const adjacent = edge.source === hovered || edge.target === hovered || edge.source === focus || edge.target === focus;
+    const active = chain.links.has(edge.id) || adjacent;
+    return {
+      id: edge.id, source: String(edge.source), target: String(edge.target),
+      type: 'relation', sourceHandle: path.source, targetHandle: path.target,
+      zIndex: active ? 1 : 0, data: { path, zh, active, adjacent },
+    };
+  }), [layout, filtered, focus, hovered, chain, zh]);
   const follow = (id: number) => {
     const point = layout.positions.get(id);
     if (!point) resetFilter();
@@ -254,11 +274,12 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           nodesDraggable={false} nodesConnectable={false} nodesFocusable={false} edgesFocusable={false}
           elementsSelectable={false} deleteKeyCode={null} zoomOnDoubleClick={false} minZoom={.05} maxZoom={2}
+          onNodeMouseEnter={(_, node) => setHovered(node.type === 'topic' ? node.data.item.id : null)}
+          onNodeMouseLeave={() => setHovered(null)}
           onlyRenderVisibleElements={nodes.length > 90} onPaneClick={() => onFocus(null)}
           proOptions={{ hideAttribution: true }}>
-          <InitialViewport layout={layout} focus={focus} />
+          <CanvasViewport layout={layout} focus={focus} />
           <Background gap={24} size={1} color="var(--line)" />
-          <Controls showInteractive={false} orientation="horizontal" fitViewOptions={{ padding: .12, maxZoom: 1.1, ...viewportMotion }} />
         </ReactFlow>
       ) : (
         <div className="nw-blank">
@@ -362,21 +383,21 @@ export function LogicCanvas({
   };
 
   const content = (
-    <section className={fullscreen ? 'nw-logic nw-logic-full ' + zClass : 'nw-sheet nw-logic'}
+    <section className={fullscreen ? 'nw-logic nw-logic-full ' + zClass : 'nw-logic'}
       data-testid="logic-canvas" data-fullscreen={fullscreen}
       role={fullscreen ? 'dialog' : undefined} aria-modal={fullscreen || undefined}
       aria-label={zh ? '考试轻重逻辑大画布' : 'Exam logic canvas'} ref={dialog}>
       <header className="nw-logic-header">
-        <div className="nw-subtabs" role="group" aria-label={zh ? '筛选考点' : 'Filter topics'}>
+        <div className="nw-subtabs nw-logic-filters" role="group" aria-label={zh ? '筛选考点' : 'Filter topics'}>
           {filters.map(([id, cn, en]) => (
             <button key={id} type="button" data-testid={'logic-filter-' + id} aria-pressed={filter === id}
               onClick={() => { setFilter(id); onFocus(null); }}>{zh ? cn : en}</button>
           ))}
         </div>
-        <div className="nw-actions">
+        <div className="nw-actions nw-logic-actions">
           {!fullscreen && (
             <button type="button" className="nw-btn quiet" onClick={showTree}>
-              <FolderTree />{zh ? '章节树' : 'Outline'}
+              <FolderTree aria-hidden /><span>{zh ? '章节树' : 'Outline'}</span>
             </button>
           )}
           {job ? (
@@ -393,9 +414,10 @@ export function LogicCanvas({
             </button>
           ))}
           <button type="button" className="nw-btn" data-testid="logic-fullscreen" ref={expand}
+            title={fullscreen ? zh ? '退出全屏' : 'Exit full screen' : zh ? '全屏' : 'Full screen'}
             aria-pressed={fullscreen} data-autofocus onClick={() => setFullscreen(v => !v)}>
             {fullscreen ? <Minimize2 /> : <Maximize2 />}
-            {fullscreen ? zh ? '退出全屏' : 'Exit full screen' : zh ? '全屏' : 'Full screen'}
+            <span>{fullscreen ? zh ? '退出全屏' : 'Exit full screen' : zh ? '全屏' : 'Full screen'}</span>
           </button>
         </div>
       </header>

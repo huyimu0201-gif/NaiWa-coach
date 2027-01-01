@@ -288,6 +288,28 @@
   --desk-hero: url('/assets/empty-desk.webp');
 }
 
+/* Resting structure is tonal: surfaces separate by a shade, not by a stroke.
+   Prism glass and crisp borders stay reserved for chrome that really floats. */
+:root,
+[data-theme="alabaster"],
+[data-theme="crystal"] {
+  --tone-rest: color-mix(in srgb, var(--card) 60%, transparent);
+  --tone-raised: color-mix(in srgb, var(--card) 88%, transparent);
+  --tone-well: color-mix(in srgb, var(--ink) 5%, transparent);
+  --tone-hover: color-mix(in srgb, var(--ink) 8.5%, transparent);
+  --tone-side: color-mix(in srgb, var(--side) 62%, transparent);
+  --hair: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+[data-theme="obsidian"],
+[data-theme="warm"] {
+  --tone-rest: color-mix(in srgb, var(--ink) 3.4%, transparent);
+  --tone-raised: color-mix(in srgb, var(--ink) 6%, transparent);
+  --tone-well: color-mix(in srgb, var(--ink) 6.5%, transparent);
+  --tone-hover: color-mix(in srgb, var(--ink) 11%, transparent);
+  --tone-side: color-mix(in srgb, var(--ink) 2.4%, transparent);
+  --hair: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-serif: Georgia, "Songti SC", "Noto Serif CJK SC", "Microsoft YaHei", serif;
@@ -403,14 +425,8 @@ html { scroll-padding-block: calc(var(--bar-height) + 12px) 24px; }
 .glass-panel, .surface-card {
   position: relative;
   isolation: isolate;
-  background:
-    linear-gradient(176deg, color-mix(in srgb, var(--glass-rim-highlight) 10%, transparent), transparent 24%),
-    var(--glass-surface-2);
-  border: 1px solid var(--glass-hairline);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim-highlight),
-    inset 0 -1px 0 var(--glass-bevel-bottom),
-    var(--shadow-card);
+  background: var(--glass-surface-2);
+  border: 1px solid var(--hair);
 }
 /* Cleanly suppress underlying card rims whenever any modal/drawer/shade owns focus (zero overlay bleed-through) */
 body:has(.nw-drawer-frame, .nw-shade, [role="dialog"][aria-modal="true"], [data-modal-scrim="1"]) :is(.nw-page, .study-space) .nw-prism-rim-cv {
@@ -666,15 +682,15 @@ button:disabled { cursor: not-allowed; }
   background-color: transparent;
 }
 .react-flow__controls {
-  box-shadow: var(--shadow-card);
-  border: 1px solid var(--line);
+  box-shadow: var(--shadow-island);
+  border: 1px solid var(--glass-hairline-strong);
   border-radius: 12px;
   overflow: hidden;
 }
 .react-flow__controls-button {
   background: var(--card);
   color: var(--ink);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--hair);
 }
 .react-flow__controls-button:hover {
   background: var(--side);

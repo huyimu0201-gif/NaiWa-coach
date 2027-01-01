@@ -3,8 +3,8 @@ import { evergreenSummary } from '@/lib/evergreen';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Edit3, Eye,
-  FileText, Headphones, Layers, Lightbulb, ListTree, Loader2, Lock, Maximize2, MessageSquarePlus, Minimize2,
-  MoreHorizontal, PanelLeftClose, Pencil, RefreshCw, Send, Star, X, Zap,
+  FileText, Headphones, Layers, Lightbulb, Loader2, Lock, Maximize2, MessageSquarePlus, Minimize2,
+  MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Send, Star, X, Zap,
 } from 'lucide-react';
 import {
   apiPost,
@@ -165,7 +165,6 @@ export function TutorView({
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
-  const [lineageOpen, setLineageOpen] = useState(false);
 
   const [evergreenBusy, setEvergreenBusy] = useState(false);
   const [tree, setTree] = useState<TreeResponse | null>(null);
@@ -963,6 +962,40 @@ export function TutorView({
               ? zh ? '用一句话说明思路…' : 'Describe your approach in one sentence…'
               : zh ? '写出命题、依据、适用边界和一个迁移例子…' : 'Give the claim, reasoning, boundary and a new example…';
 
+  // Contextual knowledge line: 先修 · 后续 · 图谱
+  const lineage = selectedConceptId !== null && (detail || conceptMap.has(selectedConceptId)) && (
+    <div className="study-lineage-bar" data-testid="contextual-lineage-bar">
+      {currentConceptPrereqs.length > 0 && (
+        <div className="study-lineage-group">
+          <span className="study-caption">{zh ? '先修考点' : 'Prerequisites'}</span>
+          {currentConceptPrereqs.map(p => (
+            <button key={p.id} type="button" className="study-quiet" onClick={() => onSelectConcept(p.id)}>{p.title}</button>
+          ))}
+        </div>
+      )}
+      {currentConceptDependents.length > 0 && (
+        <div className="study-lineage-group">
+          <span className="study-caption">{zh ? '后续考点' : 'Leads to'}</span>
+          {currentConceptDependents.slice(0, 6).map(d => (
+            <button key={d.id} type="button" className="study-quiet" onClick={() => onSelectConcept(d.id)}>{d.title}</button>
+          ))}
+        </div>
+      )}
+      {(onOpenGraph || isVerifiedMastery(conceptMap.get(selectedConceptId)?.verified_mastery ?? detail?.concept.verified_mastery)) && (
+        <div className="study-lineage-group">
+          {isVerifiedMastery(conceptMap.get(selectedConceptId)?.verified_mastery ?? detail?.concept.verified_mastery) && (
+            <span className="study-lineage-verified">{zh ? '已独立掌握' : 'Verified'}</span>
+          )}
+          {onOpenGraph && (
+            <button type="button" className="study-quiet study-lineage-map" onClick={onOpenGraph}>
+              {zh ? '查看课程完整知识图谱' : 'Open full course knowledge map'}<ArrowRight size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   // Return from legacy non-live session back to unified single-thread studio
   const returnToUnifiedThread = () => {
     loadedConceptKeyRef.current = null;
@@ -988,15 +1021,14 @@ export function TutorView({
             <div className="study-row study-lesson-title-wrap">
               <button
                 type="button"
-                className="study-quiet study-tree-toggle"
+                className="study-icon study-tree-toggle"
                 data-testid="tutor-outline-toggle"
                 aria-expanded={showOutlineRail || outlineMobileOpen}
                 aria-label={showOutlineRail ? (zh ? '收起目录' : 'Collapse outline') : (zh ? '展开目录' : 'Expand outline')}
                 title={showOutlineRail ? (zh ? '收起课程目录' : 'Collapse outline') : (zh ? '展开课程目录' : 'Expand outline')}
                 onClick={openTree}
               >
-                {showOutlineRail ? <PanelLeftClose size={16} /> : <ListTree size={16} />}
-                <span>{showOutlineRail ? (zh ? '收起目录' : 'Hide') : (zh ? '展开目录' : 'Outline')}</span>
+                {showOutlineRail ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
               </button>
               <h1>{detail?.concept.title || conceptMap.get(selectedConceptId ?? -1)?.title || (zh ? '选择考点' : 'Select a topic')}</h1>
               {detail?.concept.locked ? <Lock size={15} aria-label={zh ? '已锁定' : 'Locked'} /> : null}
@@ -1014,6 +1046,16 @@ export function TutorView({
                   <span>{zh ? '回到「问老师」主线' : 'Back to studio thread'}</span>
                 </button>
               )}
+              {!loadingTutor && !checkingState && selectedConceptId && (detail?.has_more || pagesForMd.length > 0) && (
+                <CatalogWindow
+                  key={`catalog:${selectedConceptId}`}
+                  course={course}
+                  conceptId={selectedConceptId}
+                  lang={lang}
+                  onOpen={handleOpenCitation}
+                  floating
+                />
+              )}
               <button
                 type="button"
                 data-testid="tutor-zen-toggle"
@@ -1022,10 +1064,9 @@ export function TutorView({
                 aria-keyshortcuts={zenMode ? 'Escape' : undefined}
                 title={zenMode ? (zh ? '退出专注（Esc）' : 'Exit focus mode (Esc)') : (zh ? '进入专注模式' : 'Focus mode')}
                 onClick={() => ui.zenMode.set(v => !v)}
-                className="study-quiet study-zen-btn"
+                className="study-icon study-zen-btn"
               >
-                {zenMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                <span>{zenMode ? (zh ? '退出专注' : 'Exit focus') : (zh ? '专注模式' : 'Focus')}</span>
+                {zenMode ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
               </button>
               <div ref={menuRef} className="relative">
                 <button
@@ -1089,72 +1130,8 @@ export function TutorView({
             </div>
           </header>
 
-          {/* Ultra-light contextual knowledge line: 先修 · 当前考点 · 后续 */}
-          {selectedConceptId !== null && (detail || conceptMap.has(selectedConceptId)) && (
-            <div className="study-lineage-bar" data-testid="contextual-lineage-bar">
-              <button
-                type="button"
-                className="study-lineage-trigger"
-                aria-expanded={lineageOpen}
-                onClick={() => {
-                  if (onOpenGraph && !currentConceptPrereqs.length && !currentConceptDependents.length) onOpenGraph();
-                  else setLineageOpen(v => !v);
-                }}
-              >
-                {!currentConceptPrereqs.length && !currentConceptDependents.length ? (
-                  <span>{zh ? '查看知识图谱' : 'Knowledge map'}</span>
-                ) : (
-                  <>
-                    <span>{zh ? `先修考点 · ${currentConceptPrereqs.length}` : `Prereqs · ${currentConceptPrereqs.length}`}</span>
-                    <span aria-hidden>·</span>
-                    <strong>{detail?.concept.title || conceptMap.get(selectedConceptId)?.title}</strong>
-                    <span aria-hidden>·</span>
-                    <span>{zh ? `后续考点 · ${currentConceptDependents.length}` : `Next · ${currentConceptDependents.length}`}</span>
-                  </>
-                )}
-                {isVerifiedMastery(conceptMap.get(selectedConceptId)?.verified_mastery ?? detail?.concept.verified_mastery) && (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span className="study-lineage-verified">{zh ? '已独立掌握' : 'Verified'}</span>
-                  </>
-                )}
-                <ChevronDown size={13} className={lineageOpen ? 'rotate-180' : ''} />
-              </button>
-              {lineageOpen && (
-                <div className="study-lineage-pop">
-                  {currentConceptPrereqs.length > 0 && (
-                    <div className="study-lineage-group">
-                      <span className="study-caption">{zh ? '前置考点' : 'Prerequisites'}</span>
-                      <div className="study-row">
-                        {currentConceptPrereqs.map(p => (
-                          <button key={p.id} type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onSelectConcept(p.id); }}>
-                            {p.title}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {currentConceptDependents.length > 0 && (
-                    <div className="study-lineage-group">
-                      <span className="study-caption">{zh ? '后续延伸' : 'Leads to'}</span>
-                      <div className="study-row">
-                        {currentConceptDependents.slice(0, 6).map(d => (
-                          <button key={d.id} type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onSelectConcept(d.id); }}>
-                            {d.title}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {onOpenGraph && (
-                    <button type="button" className="study-quiet" onClick={() => { setLineageOpen(false); onOpenGraph(); }}>
-                      {zh ? '查看课程完整知识图谱 →' : 'Open full course knowledge map →'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+          {/* A live lesson carries this inside its collapsible strip. */}
+          {!loadingTutor && !tutor?.live && lineage}
 
           {publication?.course === course && (publication.undo || publication.retry) && (
             <div className="study-row">
@@ -1190,7 +1167,7 @@ export function TutorView({
             </button>
           )}
 
-          <div className="nw-sheet study-sheet">
+          <div className="study-sheet">
             {!loadingTutor && !checkingState && selectedConceptId && detail && (
               <LegalFreshness
                 key={`law:${selectedConceptId}`}
@@ -1200,16 +1177,6 @@ export function TutorView({
                 onChange={() => { loadedConceptKeyRef.current = null; setReload(n => n + 1); }}
               />
             )}
-            {!loadingTutor && !checkingState && selectedConceptId && detail?.has_more && (
-              <CatalogWindow
-                key={`catalog:${selectedConceptId}`}
-                course={course}
-                conceptId={selectedConceptId}
-                lang={lang}
-                onOpen={handleOpenCitation}
-              />
-            )}
-
             {loadingTutor ? (
               <div className="study-loading" role="status">
                 <Loader2 size={18} className="animate-spin" />{zh ? '正在读取学习进度…' : 'Loading lesson…'}
@@ -1289,6 +1256,7 @@ export function TutorView({
                 onIntakeSaved={onIntakeSaved}
                 studyStatus={conceptMap.get(selectedConceptId ?? -1) ?? detail?.concept}
                 onOpenLanPairing={onOpenLanPairing}
+                lessonContext={lineage || undefined}
                 onOpenAudioBrief={onOpenAudioBrief ? openAudioBriefForTopic : undefined}
                 onVerifiedOrSkipped={() => {
                   void onRefreshOutline();

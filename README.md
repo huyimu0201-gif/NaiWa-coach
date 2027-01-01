@@ -14,6 +14,7 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 Already running 7.2.0? Download the refreshed EXE above and check its SHA-256 against the release notes. The version number stays the same.
 
+- **Read with fewer distractions.** Today, lessons and mock exams use spacing and typography in place of nested cards. Select the label under the question box to check which model will receive your next question.
 - **Add a lecture without starting over.** Incremental indexing merges new pages into the existing outline and preserves study history when a source changes. Batched progress updates and a lighter activity indicator address stalls during indexing.
 - **Resume while Today loads.** Open your last lesson while the next practice set loads. The course cache now refreshes only the views affected by a change. SQLite reuses idle connections, and daily backup checks run in the background.
 - **Know when `agy` is ready.** A reachable command and a model that answered now have distinct statuses. Slow replies get time to arrive, and the local lesson stays available on timeout.

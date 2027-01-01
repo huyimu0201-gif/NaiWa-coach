@@ -1230,7 +1230,7 @@ export function PracticeView({
   const keyboardTab = subTab === 'graph' || subTab === 'mock' ? 'fsrs' : subTab;
   return (
     <CitationScope course={subTab === 'drill' || (subTab === 'fsrs' && flipped) ? course : ''} onOpenPage={openCitation}>
-    <div className="study-space study-practice" data-split={split}>
+    <div className="study-space study-practice" data-split={split} data-mode={subTab}>
       {split && (
         <div className="study-source" ref={sourceHost}>
           <SourcePane
@@ -1242,49 +1242,46 @@ export function PracticeView({
       )}
       <section className="study-practice-main">
         <header className="study-practice-header">
-          <div className="study-review-strip" data-testid="review-mode-rail"
-            data-primary-count={2 + Number(Boolean(onOpenMock)) + Number(hasGraph)}>
-          <div role="tablist" aria-label={zh ? '练习方式' : 'Practice mode'} className="study-tabs">
-            {tabs.map(({ id, Icon, tier, ...tab }, index) => (
-              <button
-                type="button"
-                key={id}
-                id={`practice-tab-${id}`}
-                ref={element => { tabRefs.current[index] = element; }}
-                data-testid={`practice-tab-${id}`}
-                data-tier={tier}
-                className={tier === 'primary' ? 'nw-review-primary-tab' : 'nw-review-secondary-pill'}
-                role="tab"
-                aria-selected={subTab === id}
-                aria-controls="practice-content"
-                disabled={modeLocked}
-                tabIndex={keyboardTab === id ? 0 : -1}
-                onClick={() => selectSubTab(id)}
-                onKeyDown={event => {
-                  if (event.isDefaultPrevented() || event.altKey || event.ctrlKey || event.metaKey) return;
-                  const next = event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
-                    : event.key === 'ArrowRight' ? (index + 1) % tabs.length
-                    : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
-                  if (next < 0) return;
-                  event.preventDefault();
-                  tabRefs.current[next]?.focus();
-                  selectSubTab(tabs[next].id);
-                }}
-              >
-                <Icon size={tier === 'primary' ? 16 : 14} aria-hidden />
-                {!zh && 'compact' in tab ? (
-                  <>
-                    <span className="study-tab-long">{tab.en}</span>
-                    <span className="study-tab-short" title={tab.en}>{tab.compact}</span>
-                  </>
-                ) : <span>{id === 'fsrs' && cardPlan ? zh ? '计划闪卡' : 'Plan card' : tab[lang]}</span>}
-              </button>
-            ))}
-          </div>
+          <div className="study-review-strip" data-testid="review-mode-rail">
+            <div role="tablist" aria-label={zh ? '练习方式' : 'Practice mode'} className="study-tabs">
+              {tabs.map(({ id, Icon, tier, ...tab }, index) => (
+                <button
+                  type="button"
+                  key={id}
+                  id={`practice-tab-${id}`}
+                  ref={element => { tabRefs.current[index] = element; }}
+                  data-testid={`practice-tab-${id}`}
+                  data-tier={tier}
+                  role="tab"
+                  aria-selected={subTab === id}
+                  aria-controls="practice-content"
+                  disabled={modeLocked}
+                  tabIndex={keyboardTab === id ? 0 : -1}
+                  onClick={() => selectSubTab(id)}
+                  onKeyDown={event => {
+                    if (event.isDefaultPrevented() || event.altKey || event.ctrlKey || event.metaKey) return;
+                    const next = event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+                      : event.key === 'ArrowRight' ? (index + 1) % tabs.length
+                      : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+                    if (next < 0) return;
+                    event.preventDefault();
+                    tabRefs.current[next]?.focus();
+                    selectSubTab(tabs[next].id);
+                  }}
+                >
+                  <Icon size={tier === 'primary' ? 16 : 14} aria-hidden />
+                  {!zh && 'compact' in tab ? (
+                    <>
+                      <span className="study-tab-long">{tab.en}</span>
+                      <span className="study-tab-short" title={tab.en}>{tab.compact}</span>
+                    </>
+                  ) : <span>{id === 'fsrs' && cardPlan ? zh ? '计划闪卡' : 'Plan card' : tab[lang]}</span>}
+                </button>
+              ))}
+            </div>
             {onOpenMock && (
               <button
                 type="button"
-                className="nw-review-primary-tab"
                 data-tier="primary"
                 aria-pressed={subTab === 'mock'}
                 data-testid="review-open-mock"
@@ -1300,7 +1297,6 @@ export function PracticeView({
             {hasGraph && (
               <button
                 type="button"
-                className="nw-review-primary-tab"
                 data-tier="primary"
                 data-testid="review-open-graph"
                 aria-label={zh ? '知识图谱与先修补救' : 'Knowledge graph & repair'}
@@ -1322,7 +1318,7 @@ export function PracticeView({
             </p>
           )}
         </header>
-        {filters && <aside className="study-plan study-between" data-testid="review-filters">
+        {filters && subTab !== 'graph' && subTab !== 'mock' && <aside className="study-plan study-between" data-testid="review-filters">
           <strong>{zh ? '复习筛选 · ' : 'Review filters · '}{filters}</strong>
           {!filteredEmpty && <button type="button" className="study-secondary" disabled={cardBusy} onClick={clearFilters}>
             {zh ? '清除筛选' : 'Clear filters'}

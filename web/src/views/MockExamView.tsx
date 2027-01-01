@@ -699,11 +699,11 @@ function CourseExam({
     return (
       <div className="nw-page nw-exam-room space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-2xl border border-[var(--line)] bg-[var(--side)]/70 p-1 text-sm">
+          <div className="nw-tabs" role="group" aria-label={lang === 'zh' ? '模拟考场' : 'Mock Exam'}>
             <button
               type="button"
               onClick={() => setSubTab('exam')}
-              className="rounded-xl px-3.5 py-1.5 font-medium text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
+              aria-pressed={false}
             >
               {lang === 'zh' ? '模拟考场' : 'Mock Exam'}
             </button>
@@ -711,7 +711,7 @@ function CourseExam({
               type="button"
               data-testid="mock-tab-disputes"
               onClick={() => setSubTab('disputes')}
-              className="rounded-xl bg-[var(--card)] px-3.5 py-1.5 font-semibold text-[var(--accent)] shadow-xs cursor-pointer"
+              aria-pressed={true}
             >
               {lang === 'zh' ? '复核争议题' : 'Disputes'}{' '}
               <span className="ml-1 inline-flex items-center rounded-full bg-[var(--danger-tint)] px-1.5 py-0.5 font-mono text-xs text-[var(--danger)]">
@@ -723,7 +723,7 @@ function CourseExam({
             type="button"
             disabled={loadingDisputes}
             onClick={() => loadDisputes(null)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--card)] px-3 py-1.5 text-sm cursor-pointer"
+            className="nw-btn quiet"
           >
             <RotateCcw className={cn('size-3.5', loadingDisputes && 'animate-spin')} />
             <span>{lang === 'zh' ? '刷新' : 'Refresh'}</span>
@@ -745,7 +745,7 @@ function CourseExam({
               type="button"
               disabled={loadingDisputes}
               onClick={() => loadDisputes(disputeNextCursor)}
-              className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-4 py-2 text-sm font-medium cursor-pointer"
+              className="nw-btn"
             >
               {lang === 'zh' ? '加载更多争议题' : 'Load More'}
             </button>
@@ -753,7 +753,7 @@ function CourseExam({
         ) : null}
 
         {selectedDispute ? (
-          <section className="surface-card rounded-2xl p-5 space-y-3">
+          <section className="nw-sheet p-5 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1">
                 <div className="text-sm font-bold text-[var(--ink)]">
@@ -764,12 +764,13 @@ function CourseExam({
               <button
                 type="button"
                 onClick={() => setSelectedDispute(null)}
-                className="p-1 text-[var(--mute)] hover:text-[var(--ink)] cursor-pointer"
+                className="nw-icon"
+                aria-label={lang === 'zh' ? '关闭争议题详情' : 'Close dispute details'}
               >
                 <X className="size-4" />
               </button>
             </div>
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 text-sm whitespace-pre-wrap">
+            <div className="nw-exam-well text-sm whitespace-pre-wrap">
               <div className="mb-1 text-xs font-semibold text-[var(--mute)]">
                 {lang === 'zh' ? '学生作答' : 'Student Answer'}
               </div>
@@ -858,7 +859,7 @@ function CourseExam({
       >
         <DraftComparison file={book.current?.file ?? null} lang={lang} />
         <BlurFade>
-          <section className="surface-card rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+          <section className="nw-sheet p-6 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <AnimatedCircularProgressBar
                 value={report.score ?? 0}
@@ -911,7 +912,7 @@ function CourseExam({
             <button
               type="button"
               onClick={() => setSubTab('disputes')}
-              className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-3.5 py-2 text-sm font-medium text-[var(--ink)] cursor-pointer"
+              className="nw-btn"
             >
               {lang === 'zh' ? '复核争议题' : 'Disputes'}
             </button>
@@ -922,7 +923,7 @@ function CourseExam({
                 setExam(null);
                 onExamStateChanged(null);
               }}
-              className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-4 py-2 text-sm font-semibold text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+              className="nw-btn primary"
             >
               {lang === 'zh' ? '再考一场' : 'New Mock Exam'}
             </button>
@@ -932,7 +933,7 @@ function CourseExam({
 
         {/* Chapter Rates & Mistake Distribution */}
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="surface-card rounded-2xl p-5 space-y-3">
+          <div className="nw-sheet p-5 space-y-3">
             <h3 className="text-sm font-bold text-[var(--ink)]">
               {lang === 'zh' ? '各章得分率' : 'Chapter Mastery'}
             </h3>
@@ -956,7 +957,7 @@ function CourseExam({
             })}
           </div>
 
-          <div className="surface-card rounded-2xl p-5 space-y-3">
+          <div className="nw-sheet p-5 space-y-3">
             <h3 className="text-sm font-bold text-[var(--ink)]">
               {lang === 'zh' ? '本次错因分布' : 'Mistake Breakdown'}
             </h3>
@@ -982,7 +983,7 @@ function CourseExam({
 
         {/* Sprint Pack */}
         {sprintPack.length > 0 ? (
-          <section data-testid="mock-sprint-pack" className="space-y-3">
+          <section data-testid="mock-sprint-pack" className="nw-exam-breakdown space-y-3">
             <div className="flex items-center gap-2">
               <Sparkles className="size-4 text-[var(--warn)]" />
               <h3 className="text-base font-bold text-[var(--ink)]">
@@ -994,7 +995,7 @@ function CourseExam({
             {sprintPack.map((sp) => (
               <div
                 key={sp.item_id}
-                className="surface-card rounded-2xl border-l-4 border-l-[var(--danger)] p-5 space-y-3"
+                className="surface-card space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1017,7 +1018,7 @@ function CourseExam({
                       <button
                         type="button"
                         onClick={() => onJumpToConcept(sp.concept_id!)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--paper)] px-2.5 py-1 text-[13px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                        className="nw-btn quiet"
                       >
                         <BookOpen className="size-3" />
                         <span>{lang === 'zh' ? '回精讲补漏' : 'Review Concept'}</span>
@@ -1090,7 +1091,7 @@ function CourseExam({
         ) : null}
 
         {/* Per-Question Breakdown */}
-        <section className="space-y-3">
+        <section className="nw-exam-breakdown space-y-3">
           <h3 className="text-sm font-bold text-[var(--ink)]">
             {lang === 'zh' ? '逐题采分点与双评明细（划选文本可唤起小助教）' : 'Question Rubric & Cross-Grade Breakdown'}
           </h3>
@@ -1099,7 +1100,7 @@ function CourseExam({
               key={item.item_id}
               data-little-source="mock"
               data-little-id={item.item_id}
-              className="surface-card rounded-2xl p-5 space-y-3"
+              className="surface-card space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -1133,7 +1134,7 @@ function CourseExam({
                           conceptId: item.concept_id,
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] px-2 py-0.5 text-xs text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                      className="nw-btn quiet"
                     >
                       <Sparkles className="size-2.5" />
                       <span>{lang === 'zh' ? '透镜逆拆' : 'Lens'}</span>
@@ -1175,7 +1176,7 @@ function CourseExam({
               ) : null}
 
               <div className="grid gap-2 sm:grid-cols-2 text-sm">
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 space-y-1">
+                <div className="nw-exam-well space-y-1">
                   <div className="font-semibold text-[var(--mute)]">
                     {lang === 'zh' ? '你的作答' : 'Your Answer'}
                   </div>
@@ -1188,7 +1189,7 @@ function CourseExam({
                     </div>
                   ) : null}
                 </div>
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3">
+                <div className="nw-exam-well">
                   <div className="mb-1 font-semibold text-[var(--good)]">
                     {lang === 'zh' ? '参考答案' : 'Reference Answer'}
                   </div>
@@ -1270,7 +1271,7 @@ function CourseExam({
       data-testid="mock-active-exam"
       className="nw-page nw-exam-room space-y-4"
     >
-      <div className="nw-exam-toolbar surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+      <div className="nw-exam-toolbar glass-island flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           {exam.mode === 'closed' ? (
             <span className="cc-badge-danger inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold">
@@ -1332,7 +1333,7 @@ function CourseExam({
                 setModelGradeTier(e.target.value as GradingTier);
                 if (e.target.value === 'local') setDualGrade(false);
               }}
-              className="rounded-xl border border-[var(--line)] bg-[var(--paper)] px-2 py-1.5 text-[13px] text-[var(--ink)]"
+              className="nw-input"
             >
               <option value="local">{lang === 'zh' ? '本地批改' : 'Local'}</option>
               {lightEnabled && <option value="light">{lang === 'zh' ? '轻量模型' : 'Light'}</option>}
@@ -1360,7 +1361,7 @@ function CourseExam({
             data-testid="mock-submit-btn"
             disabled={blockSubmit}
             onClick={() => handleSubmitExam()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--solid)] px-4 py-2 text-sm sm:text-sm font-semibold text-[var(--solid-ink)] hover:brightness-110 cursor-pointer disabled:opacity-50"
+            className="nw-btn primary"
           >
             <span>{expired ? (lang === 'zh' ? '按已收稿结算' : 'Submit received version') : hasPhoto && textOnly
               ? lang === 'zh' ? '仅按文字交卷' : 'Submit typed text only'
@@ -1398,7 +1399,7 @@ function CourseExam({
 
       {/* Answer Sheet Strip */}
       <DraftSlot store={drafts.filled}>{filled => (
-        <div className="surface-card flex flex-wrap items-center gap-1.5 rounded-2xl p-3">
+        <div className="nw-exam-well flex flex-wrap items-center gap-1.5">
           {exam.items.map((it, idx) => {
             const answered = filled.has(it.item_id) || Boolean(it.media_id);
             const active = idx === activeIdx;
@@ -1411,14 +1412,14 @@ function CourseExam({
                 aria-current={active ? 'step' : undefined}
                 onClick={() => setActiveIdx(idx)}
                 className={cn(
-                  'relative flex size-9 items-center justify-center rounded-xl border font-mono text-sm font-semibold cursor-pointer',
+                  'relative flex size-9 items-center justify-center rounded-lg border font-mono text-sm font-semibold',
                   failed
                     ? 'border-[var(--danger)] bg-[var(--danger-tint)] text-[var(--danger)]'
                     : active
                       ? 'border-[var(--accent)] bg-[var(--solid)] text-[var(--solid-ink)]'
                       : answered
-                        ? 'border-[var(--good)]/50 bg-[var(--good-tint)]/70 text-[var(--good)]'
-                        : 'border-[var(--line)] bg-[var(--paper)] text-[var(--mute)]',
+                        ? 'border-[var(--good)] bg-[var(--good-tint)] text-[var(--good)]'
+                        : 'border-transparent text-[var(--mute)] hover:bg-[var(--tone-hover)]',
                 )}
               >
                 {it.position}
@@ -1436,7 +1437,7 @@ function CourseExam({
 
       {/* Active Question Card */}
       {currentItem ? (
-        <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+        <section className="nw-sheet p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--mute)]">
             <div className="flex items-center gap-2">
               <span className="rounded-lg bg-[var(--side)] px-2.5 py-0.5 font-mono font-bold text-[var(--ink)]">
@@ -1454,7 +1455,7 @@ function CourseExam({
             </span>
           </div>
 
-          <div ref={questionMotion} className="rounded-2xl border border-[var(--line)] bg-[var(--paper)]/70 p-4 space-y-3">
+          <div ref={questionMotion} className="space-y-3 py-2">
             <StreamMarkdown content={currentItem.stem} lang={lang} />
             {currentItem.media && currentItem.media.length > 0 ? (
               <div className="flex flex-wrap gap-2">
@@ -1499,10 +1500,10 @@ function CourseExam({
                 onChange={(e) => enqueueSave(currentItem.item_id, { student_answer: e.target.value })}
                 placeholder={lang === 'zh' ? '输入作答，自动保存…' : 'Type your answer (auto-saved)…'}
                 className={cn(
-                  'w-full rounded-xl border bg-[var(--paper)] p-3.5 text-sm text-[var(--ink)] focus:outline-none',
+                  'w-full rounded-xl border bg-[var(--card)] p-3.5 text-[var(--ink)] placeholder:text-[var(--mute)]',
                   answer.length > MAX_ANSWER_LEN || currentFailedMsg
                     ? 'border-[var(--danger)] focus:border-[var(--danger)]'
-                    : 'border-[var(--line)] focus:border-[var(--accent)]',
+                    : 'border-[var(--input-border)] hover:border-[var(--input-border-hover)] focus:border-[var(--accent)]',
                 )}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
@@ -1578,7 +1579,7 @@ function CourseExam({
                   type="button"
                   disabled={expired || submitting || uploadingPhotoId === currentItem.item_id}
                   onClick={() => enqueueSave(currentItem.item_id, { media_id: null })}
-                  className="rounded-lg border border-[var(--line)] px-2.5 py-1 text-[13px] text-[var(--danger)] hover:bg-[var(--danger-tint)] cursor-pointer"
+                  className="rounded-lg px-2.5 py-1 text-[13px] text-[var(--danger)] hover:bg-[var(--danger-tint)]"
                 >
                   {lang === 'zh' ? '清除照片' : 'Clear'}
                 </button>
@@ -1594,12 +1595,7 @@ function CourseExam({
                 aria-pressed={currentItem.flagged}
                 disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { flagged: !currentItem.flagged })}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
-                  currentItem.flagged
-                    ? 'border-[var(--warn)] bg-[var(--warn-tint)] text-[var(--warn)] font-semibold'
-                    : 'border-[var(--line)] bg-[var(--card)] text-[var(--mute)]',
-                )}
+                className="nw-btn quiet nw-exam-flag"
               >
                 <Flag className="size-3.5" />
                 <span>{lang === 'zh' ? '标疑' : 'Flag'}</span>
@@ -1610,23 +1606,19 @@ function CourseExam({
                 aria-pressed={currentItem.guessed}
                 disabled={submitting || expired}
                 onClick={() => enqueueSave(currentItem.item_id, { guessed: !currentItem.guessed })}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium cursor-pointer',
-                  currentItem.guessed
-                    ? 'border-[var(--danger)] bg-[var(--danger-tint)] text-[var(--danger)] font-semibold'
-                    : 'border-[var(--line)] bg-[var(--card)] text-[var(--mute)]',
-                )}
+                className="nw-btn quiet nw-exam-guess"
               >
                 <HelpCircle className="size-3.5" />
                 <span>{lang === 'zh' ? '猜答' : 'Guessed'}</span>
               </button>
               <select
+                aria-label={lang === 'zh' ? '预标错因（可选）' : 'Pre-tag mistake'}
                 value={currentItem.mistake_tag || ''}
                 disabled={submitting || expired}
                 onChange={(e) =>
                   enqueueSave(currentItem.item_id, { mistake_tag: e.target.value as MistakeTag | '' })
                 }
-                className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 text-sm text-[var(--ink)]"
+                className="nw-input"
               >
                 <option value="">{lang === 'zh' ? '预标错因（可选）' : 'Pre-tag mistake'}</option>
                 {MISTAKE_TAGS.map((t) => (
@@ -1642,7 +1634,7 @@ function CourseExam({
                 type="button"
                 disabled={activeIdx <= 0}
                 onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
-                className="rounded-xl border border-[var(--line)] bg-[var(--card)] px-3 py-1.5 text-sm text-[var(--ink)] cursor-pointer disabled:opacity-40"
+                className="nw-btn"
               >
                 {lang === 'zh' ? '上一题' : 'Prev'}
               </button>
@@ -1650,7 +1642,7 @@ function CourseExam({
                 type="button"
                 disabled={activeIdx >= exam.items.length - 1}
                 onClick={() => setActiveIdx((i) => Math.min(exam.items.length - 1, i + 1))}
-                className="rounded-xl bg-[var(--solid)] px-3.5 py-1.5 text-sm font-semibold text-[var(--solid-ink)] cursor-pointer disabled:opacity-40"
+                className="nw-btn primary"
               >
                 {lang === 'zh' ? '下一题' : 'Next'}
               </button>

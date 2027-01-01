@@ -73,13 +73,18 @@ export const topicHeight = 100;
 const stepX = topicWidth + 104;
 const stepY = topicHeight + 44;
 const headingHeight = 52;
+export const captionWidth = 80;
+export const edgeMargin = (stepX - topicWidth + captionWidth) / 2 + 2;
 const rank = { core: 0, key: 1, context: 2 };
 type Point = { x: number; y: number };
 type Column = Point & { title: string; count: number; index: number };
 
 // Each column holds one cluster (or a contiguous slice of a large one).
 // A shared baseline leaves clear routing channels even for uneven chapters.
-export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: LogicNode[]) {
+export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: LogicNode[], usableHeight = Infinity) {
+  const minZoom = nodes.length <= 4 ? .62 : .76;
+  const room = usableHeight / minZoom;
+  const limit = Math.max(1, Math.min(4, 1 + Math.floor((room - headingHeight - topicHeight) / stepY)));
   const groups = new Map(clusters.map(c => [c.id, { title: c.title, items: [] as LogicNode[] }]));
   for (const n of nodes) {
     if (!groups.has(n.cluster_id)) groups.set(n.cluster_id, { title: n.chapter, items: [] });
@@ -89,15 +94,17 @@ export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: Logic
   for (const { title, items } of groups.values()) {
     if (!items.length) continue;
     items.sort((a, b) => rank[a.exam_weight] - rank[b.exam_weight] || a.id - b.id);
-    const size = Math.ceil(items.length / Math.ceil(items.length / 4));
+    const size = Math.ceil(items.length / Math.ceil(items.length / limit));
     for (let start = 0; start < items.length; start += size) {
       columns.push({ title, items: items.slice(start, start + size) });
     }
   }
-  const across = Math.max(1, Math.ceil(Math.sqrt(columns.length * 1.65)));
+  const rows = Math.max(1, Math.round(Math.sqrt(columns.length / 1.65)));
+  const across = Math.max(1, Math.ceil(columns.length / rows));
   const headers: Column[] = [];
   const positions = new Map<number, Point>();
   let y = 0;
+  let previewHeight = 0;
   for (let start = 0; start < columns.length; start += across) {
     const row = columns.slice(start, start + across);
     row.forEach(({ title, items }, col) => {
@@ -105,10 +112,13 @@ export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: Logic
       headers.push({ x, y, title, count: items.length, index: start + col });
       items.forEach((n, i) => positions.set(n.id, { x, y: y + headingHeight + i * stepY }));
     });
-    y += headingHeight + Math.max(...row.map(c => c.items.length)) * stepY + 22;
+    const rowHeight = headingHeight + (Math.max(...row.map(c => c.items.length)) - 1) * stepY + topicHeight;
+    y += rowHeight;
+    if (y <= room || start === 0) previewHeight = y;
+    if (start + across < columns.length) y += nodes.length > 4 ? 120 : 66;
   }
   const width = (Math.min(across, columns.length) - 1) * stepX + topicWidth;
-  return { headers, positions, width: Math.max(0, width), height: Math.max(0, y - 66) };
+  return { headers, positions, width: Math.max(0, width), height: y, previewHeight, minZoom };
 }
 
 // Prefer a free space beside a terminal. Reserve at most one caption per
@@ -121,22 +131,46 @@ export function routeCanvasEdges(edges: LogicEdge[], positions: Map<number, Poin
     const b = positions.get(edge.target)!;
     const vertical = a.x === b.x && Math.abs(a.y - b.y) === stepY;
     const down = b.y > a.y;
-    const right = b.x >= a.x;
+    const sameColumn = a.x === b.x;
+    const right = sameColumn ? a.x > 0 : b.x > a.x;
     const source = vertical ? (down ? 'bottom' : 'top') : right ? 'right' : 'left';
-    const target = vertical ? (down ? 'top' : 'bottom') : b.x === a.x || !right ? 'right' : 'left';
+    const target = vertical ? (down ? 'top' : 'bottom') : sameColumn ? source : right ? 'left' : 'right';
     const gap = (pt: Point, side: string) => ({
       x: pt.x + topicWidth / 2 + (side === 'right' ? stepX / 2 : -stepX / 2),
       y: pt.y + topicHeight / 2,
     });
     const start = gap(a, source);
     const end = gap(b, target);
-    const options = vertical
-      ? [{ x: a.x + topicWidth / 2, y: (a.y + b.y + topicHeight) / 2 }]
-      : [start, end];
-    const caption = edge.cross_chapter || priority(edge) > 1
-      ? options.find(p => !occupied.has(p.x + ',' + p.y))
-      : undefined;
+    const middle = { x: vertical ? a.x + topicWidth / 2 : start.x, y: (start.y + end.y) / 2 };
+    const options = vertical || sameColumn || start.x === end.x ? [middle] : [start, end];
+    const caption = options.find(p => !occupied.has(p.x + ',' + p.y));
     if (caption) occupied.add(caption.x + ',' + caption.y);
-    return { edge, source, target, caption, start, end, vertical };
+    return { edge, source, target, caption, hoverCaption: options[0], start, end, vertical };
   });
+}
+
+// Keep Bézier control points in the gutters. A long link crosses intervening
+// chapters below the higher endpoint, never through a title or a topic.
+export function canvasCurve(route: ReturnType<typeof routeCanvasEdges>[number], from: Point, to: Point) {
+  const { start, end, vertical, source, target } = route;
+  const move = `M${from.x} ${from.y}`;
+  const finish = `${to.x} ${to.y}`;
+  if (vertical) {
+    const dy = (to.y - from.y) / 3;
+    return `${move} C${from.x + 7} ${from.y + dy} ${to.x + 7} ${to.y - dy} ${finish}`;
+  }
+  if (source === target) {
+    const x = from.x + (start.x - from.x) * 4 / 3;
+    return `${move} C${x} ${from.y} ${x} ${to.y} ${finish}`;
+  }
+  if (start.x === end.x) {
+    const dx = (to.x - from.x) / 3;
+    const lift = from.y === to.y ? 12 : 0;
+    return `${move} C${from.x + dx} ${from.y - lift} ${to.x - dx} ${to.y - lift} ${finish}`;
+  }
+  const y = Math.min(start.y, end.y) + stepY / 2;
+  const bend = Math.sign(end.x - start.x) * 32;
+  return `${move} C${start.x} ${from.y} ${start.x} ${y} ${start.x + bend} ${y}` +
+    ` C${start.x + 3 * bend} ${y} ${end.x - 3 * bend} ${y} ${end.x - bend} ${y}` +
+    ` C${end.x} ${y} ${end.x} ${to.y} ${finish}`;
 }
