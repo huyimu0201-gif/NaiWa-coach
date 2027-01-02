@@ -24,6 +24,16 @@ it('#06 reports an unpublished outline and its retained state without claiming s
   expect(html).not.toContain('处理完成');
 });
 
+it('explains reading-only imports when pages arrived without practice questions', () => {
+  function result(pages: number, questions: number) {
+    const stats = { pages, questions } as IngestStats & PaperSplitResult;
+    return renderToStaticMarkup(<MaterialResult course="A" stats={stats} lang="zh" />);
+  }
+  expect(result(3, 0)).toContain('Answer: 15');
+  expect(result(0, 0)).not.toContain('material-reading-guide');
+  expect(result(3, 1)).not.toContain('material-reading-guide');
+});
+
 it('#07 renders actual index route, question fields and inert samples before a bound request', () => {
   const params = indexSubmission('A', false, preview);
   const html = renderToStaticMarkup(<IndexScope zh scope={{

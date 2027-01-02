@@ -418,6 +418,10 @@ def launch(pw, data, static, scheme, python):
             assert sync.value.ok, sync.value.status
             expect(t("pocket-pending")).to_have_count(0, timeout=30000)
             assert [q["event_id"] for q in calls] == ids
+            assert [q["mastery_level"] for q in calls] == [4, 1]
+            # Offline recall has no current closed-book lease. Sync preserves
+            # the original ratings but cannot issue a closed-book pass.
+            assert all(q["closed_book"] is False for q in calls)
             assert all(q["course"] == "Circuits" for q in calls)
             assert not re.search(
                 "masks|media_id|(?:PRIVATE_LOCAL_TEXT)|faces|draft|response|stroke|image",
@@ -432,7 +436,7 @@ def launch(pw, data, static, scheme, python):
                 )
                 assert db.execute(
                     "SELECT mastery_level FROM review_logs ORDER BY id"
-                ).fetchall() == [(4,), (1,)]
+                ).fetchall() == [(1,), (1,)]
             if secure:
                 updated = change_worker(page, static, broken=False)
                 assert set(page.evaluate(SHELLS)) == {*live, updated}

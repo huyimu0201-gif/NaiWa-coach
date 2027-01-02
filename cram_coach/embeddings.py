@@ -408,10 +408,13 @@ def _rank(db, course, cache, route, pages, query, cancel, passages, *, interacti
     }
 
 
-def rank(db, course, query, *, passages=None):
+def rank(db, course, query, *, passages=None, exact_hit=False):
     offline, cancel, allow_read, destination = _POLICY.get()
     if (
         offline
+        # An interactive verbatim lookup needn't start a local model or
+        # vectorize the library. Respect explicit remote search opt-ins.
+        or (allow_read and exact_hit and not destination)
         or (cancel and cancel.is_set())
         or (db.in_transaction and not allow_read)
     ):

@@ -62,7 +62,7 @@ def test_owner_quit_race_reacquires_before_opening(monkeypatch, tmp_path):
     @contextmanager
     def serve(*args, **kwargs):
         events.append("serve")
-        yield SimpleNamespace(scheme="http", server_port=20000)
+        yield SimpleNamespace(scheme="http", server_port=20000, desktop_token="fixture")
         events.append("shutdown")
 
     monkeypatch.setattr(sys, "platform", "win32")

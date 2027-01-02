@@ -32,7 +32,9 @@ _FIELD = re.compile(
     r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.I,
 )
-_NOISE = re.compile(r"[\ufffd\ue000-\uf8ff]|(?:Ã.|Â.|â..){2,}")
+_NOISE = re.compile(r"[\ufffd\u0080-\u009f\ue000-\uf8ff\U000f0000-\U0010fffd]|(?:Ã.|Â.|â..){2,}")
+_MATH_MARK = re.compile(r"\\.|\${1,2}")
+_PRICE = re.compile(r"\d+(?:[.,]\d+)*(?=\s|[。！？，、]|$)")
 _CODE = re.compile(
     r"^\s*[>#]?\s*(?:select|insert|update|delete|where|from|join|create|alter|"
     r"def|class|import|return|if|elif|else|while|for)\b", re.I
@@ -157,28 +159,62 @@ def _html_separator(tag, closing, mark_headings):
     return " " if closing and tag in {"td", "th"} else ""
 
 
-def clean(text, *, mark_headings=False):
-    """Filter display prose only. Literal source examples are never HTML."""
-    if not text:
-        return ""
-    lines, prose = [], []
+def _blocks(text):
+    prose = []
     fence = ""
     for line in text.splitlines():
         marker = _FENCE.match(line)
         if fence or marker or _CODE.match(line) or line.count("\x60") >= 2:
             if prose:
-                lines.extend(_clean_prose("\n".join(prose), mark_headings))
+                yield False, "\n".join(prose)
                 prose.clear()
             if marker and not fence:
                 fence = marker[1]
             elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
                 fence = ""
-            lines.append(line)
+            yield True, line
         else:
             prose.append(line)
     if prose:
-        lines.extend(_clean_prose("\n".join(prose), mark_headings))
+        yield False, "\n".join(prose)
+
+
+def clean(text, *, mark_headings=False):
+    """Filter display prose only. Literal source examples are never HTML."""
+    lines = []
+    for literal, block in _blocks(text or ""):
+        if literal:
+            lines.append(block)
+        else:
+            lines.extend(_clean_prose(block, mark_headings))
     return "\n".join(lines)
+
+
+def _math_balanced(text):
+    if "$" not in text:
+        return True
+    opening = None
+    for mark in _MATH_MARK.finditer(text):
+        if mark[0].startswith("\\"):
+            continue
+        if opening is None:
+            opening = mark
+        elif opening[0] == mark[0]:
+            opening = None
+        else:
+            return False
+    return opening is None or (opening[0] == "$" and bool(_PRICE.match(text, opening.end())))
+
+
+def page_warnings(text):
+    """Identify damaged prose without rewriting any page or citation offsets."""
+    if "$" not in text and not _NOISE.search(text):
+        return
+    prose = "\n".join(block for literal, block in _blocks(text) if not literal)
+    if _NOISE.search(prose):
+        yield "garbled_text"
+    if not _math_balanced(prose):
+        yield "unpaired_math"
 
 
 def _clean_prose(text, mark_headings):
@@ -253,7 +289,7 @@ def balanced(text):
             stack.append(_BRACKETS[char])
         elif char in _BRACKETS.values():
             return False
-    return not stack and text.count("$") % 2 == 0
+    return not stack and _math_balanced(text)
 
 
 def kind(text, *, titles=()):

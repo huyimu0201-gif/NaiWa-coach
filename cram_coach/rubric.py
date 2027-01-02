@@ -176,6 +176,13 @@ def allocate(rows, total):
     return earned
 
 
+def _prose_key(value):
+    text = unicodedata.normalize("NFKC", value)
+    # Typesetting around a Chinese term is optional. Preserve code, units and signs.
+    text = re.sub(r'[“「"]([\u3400-\u9fff]+)[”」"]', r"\1", text)
+    return _CJK_GAP.sub("", text)
+
+
 def _support(reference, clauses, *, single=True):
     """A token inside another identifier or a negated duty is not evidence."""
     expected = grading.quantity(reference)
@@ -191,11 +198,7 @@ def _support(reference, clauses, *, single=True):
     match = _formula_support(reference, clauses)
     if match is not None:
         return match
-    key = (
-        _CJK_GAP.sub("", unicodedata.normalize("NFKC", reference))
-        .strip(" .。!！")
-        .strip()
-    )
+    key = _prose_key(reference).strip(" .。!！").strip()
     if not key:
         return False, ""
     boundary = r"[a-zA-Z0-9_./-]"
@@ -207,7 +210,7 @@ def _support(reference, clauses, *, single=True):
     match = re.compile(pattern, 0 if key.startswith("/") else re.I)
     found = ""
     for text, original in clauses:
-        text = _CJK_GAP.sub("", text)
+        text = _prose_key(text)
         for span in match.finditer(text):
             start = max(0, span.start() - 40)
             excerpt = original[start : start + 500]
@@ -227,11 +230,11 @@ def checkpoints(items, response, cite, en=False):
         for s in re.split(r"[，,；;。\n]", response)
         if s.strip()
     ]
-    normalized = _CJK_GAP.sub("", unicodedata.normalize("NFKC", response))
+    normalized = _prose_key(response)
     for row in plan:
         ref = row["reference"]
         # A denial may be in the next clause, e.g. “能量守恒，这个说法不对”.
-        needle = _CJK_GAP.sub("", unicodedata.normalize("NFKC", ref))
+        needle = _prose_key(ref)
         denied = next(
             (m for m in re.finditer(re.escape(needle), normalized, re.I)
              if _denied(normalized, m.start(), m.end())), None

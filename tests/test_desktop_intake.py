@@ -58,6 +58,17 @@ def desktop(data):
             thread.join(2)
 
 
+@pytest.mark.parametrize("space", ["\u3000", "\u00a0"])
+def test_interior_material_spaces_preserve_original_filename(tmp_path, space):
+    name = f"第三讲{space}讲义.md"
+    with desktop(tmp_path) as post:
+        staged = post(upload={"name": name}, body=b"Q: 3+5\nAnswer: 8")
+        assert staged["name"] == name
+        assert (material_uploads.folder(tmp_path, staged["batch"]) / name).is_file()
+        for bad in ("..\u3000/lecture.md", "a\u202eb.md", "a\tb.md"):
+            post(upload={"name": bad}, status=400)
+
+
 def test_multi_file_folder_new_append_sync_and_cleanup(tmp_path, monkeypatch):
     data = tmp_path / "library"
     folder = tmp_path / "讲义"

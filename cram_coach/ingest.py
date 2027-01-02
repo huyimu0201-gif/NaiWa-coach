@@ -10,7 +10,7 @@ import re
 import stat
 from zipfile import ZipFile
 
-from . import content_hygiene, material_tier, public_text
+from . import content_hygiene, grading, material_tier, public_text
 from .content_hygiene import OCR_LABEL as OCR_LABEL
 
 SNIPPETS = {".http", ".log", ".sql", ".sh", ".py", ".c"}
@@ -334,6 +334,10 @@ def questions(body, rules, bank, *, public_lines=None):
     for stem, options, answer, analysis in rows:
         if content_hygiene.missing_page_text(answer):
             answer = ""
+        key = grading.answer_key(answer)
+        if key != answer:
+            analysis = "\n".join(filter(None, (answer[len(key):].strip(), analysis)))
+            answer = key
         match = re.fullmatch(r"([A-H]{1,8})[、.．:：)）\s]+(.+)", answer, re.S)
         if match and (options or len(match[1]) == 1):
             analysis = "\n".join(filter(None, (analysis, answer)))
@@ -665,6 +669,8 @@ def _prepare_pages(path, parts, template, cfg, bank, rules):
             if marker:
                 text += "\n" + marker + notes
         state = content_hygiene.page_state(text, ocr=scan)
+        if not literal:
+            issues.extend(content_hygiene.page_warnings(text))
         if state == "empty":
             text = ""
             quiz = []

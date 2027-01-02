@@ -17,6 +17,34 @@ def restart(data):
     time_machine._states.pop(data.resolve(), None)
 
 
+def test_followup_after_first_import_and_grade_preserves_restore_ids(tmp_path):
+    today = date.today()
+    with closing(db.connect(tmp_path)) as conn:
+        original = tmp_path / "backups" / f"study-{today}.sqlite"
+        initial = original.read_bytes()
+        time_machine.refresh_after_writes(conn, tmp_path, today)
+        assert len(time_machine.health(tmp_path)["snapshots"]) == 1
+        with conn:
+            conn.execute("INSERT INTO courses(name) VALUES('Lab')")
+        time_machine.refresh_after_writes(conn, tmp_path, today)
+        assert len(time_machine.health(tmp_path)["snapshots"]) == 1
+        with conn:
+            conn.execute("INSERT INTO pages(course,filename,num,title,body) VALUES('Lab','a',1,'A','ok')")
+            conn.execute("INSERT INTO questions(course,page_id,stem,answer) VALUES('Lab',1,'1+1','2')")
+        time_machine.refresh_after_writes(conn, tmp_path, today)
+        time_machine.refresh_after_writes(conn, tmp_path, today)
+        assert len(time_machine.health(tmp_path)["snapshots"]) == 2
+        with conn:
+            conn.execute("INSERT INTO attempts(course,qid,response,score) VALUES('Lab',1,'2',100)")
+        time_machine.refresh_after_writes(conn, tmp_path, today)
+        report = time_machine.health(tmp_path)
+        assert report["healthy"] and len(report["snapshots"]) == 3
+        latest = original.parent / ("study-" + report["snapshots"][0]["snapshot_id"] + ".sqlite")
+        with closing(sqlite3.connect(latest)) as saved:
+            assert saved.execute("SELECT score FROM attempts").fetchone() == (100,)
+        assert original.read_bytes() == initial
+
+
 def test_today_verification_overlaps_reads_once_and_close_waits(tmp_path, monkeypatch):
     service.handle(tmp_path, "setup", "Before")
     restart(tmp_path)

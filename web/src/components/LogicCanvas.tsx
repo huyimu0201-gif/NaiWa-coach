@@ -150,19 +150,19 @@ function CanvasViewport({ layout, focus }: { layout: ReturnType<typeof layoutCan
   current.current = focus;
   useLayoutEffect(() => {
     if (!width || !height || !layout.width) return;
-    const usableHeight = height - top - bottom;
+    const usableHeight = Math.max(1, height - top - bottom);
     const fit = Math.min(1.1, (width - 2 * side) / layout.width, usableHeight / layout.height);
-    const zoom = layout.previewHeight < layout.height
+    const preferred = layout.previewHeight < layout.height
       ? Math.min(1.25, usableHeight / layout.previewHeight)
       : Math.max(layout.minZoom, fit);
-    const margin = Math.max(side, edgeMargin * zoom);
+    const zoom = Math.min(preferred, width / (layout.width + 2 * edgeMargin));
     const topic = current.current != null ? layout.positions.get(current.current) : undefined;
     const offset = (size: number, length: number, center: number) => {
       const extra = size - length * zoom;
       return extra >= 0 ? extra / 2 : Math.max(extra, Math.min(0, size / 2 - center * zoom));
     };
     void flow.setViewport({
-      x: margin + offset(width - 2 * margin, layout.width, (topic?.x ?? 0) + topicWidth / 2),
+      x: (width - layout.width * zoom) / 2,
       y: top + offset(usableHeight, layout.height, (topic?.y ?? 0) + topicHeight / 2),
       zoom,
     });
@@ -232,7 +232,9 @@ function LogicStage({ canvas, filtered, focusedId, onFocus, learn, zh, archived,
     const { top, bottom } = canvasInsets(s.width);
     return s.height ? s.height - top - bottom : Infinity;
   });
-  const layout = useMemo(() => layoutCanvas(canvas.clusters, filtered.nodes, usableHeight), [canvas, filtered, usableHeight]);
+  const width = useFlowStore(s => s.width);
+  const layout = useMemo(() => layoutCanvas(canvas.clusters, filtered.nodes, usableHeight, width || Infinity),
+    [canvas, filtered, usableHeight, width]);
   const chain = useMemo(() => logicChain(filtered.edges, focus), [filtered, focus]);
   const select = useCallback((id: number, button: HTMLElement) => {
     // Keep the second click aimed at the same topic, even near a screen edge.

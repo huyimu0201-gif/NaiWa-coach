@@ -19,6 +19,7 @@ import tomllib
 import unicodedata
 from urllib.parse import urlsplit
 
+from .. import credentials
 from ..db import config
 from .. import operations, index_scope
 from . import cli, readiness, response_cache
@@ -737,13 +738,15 @@ def save(data, values, *, api_key=None, api_key_url=None, api_key_provider="open
                 )
                 if level := _agy_split(web[model])[1]:
                     web[effort] = level
-        private_fields = ("api_key", "api_key_url", "anthropic_api_key", "anthropic_api_key_url")
+        private_fields = ("api_key", "api_key_url", "anthropic_api_key", "anthropic_api_key_url",
+                          "api_key_dpapi", "anthropic_api_key_dpapi")
         validate({k: v for k, v in web.items() if k not in private_fields})
         if api_key is not None:
             # Check the endpoint shown when editing, under the same lock as the
             # write. Another tab or an environment override can change it.
             field = HTTP_URLS[api_key_provider]
             key_field = "api_key" if api_key_provider == "openai" else "anthropic_api_key"
+            web.pop(key_field + "_dpapi", None)
             effective_url = _settings(previous)[field]
             expected_url = (
                 api_key_url
@@ -775,6 +778,7 @@ def save(data, values, *, api_key=None, api_key_url=None, api_key_provider="open
             else:
                 web.pop(key_field, None)
                 web.pop(key_field + "_url", None)
+        credentials.protect(web)
         # Only rewrite the generated UI section. Reject changes to other TOML tables.
         base = re.sub(r"(?ms)^\[web\][ \t]*\n.*?(?=^\[|\Z)", "", raw)
         output = (

@@ -244,8 +244,13 @@ def _bank(db, node, pool, *, used=()):
 
 def _exercise_source(db, course, pid, quote, *, pool=None):
     ref = source_refs.bind(db, course, dict(page_id=pid, quote=quote), pool=pool)
+    return _exercise_locator(ref)
+
+
+def _exercise_locator(ref):
     # Never put the hidden key or supporting sentence in the public check.
-    return {k: ref[k] for k in ("file_id", "page_id", "source_revision", "span", "verified")}
+    fields = ("file_id", "page_id", "source_revision", "span", "verified", "match", "filename", "num")
+    return {k: ref[k] for k in fields if k in ref}
 
 
 def _key_digest(row):
@@ -371,6 +376,10 @@ def _upgrade(db, course, session, lesson, turns):
     for src in lesson["sources"]:
         if "verified" not in src:
             src.update(source_refs.bind(db, course, src))
+    for check in lesson["checks"]:
+        ref = check.get("source")
+        if ref and "match" not in ref:
+            check["source"] = _exercise_locator(source_refs.bind(db, course, ref))
     for turn in turns:
         if "check_id" not in turn["meta"]:
             item = _current(lesson, turn["step"])

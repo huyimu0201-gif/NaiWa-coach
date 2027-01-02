@@ -205,6 +205,12 @@ export function MaterialResult({ course, stats, lang, onPapers }: {
       <dl className="nw-form-kpis">
         {counters.map(([label, value]) => value != null && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
+      {stats.pages > 0 && stats.questions === 0 && (
+        <p className="nw-form-note" data-testid="material-reading-guide">
+          {zh ? '本批资料可在「问老师」阅读和自测。要练原题，可追加带题干和答案的题库，例如分两行写「Q: 3 × 5 = ?」和「Answer: 15」。'
+            : 'Read and self-check in Ask Teacher. To practice original questions, add a file with “Q: 3 × 5 = ?” and “Answer: 15” on separate lines.'}
+        </p>
+      )}
       {scans && (
         <div data-testid="scan-recognition" className={scans.code || scans.failed ? 'nw-form-note warn' : 'nw-form-note good'}>
           <strong>{zh ? '普通资料识别' : 'Unsealed scans'}</strong>

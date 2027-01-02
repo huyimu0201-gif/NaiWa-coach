@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import json
 import sys
 from threading import Thread
+from unittest.mock import Mock
 
 import pytest
 from cram_coach import cli, db, lan, media, mobile, providers, service, web
@@ -22,7 +23,11 @@ def atlas(tmp_path, monkeypatch, learned_deck):
     service.handle(tmp_path / "data", "flashcards", "Atlas")
     learned_deck("Atlas", data=tmp_path / "data")
     monkeypatch.setattr(lan, "addresses", lambda: ["192.168.1.2"])
-    with web.server(tmp_path / "data", 0, lan=True) as server:
+    # Isolate the route matrix from certificate provisioning. The offline
+    # browser suite exercises a real TLS socket and secure browser cookies.
+    tls = Mock()
+    tls.wrap_socket.side_effect = lambda sock, **kwargs: sock
+    with web.server(tmp_path / "data", 0, lan=True, tls=tls) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
@@ -82,6 +87,15 @@ def test_idle_disconnect_is_quiet_but_inflight_reset_is_not(monkeypatch):
         handler.handle_one_request()
 
 
+def test_cli_rejects_plain_lan_before_startup(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "naiwa-coach", "serve", "--lan", "--json", "--data-dir", str(tmp_path)
+    ])
+    assert cli.main() == 2
+    assert "--cert and --key" in json.loads(capsys.readouterr().out)["error"]
+    assert not (tmp_path / "study.sqlite").exists()
+
+
 def test_lan_pairing(atlas, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["cram-coach", "serve", "--lan"])
     assert cli.arguments()["lan"]
@@ -121,7 +135,7 @@ def test_lan_pairing(atlas, tmp_path, monkeypatch):
     pair = "/api/lan/pair"
     assert atlas(pair, dict(pin=f"{(int(pin) + 1) % 1000000:06}"), True)[0] == 403
     status, _, cookie = atlas(pair, dict(pin=pin), True)
-    assert status == 200 and "HttpOnly" in cookie
+    assert status == 200 and "HttpOnly" in cookie and "Secure" in cookie
     assert atlas(pair, dict(pin=pin), True)[0] == 403
     cookie = cookie.split(";")[0]
     assert atlas(path, None, True, cookie)[0] == 200

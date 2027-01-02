@@ -633,7 +633,7 @@
   line-height: 1.28;
   letter-spacing: -.03em;
 }
-.study-lesson-header .study-utilities { gap: 2px; flex-shrink: 0; }
+.study-lesson-header .study-utilities { gap: 2px; max-width: 100%; }
 .study-lesson-header .study-icon { flex-shrink: 0; }
 .study-utilities .nw-catalog-float { margin: 0; }
 .nw-catalog-float > summary {

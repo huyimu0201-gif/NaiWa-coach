@@ -1,6 +1,7 @@
 """Local lesson transitions. The caller owns the write transaction."""
 
 from collections import Counter
+from typing import NamedTuple
 
 from . import drill_filters, grading, mastery, memory, priority, rubric
 import json
@@ -275,7 +276,7 @@ def insert_variant(db, q, item):
 
 def reference(q):
     if q["answer"]:
-        return q["answer"], q["label"]
+        return grading.answer_key(q["answer"]), q["label"]
     calc = arithmetic(q["stem"])
     return (calc[1] if calc else ""), "⚠️ AI-generated · 无标准答案 / No reference"
 
@@ -286,6 +287,108 @@ def _selection_key(q, answer):
     if key and key.isupper() and len(key) > 1 and not q["options"] and not answer.isupper():
         return None
     return key
+
+
+_OPTION = re.compile(r"【[A-H]】|\([A-H]\)|(?<![a-zA-Z0-9_])[A-H][ \t]*[.)、:]")
+_PROMPT_END = re.compile(r"(?:[?!:。.]|\(\s*\))\s*$")
+_EPITHET = re.compile(r"[ \t]+[a-z]+(?![a-zA-Z0-9_])")
+_REFERENCE_LEFT = re.compile(
+    r"(?:\b(?:compare|with|and|of|from|in|species|contains?|use|cultured?)|比较|对比|.[与和含是])$", re.I
+)
+_REFERENCE_RIGHT = re.compile(r"(?:\b(?:with|and|or|vs)\b|与|和|的)", re.I)
+_QUESTION = re.compile(r"\b(?:which|what|how)\b|哪|选择|正确的是", re.I)
+
+
+class _OptionHeader(NamedTuple):
+    letter: str
+    start: int
+    end: int
+    line_start: bool
+
+
+def _option_block(text, style, headers):
+    # Split after the prompt, keeping parallel punctuation in lists such as
+    # "A. First? B. Second? C. Third?". A list need not start at A.
+    # Without a final question mark, a reference can still introduce a
+    # separate row of choices ("A、B 两组" or "A. thaliana is ...").
+    first = text[headers[0].end:headers[1].start].strip()
+    stem_lead = (
+        _QUESTION.search(first)
+        or (style == "." and re.match(r"[a-z]+\s+(?:(?:is|are|vs)\b|[\u3400-\u9fff])", first))
+        or (style == "、" and re.match(r"[A-H](?![a-zA-Z])", first))
+        or (style in ("(", "【") and re.match(r"(?:is\b|[是为与和的在]).+", first))
+    )
+    start = None
+    for i, header in enumerate(headers[:-1]):
+        prefix = text[headers[i - 1].end if i else 0:header.start]
+        prompt = _PROMPT_END.search(prefix)
+        if start is None and (header.line_start or prompt or re.search(r"[\u3400-\u9fff]$", prefix)):
+            start = i
+        elif start == 0 and stem_lead and (header.line_start or prompt or _QUESTION.search(prefix)):
+            start = i
+        elif prompt and not re.fullmatch(r"[A-Za-z]+[.?!]", prefix.strip()):
+            body = text[header.end:headers[i + 1].start].rstrip()
+            if not body.endswith(prompt[0].rstrip()):
+                start = i
+
+    block = headers[start:]
+    rows = sum(h.line_start for h in block)
+    return (rows >= 2, start is not None, block[0].start), style, block
+
+
+def _option_labels(text):
+    text = unicodedata.normalize("NFKC", text)
+    groups = {}
+    previous = 0
+    for m in _OPTION.finditer(text):
+        # Adjacent punctuation tokens (e.g. B:A.) belong to the same expression.
+        if previous and m.start() == previous:
+            continue
+        marker = m[0]
+        style = marker[0] if marker[0] in "【(" else marker[-1]
+        letter = marker.lstrip("【(")[0]
+        gap = text[previous:m.start()].rstrip(" \t")
+        line_start = gap.endswith("\n") or (not previous and not gap)
+        groups.setdefault(style, []).append(_OptionHeader(letter, m.start(), m.end(), line_start))
+        previous = m.end()
+
+    candidates = [
+        _option_block(text, style, group)
+        for style, group in groups.items() if len(group) >= 2
+    ]
+    if not candidates:
+        return []
+    _, style, headers = max(candidates)
+
+    # Repeated row labels distinguish embedded initials from a second
+    # column of independent options, even when the last row is incomplete.
+    repeated_rows = {
+        h.letter for h, row in zip(headers, headers[1:])
+        if not h.line_start and row.line_start and h.letter == row.letter
+    }
+    labels = [headers[0].letter]
+    for i, header in enumerate(headers[1:], 1):
+        # A name or parenthetical reference can share the list delimiter.
+        # Check the words touching it, not the case of the entire option.
+        epithet = _EPITHET.match(text, header.end) if style == "." else None
+        if not header.line_start and (epithet or style in ("(", "【")):
+            before = text[headers[i - 1].end:header.start].strip()
+            following = headers[i + 1] if i + 1 < len(headers) else None
+            end = following.start if following else len(text)
+            tail = text[epithet.end() if epithet else header.end:end].lstrip()
+            if not before or _REFERENCE_LEFT.search(before):
+                continue
+            if text[header.start - 1].isspace() and _REFERENCE_RIGHT.match(tail):
+                continue
+            if following and header.letter > following.letter:
+                continue
+            if epithet and len(repeated_rows) > 1 and header.letter in repeated_rows:
+                continue
+            if epithet and re.match(r"[A-Z\u3400-\u9fff]", tail):
+                if re.search(r"[\u3400-\u9fff]$", before) or (following and following.line_start):
+                    continue
+        labels.append(header.letter)
+    return labels
 
 
 def _formula_key(answer):
@@ -309,7 +412,7 @@ def grade(q, response, en):
 def mark_answer(q, response, en=False):
     answer, label = reference(q)
     proof = citation(q)
-    if not (q["answer"] or "").strip():
+    if not q["answer"] or not answer:
         return dict(
             score=None,
             passed=False,
@@ -352,10 +455,11 @@ def mark_answer(q, response, en=False):
         key = _selection_key(q, answer)
         ok = grading.choice(response) == key if key else matches(response, answer)
         pending = not key or (key.isupper() and len(set(key)) != len(key))
-        if q["options"] and key and key.isupper():
-            options = unicodedata.normalize("NFKC", q["options"])
-            labels = re.findall(r"(?:^|\s)([A-H])\s*[.、):]", options)
-            if len(set(labels)) < 2 or len(set(labels)) != len(labels) or not set(key) <= set(labels):
+        if key and key.isupper():
+            labels = _option_labels(q["options"] or q["stem"])
+            if (q["options"] or len(labels) >= 2) and (
+                len(set(labels)) < 2 or len(set(labels)) != len(labels) or not set(key) <= set(labels)
+            ):
                 ok, pending = False, True
         conflict = not ok
     correction = "Use " if en else "修正为 "
@@ -387,7 +491,7 @@ def mark_lines(q, response, en=False):
             "✓✗ "
         )
         # Render step feedback; mark_answer has already checked the full chain.
-        terms = re.split("[=＝]", line)
+        terms = grading.calculation_text(line).split("=")
         calc = arithmetic(terms[-2]) if len(terms) >= 2 else None
         if calc and len(terms) == 2:
             value = terms[-1].strip()
@@ -402,6 +506,9 @@ def mark_lines(q, response, en=False):
             elif i < len(rows):
                 ok = True
                 reason = "Arithmetic verified" if en else "本行算术成立"
+        elif i < len(rows) and grading.states_givens(line, q["stem"]):
+            ok = True
+            reason = "Matches givens" if en else "与题设数据相符"
         elif i < len(rows) and not ok:
             expr = rubric._clean(line)
             anchor = q["anchor"] or ""
@@ -681,15 +788,22 @@ def record_attempt(db, q, concept, options):
             if k in options
         },
     )
-    if concept and (score != 100 or level < 4):
+    if concept and (score != 100 or level < 4 or previous):
         cause = learning_evidence.infer(
             tag or attempt["mistake_tag"], attempt["response"],
             hinted=bool(attempt["assisted"] or options.get("used_hint")),
         )
-        learning_evidence.record(
-            db, course, concept, "miss" if score != 100 else "assisted" if attempt["assisted"] else "uncertain",
-            tag=cause, attempt_id=attempt["id"],
+        corrected = (
+            previous and score == 100 and not attempt["assisted"]
+            and learning_evidence.correct_uncertainty(
+                db, course, concept, attempt["id"], cause if level < 4 else None
+            )
         )
+        if not corrected and (score != 100 or level < 4):
+            learning_evidence.record(
+                db, course, concept, "miss" if score != 100 else "assisted" if attempt["assisted"] else "uncertain",
+                tag=cause, attempt_id=attempt["id"],
+            )
     db.execute(
         """INSERT OR IGNORE INTO card_media(card_id,media_id)
         SELECT ?,media_id FROM practice_details WHERE attempt_id=? AND media_id IS NOT NULL""",
@@ -829,14 +943,16 @@ def study(db, course, action, **kw):
             and "=" in source
             and source == rubric.math_key(intuition)
         )
-        if not formula and (
-            re.search(
-                r"[=×÷*/^∑√≈≤≥<>$+]|[a-zA-Z0-9]\s*[−-]\s*\d|\\(?:frac|sum|sqrt)",
-                unicodedata.normalize("NFKC", intuition),
-            )
-            or not re.search(r"[^\W\d_]", intuition)
-        ):
-            raise ValueError("Use words or the initial source formula")
+        # An equation can express the strategy. Only grade it at the answer step.
+        parts = grading.calculation_text(intuition).split("=")
+        worked = (
+            len(parts) > 1 and all(part.strip() and "?" not in part for part in parts)
+            and any(EXPR.fullmatch(part) for part in parts)
+        )
+        words = re.search(r"[^\W\d_]{2,}", intuition)
+        symbolic = re.search(r"[^\W\d_]", intuition) and not re.search(r"\d", intuition)
+        if not (formula or worked or words or symbolic):
+            raise ValueError("Describe the strategy, e.g. multiply 3 × 5")
         step = 4
     elif action in ("grade", "confidence"):
         uncertain = kw.get(
@@ -1003,7 +1119,7 @@ def study(db, course, action, **kw):
         cite=citation(q),
         page_id=q["page_id"],
     )
-    if q["options"]:
+    if q["options"] or step >= 5:
         out["retest"] = mastery.retest_info(db, course, current, kw.get("timezone"))
     if step >= 2:
         out["keywords"] = keywords(q, en, guided=step < 5)

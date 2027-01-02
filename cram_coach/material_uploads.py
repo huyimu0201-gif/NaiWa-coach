@@ -38,8 +38,10 @@ def _regular(root):
 
 def _filename(name):
     path = Path(name)
+    # Windows accepts both separators inside a filename. Keep its original spelling.
+    printable = name.replace("\u3000", " ").replace("\u00a0", " ")
     if (
-        not name.isprintable()
+        not printable.isprintable()
         or name != name.strip()
         or name.startswith((".", "~$"))
         or len(name.encode("utf8")) > 230

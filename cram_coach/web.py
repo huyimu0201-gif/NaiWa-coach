@@ -1,6 +1,6 @@
 import gzip
 import sqlite3
-from . import classroom, index_scope, operations
+from . import classroom, index_scope, operations, runtime_log
 import hashlib
 import json
 import logging
@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, parse_qs
 from . import course_package, digest, manual, mobile, time_machine
-from .lan import Pairing
+from .lan import Pairing, TLSRequired
 from .local_tools import McpCheck
 from . import material_uploads
 from threading import Thread, Event, Condition
@@ -418,6 +418,7 @@ class Jobs:
                 except sprint.ExamLocked as exc:
                     result = dict(error="exam_locked", locked=True, exam=exc.lock)
                 except Exception as exc:
+                    runtime_log.failure("index" if job.indexing else "job", exc)
                     message = str(exc).lower()
                     if isinstance(exc, index_scope.Changed):
                         result = dict(code="index_preview_required", error="分章资料或模型已变化，请重新预览并确认。")
@@ -721,10 +722,9 @@ class Handler(BaseHTTPRequestHandler):
                 status = 304
         self.send_response(status)
         if cookie:
-            secure = "; Secure" if self.server.scheme == "https" else ""
             self.send_header(
                 "Set-Cookie",
-                f"cram_mobile={cookie}; HttpOnly; SameSite=Strict; Path=/api/mobile/{secure}",
+                f"cram_mobile={cookie}; HttpOnly; SameSite=Strict; Path=/api/mobile/; Secure",
             )
         self.send_header("Vary", "Accept-Encoding")
         if conditional:
@@ -796,7 +796,11 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return False
         if self.desktop():
-            return True
+            token = self.server.desktop_token
+            if token is None or (self.command == "GET" and self.path.partition("?")[0] == "/"):
+                return True
+            headers = self.headers.get_all("X-NaiWa-Desktop", [])
+            return len(headers) == 1 and secrets.compare_digest(headers[0].encode(), token.encode())
         pairing = self.server.pairing
         if not pairing or host not in {
             f"{ip}:{self.server.server_port}" for ip in pairing.ips
@@ -1122,6 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         ):
             return self.reject_post()
+        action = None
         try:
             n = int(self.headers.get("Content-Length", 0))
             # One atomic, scoped write for a 6 MiB image plus the mask list.
@@ -1287,10 +1292,13 @@ class Handler(BaseHTTPRequestHandler):
         except LookupError:
             self.send(dict(error="未覆盖 / No coverage"), 404)
         except (ValueError, TypeError, AttributeError, OverflowError):
+            if action == "submit-intuition":
+                return self.send(dict(error="请在第 3 步写出思路，例如「先算 3 × 5」，或输入起始公式。 / Describe your approach or enter a starting formula in step 3."), 400)
             self.send(
                 dict(error="请检查输入和学习步骤 / Check input and study step"), 400
             )
-        except Exception:
+        except Exception as exc:
+            runtime_log.failure("api", exc)
             self.send(dict(error="Operation failed"), 500)
 
     def restore(self):
@@ -1400,7 +1408,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class StudyServer(ThreadingHTTPServer):
+    desktop_token = None
+
     def __init__(self, data, port, *, lan=False, tls=None):
+        if lan and tls is None:
+            raise TLSRequired("LAN pairing requires --cert and --key")
         self.pairing = Pairing() if lan else None
         self.scheme = "https" if tls else "http"
         self.pool = ConnectionPool(data)
@@ -1431,7 +1443,7 @@ class StudyServer(ThreadingHTTPServer):
         if time.monotonic() < self._maintenance_at:
             return
         self._maintenance_at = time.monotonic() + 60
-        if time_machine.due(self.pool.data, date.today()) and not (
+        if (self.desktop_token or time_machine.due(self.pool.data, date.today())) and not (
             self._maintenance_thread and self._maintenance_thread.is_alive()
         ):
             self._schedule_maintenance()
@@ -1446,6 +1458,8 @@ class StudyServer(ThreadingHTTPServer):
             with self.jobs.request(), self.pool.lease() as db:
                 if pending is not None:
                     time_machine.daily_backup(db, self.pool.data, pending["day"], pending=pending)
+                elif self.desktop_token:
+                    time_machine.refresh_after_writes(db, self.pool.data, date.today())
         except Exception as exc:
             logging.getLogger(__name__).warning(
                 "Backup connection failed (%s)", type(exc).__name__

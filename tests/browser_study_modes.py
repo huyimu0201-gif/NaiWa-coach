@@ -119,8 +119,9 @@ def exercise_ai(browser, url, protocol):
                 api_key_url=address,
             )
             page.goto(url + "/?no_onboarding=1", wait_until="networkidle")
-            t("today-primary-card").get_by_test_id("dashboard-primary-cta").click()
-            expect(t("live-open-check")).to_contain_text("开始 AI 随堂抽查")
+            t("nav-tutor").click()
+            expect(t("live-open-check")).to_contain_text("出一道 AI 练习题")
+            t("lesson-details-toggle").click()
             plan = t("live-intake")
             plan.locator("summary").click()
             plan.locator('[name="remaining_hours"]').fill("3.5")
@@ -153,17 +154,20 @@ def exercise_ai(browser, url, protocol):
                 expect(t("live-transcript")).to_contain_text(f"继续讲解第 {n} 轮")
                 expect(t("live-question-input")).to_have_value("")
                 assert model.materials[-1]["student"] == message
-                assert any(
-                    f"继续讲解第 {n - 1} 轮" in turn["text"]
-                    for turn in model.materials[-1]["previous"]
-                )
+                history = [turn["text"] for turn in model.materials[-1]["previous"]]
+                # Re-pacing is private plan context. Ordinary follow-ups retain history.
+                assert not any("继续讲解第 1 轮" in text for text in history)
+                if n == 3:
+                    assert any("继续讲解第 2 轮" in text for text in history)
             t("live-open-check").click()
             expect(t("connection-recovery")).to_contain_text("回复格式")
             expect(t("live-raw")).to_contain_text("保留这段原文")
             expect(t("live-check")).to_be_visible()
             t("verify-folded-explanation").locator("summary").first.click()
             expect(t("live-transcript")).to_contain_text("乘排数就得到面积")
-            t("live-regenerate").click()
+            # A failed draw opens a local item. Its next action stays in the bank.
+            t("live-exit").click()
+            t("live-generate").click()
             expect(t("live-check")).to_contain_text("矩形的一边为 1 米")
             t("live-regenerate").click()
             expect(t("live-check")).to_contain_text("矩形的一边为 2 米")
@@ -184,9 +188,10 @@ def exercise_ai(browser, url, protocol):
             assert "本机草稿" not in str(model.materials[-1])
             t("live-exit").click()
             t("live-start").click()
-            expect(t("live-open-check")).to_have_text("开始随堂抽查")
+            expect(t("live-open-check")).to_have_text("出一道随堂练习")
             t("live-open-check").click()
-            expect(t("live-regenerate")).to_have_count(0)
+            expect(t("live-check")).to_be_visible()
+            expect(t("live-generate")).to_have_count(0)
             assert model.calls == ["teach"] + ["ask"] * 3 + ["generate_check"] * 3 + [
                 "ask"
             ]
@@ -220,9 +225,10 @@ def exercise(page, url, shots):
     expect(t("study-mode").get_by_text("期末冲刺", exact=True)).to_have_attribute(
         "aria-pressed", "true"
     )
-    t("today-primary-card").get_by_test_id("dashboard-primary-cta").click()
+    t("nav-tutor").click()
     expect(t("live-transcript")).to_contain_text("一句话考什么")
     expect(t("live-transcript")).to_contain_text("本地离线讲义")
+    t("lesson-details-toggle").click()
     plan = t("live-intake")
     plan.locator("summary").click()
     plan.locator('[name="remaining_hours"]').fill("1.5")
@@ -245,6 +251,7 @@ def exercise(page, url, shots):
     expect(t("live-transcript")).to_contain_text("考场得分原话")
     capture("cram")
     t("live-open-check").click()
+    expect(t("live-check").get_by_test_id("versioned-cite-pill")).to_contain_text("原句已核")
     expect(t("live-reveal")).to_be_visible()
     expect(t("live-skip")).to_be_visible()
     t("live-exit").click()

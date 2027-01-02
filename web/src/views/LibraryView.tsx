@@ -171,6 +171,9 @@ export function LibraryView({
     void reload();
     return () => { epoch.current++; };
   }, [reload, courses]);
+  useEffect(() => {
+    if (tab === 'courses') void onRefreshCourses?.();
+  }, [tab, onRefreshCourses]);
   async function perform(work: () => Promise<void>) {
     if (active.current) return;
     active.current = true;

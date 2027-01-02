@@ -1031,11 +1031,12 @@ export interface PracticeSrsMeta {
 
 export interface PracticeState {
   assisted?: boolean;
+  pending_verification?: boolean;
   tutor_mode?: 'gated' | 'speedrun';
   can_reveal?: boolean;
   speedrun_available?: boolean;
   retest?: Pick<T0Recommendation, 'qid' | 'closed_book_passes' | 'retest_at' | 'retest_local' | 'timezone'>
-    & { last_pass_at?: string | null } | null;
+    & { last_pass_at?: string | null; mastered?: number } | null;
   step: number;
   id: number | null;
   page_id: number | null;

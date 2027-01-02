@@ -6,7 +6,7 @@ import { pocketEvidence } from '../recallAnswer';
 import {
   appendEvent, clearOfflineLibrary, flushOutbox, heldEvents, listOfflineCourses, pendingEvents,
   pocketCourses, pocketQueueInfo, pullSnapshot, readPocketProgress, readSnapshot, recordPocketRating, removeOfflineCourse,
-  renameOfflineCourse, restartPocketRound, savePocketDraft, saveSnapshot, storageStatus, undoPocketRating,
+  registerOfflinePwa, renameOfflineCourse, restartPocketRound, savePocketDraft, saveSnapshot, storageStatus, undoPocketRating,
 } from '../offlinePwa';
 import { createStudyStore } from '../workspaceStore';
 
@@ -67,6 +67,67 @@ it('warns on iOS browser storage including iPad desktop mode', () => {
   expect(storageStatus(ipad, false).sevenDayRisk).toBe(true);
   expect(storageStatus(ipad, true).sevenDayRisk).toBe(false);
   expect(storageStatus({ userAgent: 'Android' } as Navigator, false).sevenDayRisk).toBe(false);
+});
+
+it.each([
+  { mode: 'fresh desktop', native: true, upgrade: false },
+  { mode: 'upgraded desktop', native: true, upgrade: true },
+  { mode: 'browser', native: false, upgrade: true },
+])('handles offline shell registration on $mode', async ({ native, upgrade }) => {
+  const installed = new Set(upgrade ? ['/', '/old/'] : []);
+  const caches = ['unrelated', 'naiwa-coach-shell-old', 'naiwa-coach-shell-older',
+    'cram-coach-shell-v7', 'cram-coach-snapshots-v1'];
+  const names = new Set(caches);
+  const controlled = native && upgrade;
+  memoryDB();
+  const pack = { ...snapshot, scope_id: scopeA };
+  await saveSnapshot(pack);
+  await savePocketDraft(course, date, key, draft, scopeA);
+  const event = await appendEvent({ kind: 'review', course, scope_id: scopeA, card_id: 7, mastery_level: 3 });
+  const requests: string[] = [];
+  globalThis.fetch = async url => {
+    requests.push(String(url));
+    return new Response(null, { status: 403 });
+  };
+  let reloads = 0;
+  const serviceWorker = {
+    controller: upgrade ? {} : null,
+    register: async (url: string) => requests.push(url),
+    getRegistrations: async () => [...installed].map(scope => ({ unregister: async () => installed.delete(scope) })),
+  };
+  const window = Object.assign(new EventTarget(), {
+    isSecureContext: true, naiwaDesktop: native ? {} : undefined,
+    location: { reload: () => reloads++ }, setTimeout, clearTimeout,
+    caches: { keys: async () => [...names], delete: async (key: string) => names.delete(key) },
+  });
+  const document = Object.assign(new EventTarget(), { hidden: !controlled });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window, document, navigator: { serviceWorker }, BroadcastChannel: undefined })) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  try {
+    await registerOfflinePwa();
+    if (native) await registerOfflinePwa();
+    if (controlled) {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('pageshow'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Bun.sleep(50);
+      expect(await readSnapshot(course)).toEqual(pack);
+      expect((await readPocketProgress(course, date)).drafts[key]).toEqual(draft);
+      expect(await pendingEvents()).toEqual([event]);
+    }
+    expect(requests).toEqual(native ? [] : ['/sw.js']);
+    expect([...installed]).toEqual(native ? [] : ['/', '/old/']);
+    expect([...names]).toEqual(native ? ['unrelated'] : caches);
+    expect(reloads).toBe(native && upgrade ? 1 : 0);
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 it('keeps the shell offline with no second stale copy of private data in the worker', async () => {

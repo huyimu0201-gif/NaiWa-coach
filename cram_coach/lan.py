@@ -9,6 +9,10 @@ from threading import Lock
 from time import monotonic
 
 
+class TLSRequired(ValueError):
+    """Refuse a plaintext LAN listener before creating any pairing state."""
+
+
 def addresses():
     ips = set()
     try:

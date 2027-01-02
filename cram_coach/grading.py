@@ -17,6 +17,9 @@ _BINARY = re.compile(rf"({_DECIMAL})\s*([+*/-])\s*({_DECIMAL})")
 _STEM_LABEL = re.compile(r"^(?:答(?:案)?|结果|answer)\s*[:：]\s*", re.I)
 _LETTERS = re.compile(r"[a-h](?:[ ,、]*[a-h]){0,7}", re.I | re.ASCII)
 _BOOLEAN = re.compile(r"正确|错误|对|错|true|false", re.I)
+_KEY_TRAILER = re.compile(
+    r"(?m)^[ \t]*(?:原解析\s*[:：]|第\s*\d+\s*题\s*[｜|]\s*\S+题\s*$)"
+)
 _UNITS = frozenset(
     "m g s A K mol cd Hz N Pa J W C V F Ω S Wb T H lm lx Bq Gy Sv kat rad sr L".split()
 )
@@ -53,6 +56,12 @@ def text(value):
     value = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+", lambda m: "^" + m[0], value)
     value = unicodedata.normalize("NFKC", value).translate(str.maketrans("×÷−", "*/-"))
     return _STEM_LABEL.sub("", value.strip()).rstrip(" 。.")
+
+
+def answer_key(value):
+    """Exclude the publisher's commentary and next-question heading from scoring."""
+    marker = _KEY_TRAILER.search(value)
+    return value[:marker.start()].rstrip() if marker else value.strip()
 
 
 def choice(value):
@@ -113,6 +122,31 @@ def _same_problem(term, problem):
     return operands == given or (op in "+*" and operands == given[::-1])
 
 
+def calculation_text(line):
+    # Strip a prose caption, never an operand, a sign, or another equation.
+    value = re.sub(r"(?<=\d)\s+[xX]\s+(?=\d)", "*", text(line))
+    caption = re.fullmatch(r"([\u4e00-\u9fff ]{2,40}):\s*(.+)", value)
+    if caption and not re.search(r"[不非错否无未]", caption[1]):
+        return caption[2]
+    return value
+
+
+def states_givens(line, stem):
+    """A rectangular array states the two factors, in either order."""
+    problem = _BINARY.fullmatch(text(stem).rstrip(" =?"))
+    counts = re.fullmatch(
+        r"每([排行列组])有?\s*(\d{1,9})\s*个?[\u4e00-\u9fff]{0,8},\s*共\s*(\d{1,9})\s*\1",
+        text(line),
+    )
+    if not counts:
+        return False
+    if not problem:
+        return counts[0].replace(" ", "") in text(stem).replace(" ", "")
+    return problem[2] == "*" and sorted([Fraction(problem[1]), Fraction(problem[3])]) == sorted(
+        [int(counts[2]), int(counts[3])]
+    )
+
+
 def numeric_result(response, expected, *, anchor="", stem=""):
     """Return (key matched, pending, conflict) and check every equality.
 
@@ -121,7 +155,7 @@ def numeric_result(response, expected, *, anchor="", stem=""):
     """
     from .rubric import math_key
 
-    rows = [text(line) for line in response.splitlines() if line.strip()]
+    rows = [calculation_text(line) for line in response.splitlines() if line.strip()]
     if not rows:
         return False, False, False
     pending = not expected.verified
@@ -130,6 +164,9 @@ def numeric_result(response, expected, *, anchor="", stem=""):
     known_formula = math_key(anchor) if anchor and "=" in anchor else None
     for index, row in enumerate(rows):
         last = index == len(rows) - 1
+        if not last and states_givens(row, stem):
+            previous = None
+            continue
         if re.search(r"[<>≤≥≠≈!≡]|==", row):
             return False, False, True
         if (

@@ -406,6 +406,7 @@ export function PracticeView({
         toast.error(error || (zh ? '未完成批改，作答已保留。' : 'Could not grade. Your draft is still here.'));
         return;
       }
+      if (action === 'submit-intuition' && res.step === 4) setIntuitionText('');
       if ((action === 'next' && res.step === 1) || action === 'variant' ||
           state?.id !== res.id || state?.options !== res.options) {
         enterQuestion(res);
@@ -771,7 +772,7 @@ export function PracticeView({
                         handleSubmitIntuition();
                       }
                     }}
-                    placeholder={zh ? '用一句话或原页起始公式预判' : 'One sentence or the original formula'}
+                    placeholder={zh ? '写思路，如「先算 3 × 5」，或写起始公式' : 'Describe your plan, e.g. multiply 3 × 5, or enter a formula'}
                   />
                   <button type="button" className="study-primary" data-testid="practice-intuition-submit" disabled={busy || !value.trim()} onClick={handleSubmitIntuition}>
                     {zh ? '进入推导' : 'Solve'} <kbd>↵</kbd>
@@ -914,6 +915,7 @@ export function PracticeView({
                 disabled={busy}
               >
                 {step === 1 && checkpoint?.firstStepOnly ? zh ? '确认已知条件 (2/6)' : 'Confirm givens (2/6)'
+                  : step === 6 && state.total_count === 1 ? zh ? '再练本题' : 'Retry question'
                   : step === 6 ? zh ? '下一题' : 'Next question'
                   : zh ? `${PRACTICE_STEPS[step].zh} (${step + 1}/6)` : `${PRACTICE_STEPS[step].en} (${step + 1}/6)`}
                 <ArrowRight size={16} />

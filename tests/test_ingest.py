@@ -22,6 +22,20 @@ def reasons(db):
     return {r[0] for r in db.execute("select reason from issues")}
 
 
+def test_prose_warnings_keep_source_and_skip_damaged_facts(library):
+    from cram_coach import content_hygiene
+
+    db, src = library
+    text = "气压是单位面积上的压力。\n异常字符为\ue123。\n位移为 $$v t"
+    (src / "notes.md").write_text(text, encoding="utf8")
+    ingest(db, src, "A")
+    assert {"garbled_text", "unpaired_math"} <= reasons(db)
+    assert db.execute("SELECT body FROM pages").fetchone()[0] == text
+    assert list(content_hygiene.facts(text)) == ["气压是单位面积上的压力。"]
+    for clean in (r"\$x", "cost $10", "$a+b$", "$$x\n=y$$", "~~~\n$var\n~~~"):
+        assert not list(content_hygiene.page_warnings(clean))
+
+
 def test_pages_table_bank_and_dedup(library):
     db, src = library
     text = """---

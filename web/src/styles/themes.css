@@ -175,14 +175,14 @@
   --glass-shadow-float: 0 2px 6px rgba(18, 42, 86, 0.07), 0 22px 54px -16px rgba(24, 58, 122, 0.24), 0 0 0 1px rgba(37, 99, 235, 0.10);
   --reading-surface: var(--glass-surface-2);
   --ink: #12203a;
-  --mute: #465a7b;
+  --mute: #394e70;
   --line: #c9d7ee;
   --line-strong: #6c81a6;
   --control-border: #6c81a6;
   --control-border-hover: #4f6792;
   --input-border: #5f769d;
   --input-border-hover: #435c89;
-  --accent: #2456af;
+  --accent: #1e4c9c;
   --solid: #265ab7;
   --solid-ink: #ffffff;
   --tint: #e0ecff;

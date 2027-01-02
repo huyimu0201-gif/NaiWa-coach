@@ -32,6 +32,7 @@ type Props = {
   canBack?: boolean;
   onOpenReview?: (tab: 'fsrs' | 'remediation') => void;
   onHome: () => void; onSelectCourse: (name: string) => Promise<void>;
+  onRefreshCourses?: () => Promise<void>;
   onChangeCoachMode: (mode: CoachMode) => void;
   onChangeStudyMode?: (mode: NonNullable<CourseInfo['study_mode']>) => Promise<void>;
   onNavigate: (v: MainView, tab?: 'courses' | 'backups' | 'trash') => void;
@@ -291,7 +292,10 @@ export function WorkspaceFrame(props: Props) {
                   aria-expanded={menu === 'course'}
                   data-testid="course-switcher" title={courseLabel} aria-label={courseLabel}
                   className="nw-course-trigger"
-                  onClick={() => toggle('course')}
+                  onClick={() => {
+                    if (menu !== 'course') void props.onRefreshCourses?.();
+                    toggle('course');
+                  }}
                   disabled={courseLocked}
                 >
                   <GraduationCap />

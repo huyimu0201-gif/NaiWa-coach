@@ -29,6 +29,17 @@ def unlock(run):
     return run("submit-intuition", intuition="It will grow")
 
 
+@pytest.mark.parametrize("idea", [
+    "先算 3 × 4", "S=ab", "先用 S = 3 × 4 再核单位", "用乘法算：3 × 5", "3 x 5 = 15", "S = 3 × 4",
+])
+def test_strategy_can_include_a_formula(session, idea):
+    db, run = session
+    for _ in range(3):
+        run("next")
+    assert run("submit-intuition", intuition=idea)["step"] == 4
+    assert not db.execute("SELECT 1 FROM attempts").fetchone()
+
+
 def test_all_stages(session):
     db, run = session
     assert run("status")["step"] == 0
@@ -47,7 +58,7 @@ def test_all_stages(session):
             run("variant")
     with pytest.raises(ValueError):
         run("next")
-    for bad in ("", "3 × 4", "x=3", "4+4"):
+    for bad in ("", "3 × 4", "x=3", "4+4", "3 × 4 = ?", "12"):
         with pytest.raises(ValueError):
             run("submit-intuition", intuition=bad)
     s = run("submit-intuition", intuition="larger")

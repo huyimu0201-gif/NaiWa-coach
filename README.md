@@ -6,13 +6,15 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 **Open your notes, see what to practice next, and check every answer against its source.** NaiWa Coach is a local-first study workspace for exam preparation. It turns your own lecture files and past papers into a daily queue, step-by-step lessons, timed exams and spaced reviews. The core study loop runs on your computer without an account or an API key.
 
-[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.2.0-prism/NaiWa-Coach.exe) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.2.0-prism)
+[**Download for Windows x64**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.2.1-prism/NaiWa-Coach.exe) · [Release notes and SHA-256](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.2.1-prism)
 
 ![The new NaiWa Coach home screen on Windows with file, folder and offline lesson options](docs/assets/welcome-v63-zh.jpg)
 
-## What's new in v7.2.0-prism
+## What's new in v7.2.1-prism
 
-Already running 7.2.0? Download the refreshed EXE above and check its SHA-256 against the release notes. The version number stays the same.
+Choice grading now distinguishes option labels from references in the question and scientific names. LAN pairing requires HTTPS with a certificate trusted by the phone.
+
+## What's new in v7.2.0-prism
 
 - **Read with fewer distractions.** Today, lessons and mock exams use spacing and typography in place of nested cards. Select the label under the question box to check which model will receive your next question.
 - **Add a lecture without starting over.** Incremental indexing merges new pages into the existing outline and preserves study history when a source changes. Batched progress updates and a lighter activity indicator address stalls during indexing.
@@ -45,7 +47,7 @@ The server opens [the local workspace](http://127.0.0.1:8765). `--demo` adds mis
 
 ## Live tutor and course compiler
 
-This guide covers v7.2.0-prism.
+This guide covers v7.2.1-prism.
 
 1. Preview your folders. Keep lectures, past questions and references together. Administrative notes are excluded by default. Local rules work offline. AI indexing first builds a subject outline, then maps excerpts and individual questions into it. You can change indexing providers and resume saved batches from **Re-index**.
 2. Start on **Today**. Rate up to five concepts, set the exam date and daily budget, and check each chapter for missing lectures or questions. In the final three days the core path and mock exam stay in reach.
@@ -129,7 +131,7 @@ Keep originals for page verification. A matching image such as `notes.p8.png` be
 <td width="28%"><img src="docs/assets/shot-pocket-review.webp" width="260" alt="Revealed answer and thumb-accessible rating controls"></td>
 <td valign="top">
 
-1. On trusted Wi-Fi, run `naiwa-coach serve --lan` and open **Pair a phone** on the desktop. Use the displayed address and six-digit PIN.
+1. On trusted Wi-Fi, run `naiwa-coach serve --lan --cert chain.pem --key key.pem` with a certificate trusted by the phone that matches the address. Open **Pair a phone** on the desktop. Use the displayed address and six-digit PIN.
 2. On the phone, choose a course and wait until the day's pack is saved. Write or select an answer, reveal the reference, then tap a rating or swipe left for a miss and right for a pass. Undo is available while the event is still local and unsent.
 3. Return to the same server and open Pocket. Verify the pending count clears. Interrupted uploads can be retried by event ID. Unmatched events stay separate for inspection.
 
@@ -137,7 +139,7 @@ Keep originals for page verification. A matching image such as `notes.p8.png` be
 </tr>
 </table>
 
-**For a cold start without a network**, use `naiwa-coach serve --lan --cert chain.pem --key key.pem` with a certificate trusted by the phone that matches the address. Keep the scheme, host, port and browser profile stable. Load the app online first and check offline readiness. Plain HTTP on a LAN can keep an already open page working through a dropout. It cannot provide a reliable offline relaunch. Plain HTTP traffic is unencrypted. Use a trusted network and TLS for real study material.
+**For a cold start without a network**, keep the HTTPS address, port and browser profile stable. Load the app online first and check offline readiness. LAN pairing requires TLS. Keep the private key on your computer.
 
 Select **Mine** to review due excerpts and image cards. The pack carries rendered faces, up to 48 custom cards and 8 MiB of encoded images per course. Deferred cards remain on the desktop. Neither ink nor editable masks go to a vision service. A disconnected phone learns about an exam lock when it reconnects.
 
@@ -145,7 +147,7 @@ The phone stores the pack and pending progress in IndexedDB. Sync sends the resu
 
 ## Data and models
 
-- **Library.** New profiles use `~/.naiwa-coach`. When there is no new `study.sqlite`, an existing `~/.cram-coach` library is used in place. If both exist the new library wins. Use `--data-dir` to select another. SQLite, cached pages, exports, browser data and `config.toml` are private and unencrypted.
+- **Library.** New profiles use `~/.naiwa-coach`. When there is no new `study.sqlite`, an existing `~/.cram-coach` library is used in place. If both exist the new library wins. Use `--data-dir` to select another. Keep SQLite, cached pages, exports, browser data and `config.toml` private. Windows Settings saves new API keys with current-user DPAPI protection. The rest of the library, manually configured keys and previous plaintext copies remain unencrypted.
 - **Recovery.** In **Library**, rename or archive a course, undo a deletion for seven days, or inspect backup health. Time Machine retains today and the preceding six local calendar days. A full restore replaces **all courses**, clears stale browser drafts and returns an undo checkpoint. Verify recovery before resuming work. Keep a separate off-device backup. A same-disk snapshot cannot cover disk loss.
 - **Portability.** Export a course bundle, an Anki deck, an Obsidian vault or the full library. Review the scope before importing. Keep model settings, keys and caches outside shared bundles. For a full ZIP replacement sync all phones first.
 - **Scoring limits.** Text matching can miss paraphrases, negation and partly correct explanations. Verify subjective grades on the cited page. Generated explanations and variants require review. A recall estimate describes the model’s expectation and cannot predict an exam score.

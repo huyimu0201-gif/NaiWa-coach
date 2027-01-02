@@ -5,6 +5,7 @@ import errno
 import hashlib
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Thread
 
+from . import runtime_log
 from .service import handle
 from .web import StudyServer
 
@@ -32,6 +34,7 @@ class _DesktopServer(StudyServer):
     allow_reuse_address = os.name != "nt"
 
     def server_bind(self):
+        self.desktop_token = secrets.token_hex(32)
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
@@ -159,7 +162,7 @@ def _window_job(profile):
         kernel.CloseHandle(job)
 
 
-def _show(host, url, profile, supervise):
+def _show(host, url, profile, supervise, token):
     from .host_watchdog import monitor
 
     with subprocess.Popen(
@@ -175,7 +178,7 @@ def _show(host, url, profile, supervise):
             # The host cannot start browser subprocesses until it belongs to
             # the job. EOF before the signal means its owner exited early.
             with proc.stdin as gate:
-                gate.write(b"start\n")
+                gate.write(b"start " + token.encode("ascii") + b"\n")
                 gate.flush()
             with monitor(proc, profile):
                 return proc.wait()
@@ -229,6 +232,8 @@ def _serving(data, *, port, lan, tls, demo):
                 )
             if srv._maintenance_thread:
                 srv._maintenance_thread.join(timeout=2)
+            if not srv._maintenance_thread or not srv._maintenance_thread.is_alive():
+                srv._maintain()
             # StudyServer.__exit__ now closes the listener and SQLite pool.
 
 
@@ -253,9 +258,11 @@ def run(data, *, port=None, demo=False, lan=False, tls=None, machine=False):
                 if machine:
                     print(json.dumps(dict(url=url, desktop=True, restored=False, recovery=True)), flush=True)
                 else:
-                    import webbrowser
-
-                    webbrowser.open(url)
+                    # A browser has no native session header. Do not open a broken
+                    # fallback or disclose the session to a second process.
+                    ctypes.windll.user32.MessageBoxW(
+                        None, "桌面窗口暂无响应。请稍后重新打开，或从托盘退出后重启。", "NaiWa Coach", 0x30
+                    )
                 return 0
             if url:
                 if machine:
@@ -267,8 +274,13 @@ def run(data, *, port=None, demo=False, lan=False, tls=None, machine=False):
             # Quit may have retired the host just as this copy started.
             # Reacquire once, always before touching the library or listener.
             supervise = owner.enter_context(_window_job(profile))
+        owner.enter_context(runtime_log.capture(data))
         with _serving(data, port=port, lan=lan, tls=tls, demo=demo) as srv:
             url = f"{srv.scheme}://127.0.0.1:{srv.server_port}"
             if machine:
                 print(json.dumps({"url": url, "desktop": True}), flush=True)
-            return _show(host, url, profile, supervise)
+            runtime_log.desktop_started()
+            result = _show(host, url, profile, supervise, srv.desktop_token)
+            if result:
+                runtime_log.failure("window_exit", RuntimeError())
+            return result

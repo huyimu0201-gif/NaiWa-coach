@@ -107,10 +107,10 @@ def _deadline(last, zone):
 
 
 def retest_info(db, course, qid, timezone=None):
-    """One indexed lookup for the current choice, even beyond the top 100."""
+    """Project a clean T0 pass even beyond the top 100 recommendations."""
     zone = user_zone(timezone)
     row = db.execute(
-        f"""SELECT q.id qid, tm.closed_book_passes, tm.last_pass_at
+        f"""SELECT q.id qid, tm.closed_book_passes, tm.last_pass_at, tm.mastered
         {SOURCE} AND q.id=? AND tm.closed_book_passes>0""",
         (course, qid),
     ).fetchone()

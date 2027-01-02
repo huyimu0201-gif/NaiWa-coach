@@ -1,4 +1,5 @@
 import { ApiError, studyApi } from './api';
+import { isNativeDesktop } from './desktop';
 import type { MobileEvent, MobileEventInput, MobileSnapshot, SyncEventsResult } from './types';
 
 export function storageStatus(nav = navigator, standalone = globalThis.matchMedia?.('(display-mode: standalone)').matches ?? false) {
@@ -664,7 +665,24 @@ async function automaticSync() {
   }
 }
 
+async function clearDesktopShell() {
+  const workers = navigator.serviceWorker;
+  const registrations = await workers?.getRegistrations() ?? [];
+  const removed = await Promise.all(registrations.map(registration => registration.unregister()));
+  try {
+    const keys = await window.caches?.keys() ?? [];
+    const stale = keys.filter(key => key.startsWith('naiwa-coach-shell-')
+      || key.startsWith('cram-coach-shell-') || key === 'cram-coach-snapshots-v1');
+    await Promise.all(stale.map(key => window.caches.delete(key)));
+  } finally {
+    // Unregistering leaves the current page controlled. Worker requests lack the WebView2 session header.
+    if (workers?.controller && removed.some(Boolean)) window.location.reload();
+  }
+}
+
 export function registerOfflinePwa() {
+  // A controlled page can get a spurious 403 and purge drafts before reload.
+  if (isNativeDesktop()) return clearDesktopShell();
   connectChannel();
   window.addEventListener('online', () => scheduleRetry());
   window.addEventListener('pageshow', () => scheduleRetry());

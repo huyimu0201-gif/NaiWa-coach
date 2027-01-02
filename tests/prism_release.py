@@ -87,8 +87,11 @@ def classroom(page):
     # Measure a reader in history, outside the 48px auto-follow zone at every DPI.
     t("live-transcript").evaluate("""thread => {
         const dock = document.querySelector('.nw-composer-dock').getBoundingClientRect();
-        const end = thread.getBoundingClientRect().bottom + scrollY;
-        window.scrollTo({top: Math.min(112, end - dock.top - 80), behavior: 'instant'});
+        const pane = thread.closest('.nw-lesson-scroll');
+        if (pane.getBoundingClientRect().bottom > dock.top + 0.5)
+          throw Error('Composer overlaps the reading viewport');
+        const end = thread.getBoundingClientRect().bottom + pane.scrollTop;
+        pane.scrollTo({top: Math.min(112, end - dock.top - 80), behavior: 'instant'});
     }""")
     field = t("live-question-input")
     field.evaluate("e => e.focus({preventScroll:true})")
@@ -106,7 +109,8 @@ def classroom(page):
         window.samples=[];
         function record(){
           const box=dock.getBoundingClientRect();
-          samples.push([box.y,box.height,foot.getBoundingClientRect().height,scrollY]);
+          const pane = document.querySelector('.nw-lesson-scroll');
+          samples.push([box.y,box.height,foot.getBoundingClientRect().height,pane.scrollTop,scrollY]);
         }
         record();
         window.sampleTimer=setInterval(record,16);
@@ -119,7 +123,7 @@ def classroom(page):
     page.wait_for_timeout(400)
     samples = page.evaluate("clearInterval(sampleTimer);samples")
     differences = [max(column) - min(column) for column in zip(*samples)]
-    assert samples[0][-1] > 0 and len(samples) > 20 and not any(differences), (
+    assert samples[0][-2] > 0 and len(samples) > 20 and not any(differences), (
         differences, sorted(set(map(tuple, samples)))[:10])
     return dict(samples=len(samples), dock_y_height_footer_scroll_delta=differences)
 

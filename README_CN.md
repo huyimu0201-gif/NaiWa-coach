@@ -8,13 +8,15 @@ https://github.com/user-attachments/assets/5d64b509-2c54-4fe4-b297-691346f0916b
 
 不需要注册账号。导入、全文检索、基础判分、排程和备份都能在本机完成。
 
-[**下载 Windows x64 桌面版**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.2.0-prism/NaiWa-Coach.exe) · [发布说明与 SHA-256 校验值](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.2.0-prism)
+[**下载 Windows x64 桌面版**](https://github.com/huyimu0201-gif/NaiWa-coach/releases/download/v7.2.1-prism/NaiWa-Coach.exe) · [发布说明与 SHA-256 校验值](https://github.com/huyimu0201-gif/NaiWa-coach/releases/tag/v7.2.1-prism)
 
 ![NaiWa Coach 新版封面，选择文件、选择文件夹和离线示例课均可直接打开](docs/assets/welcome-v63-zh.jpg)
 
-## v7.2.0-prism 有哪些变化
+## v7.2.1-prism 有哪些变化
 
-本次重新打包后版本号仍为 7.2.0。已经下载过的用户请从上方重新下载 EXE，并按发布说明核对 SHA-256。
+选择题判分现在能更好地区分选项标号、题干引用和物种缩写。局域网配对需要使用手机信任的 HTTPS 证书。
+
+## v7.2.0-prism 有哪些变化
 
 - **让正文更好读。** 「今天」、课堂和模考减少了层层嵌套的卡片，用留白和字号区分内容。点击提问框下方的标签，就能查看下一次提问会发给哪个模型。
 - **追加讲义时保留学习记录。** 增量索引只把新页合并到现有目录，替换资料时也会保留学过的知识点。合并进度通知、简化加载动画，缓解了整理资料时的卡顿。
@@ -47,7 +49,7 @@ naiwa-coach serve --demo
 
 ## 先学懂一节，再开始复习
 
-以下流程适用于 v7.2.0-prism。
+以下流程适用于 v7.2.1-prism。
 
 1. 导入课程时预览主干讲义、真题题库、辅助参考和建议忽略的文件。选择「AI 全局分章」后，按真题重点和先修关系编排章节，再把散落在不同目录里的页面和题目逐一归入考点。中断后可更换索引模型，再选「重新分章 → AI 全局分章」续跑。
 2. 在首页标注最多 5 个概念的熟悉程度。系统结合每日时间和考期调整讲解深度。进入考前 3 天，紧急模式优先展示核心概念链和模考入口。章节下方标明还缺哪些资料。
@@ -135,7 +137,7 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 <td width="28%"><img src="docs/assets/shot-pocket-review.webp" width="260" alt="揭晓后对照标答，底部单手评分"></td>
 <td valign="top">
 
-1. 电脑运行 `naiwa-coach serve --lan`。在「手机配对」中查看地址和六位 PIN，手机连接同一可信网络后打开。
+1. 电脑运行 `naiwa-coach serve --lan --cert chain.pem --key key.pem`。证书需受手机信任并匹配访问地址，私钥留在电脑。在「手机配对」中查看地址和六位 PIN，手机连接同一可信网络后打开。
 2. 选择课程，等今日题包保存完成。作答后揭晓，用下方按钮评分，或左滑记未答出、右滑记答对。尚未发送的记录可撤销。
 3. 回到同一局域网，打开口袋复习并检查待同步数归零。重传用 `event_id` 去重，电脑只记一次。
 
@@ -143,7 +145,7 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 </tr>
 </table>
 
-**离线关页后重新打开，需要可信 HTTPS。** 用 `naiwa-coach serve --lan --cert chain.pem --key key.pem` 启动。证书需受手机信任并匹配访问地址。固定协议、地址、端口和浏览器，联网打开一次并检查离线准备状态。普通局域网 HTTP 只能让已打开的页面在断网后继续使用，传输也未加密。
+**局域网配对需要 HTTPS。** 要在断网后重新打开，请固定访问地址、端口和浏览器，联网打开一次并检查离线准备状态。
 
 在「自制」里复习已到期的摘录和遮挡卡。每课题包最多收录 48 张自制卡，编码后的图片合计上限 8 MiB。超出的卡留在桌面。手机接收合成卡面。演草笔迹与遮挡层不会发给视觉服务。电脑新开的闭卷锁要等手机重连后才能生效。
 
@@ -151,7 +153,7 @@ naiwa-coach cheatsheet -c Workshop --mode open --format html > study-sheet.html
 
 ## 学习库与隐私
 
-- **存储位置**　新用户默认使用 `~/.naiwa-coach`。新目录还没有 `study.sqlite` 且原 `~/.cram-coach` 存在时沿用旧库。两边都有库时优先新库，可用 `--data-dir` 指定。SQLite、缓存、配置和课程导出未加密，请妥善保管。
+- **存储位置**　新用户默认使用 `~/.naiwa-coach`。新目录还没有 `study.sqlite` 且原 `~/.cram-coach` 存在时沿用旧库。两边都有库时优先新库，可用 `--data-dir` 指定。Windows 设置页新保存的 API 密钥由当前用户的 DPAPI 保护。SQLite、缓存、课程导出、手填的密钥和原有明文副本仍需妥善保管。
 - **课程与数据**　可以改名、归档或在删除后 7 天内撤销。时间机器保留主机当天及前六个自然日的快照。恢复整库会替换**所有课程**并清理旧草稿，完成后可一键撤回。先同步手机，另存异盘备份。
 - **资料带走**　用 `.naiwa` 分享一门课。迁移原文、媒体与更完整的学习历史时使用便携备份，并另存原始资料。备份不包含模型配置和缓存。
 - **判分边界**　主观题按要点比对，可能漏掉同义改写、复杂否定或部分正确。遇到争议请回看原页，核验生成的解释和变式。留存率无法替代考试成绩。

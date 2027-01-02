@@ -163,6 +163,25 @@ def correct_review(db, course, cid, log_id, when, level, tag):
     _replay(db, course, cid)
 
 
+def correct_uncertainty(db, course, cid, attempt_id, tag):
+    """Reapply a confidence edit at the original time, without granting a pass."""
+    key = (course, cid, attempt_id)
+    changed = db.execute(
+        """UPDATE learning_events SET reason=?,kind='confidence'
+           WHERE course=? AND concept_id=? AND attempt_id=?
+           AND (reason='uncertain' OR kind='confidence')""",
+        ("uncertain" if tag else None, *key),
+    ).rowcount
+    if changed:
+        db.execute(
+            """UPDATE error_causes SET tag=? WHERE course=? AND concept_id=?
+               AND attempt_id=? AND origin='automatic' AND NOT corrected""",
+            (tag or "", *key),
+        )
+        _replay(db, course, cid)
+    return bool(changed)
+
+
 def record(
     db,
     course,

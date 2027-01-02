@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Lock
 import tomllib
 
-from . import course_cache, lexical, time_machine
+from . import course_cache, credentials, lexical, time_machine
 
 
 def default_data_dir(home=None):
@@ -31,7 +31,9 @@ daily_backup = time_machine.daily_backup
 
 def config(data):
     p = Path(data) / "config.toml"
-    return tomllib.loads(p.read_text("utf-8-sig")) if p.exists() else {}
+    conf = tomllib.loads(p.read_text("utf-8-sig")) if p.exists() else {}
+    credentials.unlock(conf.get("web", {}))
+    return conf
 
 
 class _Connection(sqlite3.Connection):

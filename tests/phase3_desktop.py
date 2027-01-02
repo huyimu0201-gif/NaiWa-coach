@@ -87,7 +87,7 @@ def exercise(hwnd, folder, count, origin):
                       headers={"Content-Type": "application/json"})
     with build_opener(ProxyHandler({})).open(request, timeout=8) as reply:
         settings = json.load(reply)
-    assert settings["current_version"] == manifest["version"] == "7.2.0"
+    assert settings["current_version"] == manifest["version"] == "7.2.1"
     assert settings["build_identity"] == manifest
 
     framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"

@@ -46,10 +46,12 @@ def _valid_id(value):
     return type(value) is int and 0 < value < 2**63
 
 
-def _ranges(db, row, pool):
+def _ranges(db, row, pool, *, exact_body=False):
     """Protected pages may contribute only individually permitted stems."""
     body = public_body(row)
-    if not body or row["ocr"]:
+    # A short native text layer beside a picture can also set the scan flag.
+    # It supports an exact citation, never an inferred fact or a separate anchor.
+    if not body or (row["ocr"] and not exact_body):
         return
     permitted = []
     protected = row["id"] in pool.pages
@@ -68,6 +70,8 @@ def _ranges(db, row, pool):
         yield from permitted
         return
     yield "body", 0, body
+    if row["ocr"]:
+        return
     # Explicit slide anchors may be stored separately from the visible stems.
     # Do not promote an answer-derived anchor, OCR label or filename to a fact.
     anchor = row["anchor"] or ""
@@ -110,7 +114,7 @@ def resolve(db, course, ref, *, pool=None):
     pool = pool or verification.teaching_pool(db, course)
     field = span.get("field", "body")
     if not any(name == field and offset <= start < end <= offset + len(text)
-               for name, offset, text in _ranges(db, row, pool)):
+               for name, offset, text in _ranges(db, row, pool, exact_body=True)):
         raise ValueError("Source span unavailable")
     result = _reference(row, start, end, "exact", field)
     if not result["quote"].strip() or ("quote" in ref and ref["quote"] != result["quote"]):
@@ -145,14 +149,14 @@ def bind(db, course, source, *, pool=None):
     if not row or (fid is not None and (not _valid_id(fid) or fid != row["file_id"])):
         return unknown
     pool = pool or verification.teaching_pool(db, course)
-    for field, offset, text in _ranges(db, row, pool):
+    for field, offset, text in _ranges(db, row, pool, exact_body=True):
         index = text.find(quote)
         if index >= 0:
             start = offset + index
             return source | _reference(row, start, start + len(quote), "exact", field)
         # A display-only script conversion can be reversed only when the
         # complete line agrees. Return the untouched source, not the rendering.
-        if "^{" in quote or "_{" in quote:
+        if not row["ocr"] and ("^{" in quote or "_{" in quote):
             for line in re.finditer(r"[^\r\n]+", text):
                 raw = line[0]
                 rendered = re.sub(

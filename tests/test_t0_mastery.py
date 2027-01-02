@@ -4,7 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 import pytest
-from cram_coach import engine, exam_plan, learn, mastery, mobile, mock_exam, sprint, srs
+from cram_coach import engine, exam_plan, learn, learning_evidence, mastery, mobile, mock_exam, sprint, srs
 from cram_coach.db import connect
 
 
@@ -106,12 +106,24 @@ def test_practice_and_corrections(db):
     for _ in range(3):
         assert run("next")["id"] == 3
     run("submit-intuition", intuition="Add numbers")
-    run("grade", answer="4")
+    result = run("grade", answer="4")
+    assert result["srs"]["mastery_level"] == 4
+    assert result["retest"]["closed_book_passes"] == 1
+    assert not result["retest"]["mastered"] and result["retest"]["retest_at"]
+    assert db.execute("SELECT outcome FROM t0_events WHERE qid=3").fetchone()[0] == "clean"
     assert mastery.progress(db, "Atlas", True)["green"] == 1
     run("confidence", uncertain=True)
     assert mastery.progress(db, "Atlas", True)["green"] == 0
+    assert learning_evidence.states(db, "Atlas")[3]["in_remediation"]
     run("confidence", uncertain=False)
     assert db.execute("SELECT closed_book_passes FROM t0_mastery").fetchone()[0] == 1
+    state = learning_evidence.states(db, "Atlas")[3]
+    assert not state["verified_mastery"] and not state["in_remediation"]
+    assert not db.execute("SELECT 1 FROM error_causes WHERE attempt_id IS NOT NULL AND tag!=''").fetchone()
+    learning_evidence.record(db, "Atlas", 3, "miss")
+    run("confidence", uncertain=True)
+    run("confidence", uncertain=False)
+    assert db.execute("SELECT reason,failures FROM learning_state WHERE concept_id=3").fetchone()[:] == ("miss", 1)
 
 
 def test_closed_mock(db):

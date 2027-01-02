@@ -138,6 +138,33 @@ def test_operator_in_student_prose_has_priority_over_generic_words(conn):
     assert ref["page_id"] == pid and ref["quote"] == "∑ 代表求和。"
 
 
+def test_quiz_badge_retains_match_without_exposing_supporting_sentence(conn):
+    from cram_coach import live_tutor
+
+    pid = page(conn, "可见原文。", ocr=True)
+    ref = live_tutor._exercise_source(conn, "A", pid, "可见原文。")
+    assert ref["verified"] and ref["match"] == "exact" and ref["filename"] and ref["num"]
+    assert "quote" not in ref and "body" not in ref
+    legacy = {k: v for k, v in ref.items() if k not in ("match", "filename", "num")}
+    assert live_tutor._exercise_locator(source_refs.bind(conn, "A", legacy)) == ref
+    conn.execute("UPDATE pages SET body='changed' WHERE id=?", (pid,))
+    assert not live_tutor._exercise_locator(source_refs.bind(conn, "A", legacy))["verified"]
+
+
+def test_scan_with_native_text_accepts_only_exact_public_body(conn):
+    pid = page(conn, "📝 原文有文字。\n" + ingest.OCR_LABEL + "\n未核转写", ocr=True)
+    conn.execute("UPDATE pages SET anchor='另一个公式' WHERE id=?", (pid,))
+    ref = source_refs.bind(conn, "A", dict(page_id=pid, quote="原文有文字"))
+    assert ref["verified"] and ref["match"] == "exact"
+    assert ref["span"] == {"start": 2, "end": 7}
+    assert source_refs.resolve(conn, "A", ref)["quote"] == ref["quote"]
+    for quote in ("未核转写", "另一个公式", "原文没文字"):
+        assert not source_refs.bind(conn, "A", dict(page_id=pid, quote=quote))["verified"]
+    conn.execute("INSERT INTO paper_sealed VALUES(?,1)", (pid,))
+    with pytest.raises(ValueError):
+        source_refs.resolve(conn, "A", ref)
+
+
 def test_ocr_keys_holdouts_hidden_and_blank_text_are_not_source_spans(conn):
     pid = page(conn, "已核正文。\n" + ingest.OCR_LABEL + "\nDRAFTONLY")
     page(conn, "本页无可提取文字")

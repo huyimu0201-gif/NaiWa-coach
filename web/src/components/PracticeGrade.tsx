@@ -61,6 +61,15 @@ export function PracticeGrade({ course, state, retest, lang, busy, onGradeChange
       >
         <Timing data={state.srs} lang={lang} />
       </StudyComparison>
+      {state.pending_verification ? (
+        <p className="study-caption">{zh ? '本次判分待核，请对照原文检查答案。' : 'Provisional grade. Check your answer against the source.'}</p>
+      ) : state.graded_score === 100 && !state.uncertain && !state.assisted && state.srs && (
+        <p className="study-caption">
+          {zh ? '练习已通过，复习计划已更新。考点掌握需另做闭卷核验或盲测。'
+            : 'Practice passed. Review scheduled. Verify the topic separately with a closed-book or blind check.'}
+          {state.retest && !state.retest.mastered && (zh ? '这道 T0 原题还需间隔复测。' : 'This T0 question still needs a spaced retest.')}
+        </p>
+      )}
       <ShareStudy lang={lang} value={{
         question: state.stem, options: retest.options ? [retest.options] : undefined,
         answer: displayResponse(state, retest.toDisplay), reference: retest.toDisplay(state.answer),

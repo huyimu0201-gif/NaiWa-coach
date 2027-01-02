@@ -651,8 +651,8 @@ export function DashboardView(props: DashboardProps) {
               </ul>
             ) : (
               <p className="nw-caption">
-                {zh ? '学完一节 → 不看提示独立答对一道检测题 → 计入掌握。'
-                  : 'Topics appear here after you pass an independent check or a blind test.'}
+                {zh ? '按课程考点统计。通过闭卷独立核验或盲测才计入掌握。分步练习单独更新复习进度。'
+                  : 'Counts course topics passed in an independent check or blind test. Practice updates review progress separately.'}
               </p>
             )}
             {orderedConcepts.length > 0 && <StudyProgressTrack label={zh ? '独立掌握进度' : 'Verified progress'}

@@ -36,7 +36,10 @@ def rank(db, course, query, *, passages=None, exact=None):
         r"[\W\d_]+|[A-Z0-9]{2,}|\s*\d+[.)、]\s*[A-H]\s*", query
     ) or re.search(r"[a-z][A-Z]|[_=]", query) or lexical.literals(query)
     semantic = (
-        embeddings.rank(db, course, query, passages=passages)
+        embeddings.rank(
+            db, course, query, passages=passages,
+            exact_hit=any(weight >= lexical.EXACT_WEIGHT for weight in lexical_hits.values()),
+        )
         if terms and not literal
         else {}
     )

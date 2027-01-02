@@ -27,7 +27,7 @@ import {
 } from '@/lib/api';
 import { CitationContext, CitationScope } from '@/lib/citationScope';
 import { isVerifiedMastery, KNOWLEDGE_TYPE_META, STUDY_STATE_META } from '@/lib/i18n';
-import { livePacer, unsavedStream, type LiveIntent } from '@/lib/liveClass';
+import { livePacer, liveTurnGroups, unsavedStream, type LiveIntent } from '@/lib/liveClass';
 import { operationId, teacherProgress, traceOperation } from '@/lib/jobLifecycle';
 import {
   answerTurn, createStreamScrollState, firstAnswerVisible, isNearBottom, onStreamUserScroll, resumeStreamFollow, SPLIT_MIN_WIDTH, streamFollowDelta,
@@ -129,11 +129,14 @@ type FloatingQuote = {
 };
 
 function pageScrollMetrics(streamEnd: HTMLElement | null, dock: HTMLElement | null) {
-  const root = document.scrollingElement ?? document.documentElement;
+  const pane = streamEnd?.closest<HTMLElement>('.nw-lesson-scroll');
+  const root = pane ?? document.scrollingElement ?? document.documentElement;
+  const top = pane?.getBoundingClientRect().top ?? 0;
   return {
+    root,
     scrollTop: root.scrollTop,
-    scrollHeight: streamEnd ? streamEnd.getBoundingClientRect().bottom + root.scrollTop : root.scrollHeight,
-    clientHeight: dock ? Math.min(root.clientHeight, dock.getBoundingClientRect().top - 12) : root.clientHeight,
+    scrollHeight: streamEnd ? streamEnd.getBoundingClientRect().bottom - top + root.scrollTop : root.scrollHeight,
+    clientHeight: dock ? Math.min(root.clientHeight, dock.getBoundingClientRect().top - top - 12) : root.clientHeight,
   };
 }
 
@@ -1127,8 +1130,8 @@ export function LiveClassroom({
       scrollState.current = next;
       if (next.showJumpLatest !== previous.showJumpLatest) setShowJumpLatest(next.showJumpLatest);
     };
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    initial.root.addEventListener('scroll', handleScroll, { passive: true });
+    return () => initial.root.removeEventListener('scroll', handleScroll);
   }, [streaming]);
 
   const onPreviewPaint = useCallback(() => {
@@ -1141,7 +1144,7 @@ export function LiveClassroom({
     const metrics = pageScrollMetrics(streamEndRef.current, dockRef.current);
     const delta = streamFollowDelta(scrollState.current, previousEnd.current, metrics);
     previousEnd.current = metrics.scrollHeight;
-    if (delta > 0) window.scrollBy({ top: delta, behavior: 'instant' });
+    if (delta > 0) metrics.root.scrollBy({ top: delta, behavior: 'instant' });
   }, []);
 
   const unreadBody = useCallback(() => unread?.turnId
@@ -1165,14 +1168,14 @@ export function LiveClassroom({
     const resize = new ResizeObserver(schedule);
     resize.observe(body);
     if (dockRef.current) resize.observe(dockRef.current);
-    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('scroll', schedule, { passive: true, capture: true });
     window.addEventListener('resize', schedule);
     document.addEventListener('visibilitychange', schedule);
     schedule();
     function cleanup() {
       cancelAnimationFrame(frame);
       resize.disconnect();
-      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('scroll', schedule, true);
       window.removeEventListener('resize', schedule);
       document.removeEventListener('visibilitychange', schedule);
     }
@@ -1187,13 +1190,15 @@ export function LiveClassroom({
       const reader = innerWidth < SPLIT_MIN_WIDTH
         ? body.closest('.study-tutor')?.querySelector('.study-source')?.getBoundingClientRect().bottom ?? 0
         : 0;
-      window.scrollBy({ top: body.getBoundingClientRect().top - Math.max(0, header, reader) - 16, behavior: 'instant' });
+      const pane = body.closest<HTMLElement>('.nw-lesson-scroll');
+      const top = Math.max(0, header, reader, pane?.getBoundingClientRect().top ?? 0);
+      (pane ?? window).scrollBy({ top: body.getBoundingClientRect().top - top - 16, behavior: 'instant' });
       return;
     }
     const end = streamEndRef.current;
     if (!end) return;
     const metrics = pageScrollMetrics(end, dockRef.current);
-    window.scrollTo({ top: metrics.scrollHeight - metrics.clientHeight, behavior: 'instant' });
+    metrics.root.scrollTo({ top: metrics.scrollHeight - metrics.clientHeight, behavior: 'instant' });
     previousEnd.current = metrics.scrollHeight;
     scrollState.current = resumeStreamFollow(pageScrollMetrics(end, dockRef.current));
     setShowJumpLatest(false);
@@ -2106,7 +2111,11 @@ export function LiveClassroom({
     t => t.kind === 'teach' && (!t.meta.provider || t.meta.provider === 'offline') &&
       (t.content.includes('暂未提炼到可靠要点') || t.content.includes('No reliable points extracted') || t.content.includes('原页无可提取文字')),
   );
-  const revealed = timeline.some(t => t.step === step && t.meta.phase === 'solution');
+  const { feedback, revealed, discussion } = useMemo(
+    () => liveTurnGroups(tutor.turns, step, checkKey),
+    [tutor.turns, step, checkKey],
+  );
+  const reply = discussion.at(-1);
   const usedAssistance = Boolean(
     tutor.session.hint_tier > 0 ||
     revealed ||
@@ -2567,6 +2576,7 @@ export function LiveClassroom({
           </button>
         )}
 
+        <div className="nw-lesson-scroll" role="region" aria-label={zh ? '课堂内容' : 'Lesson content'}>
         {/* Calm studio header with dynamic date (#67) & clean actions (no competing modes) */}
         <header className="tb-header">
           <div className="tb-header-top">
@@ -3060,6 +3070,15 @@ export function LiveClassroom({
               </div>
             ) : check.options && <p className="whitespace-pre-wrap">{check.options}</p>}
 
+            {/* The transcript is folded while answering. Keep only this check's feedback in view. */}
+            {feedback && (
+              <div className="nw-coach-note" role="status">
+                <StreamMarkdown content={feedback.content} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
+              </div>
+            )}
+            {reply?.kind === 'followup' && reply.id === last && reply.meta.check_id === checkKey && (
+              <StreamMarkdown content={reply.content} pages={pages} onOpenPage={openSourceGuarded} lang={lang} />
+            )}
             {streamPreview}
 
             {openAnswer && !online && (
@@ -3230,7 +3249,7 @@ export function LiveClassroom({
           </div>
         ))}
 
-        {/* Always-present sticky frosted composer dock (#48, #47, #66) */}
+        </div>
         {followUpComposer}
       </div>
 

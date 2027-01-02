@@ -289,6 +289,18 @@ def test_auto_local_or_bound_api_hybrid_search_caches_and_isolates(
         )
 
 
+def test_exact_interactive_search_does_not_wait_for_cold_model(tmp_path, monkeypatch):
+    with closing(db.connect(tmp_path)) as conn, conn:
+        target = page(conn, "A ballistic curve.")
+    probes = []
+    monkeypatch.setattr(embeddings, "_route", lambda data: probes.append(data))
+    result = service.handle(tmp_path, "search_evidence", "A", query="ballistic")
+    assert [item["id"] for item in result["results"]] == [target]
+    assert not probes
+    service.handle(tmp_path, "search_evidence", "A", query="trajectory")
+    assert probes == [tmp_path]
+
+
 def test_no_remote_discovery_or_vector_wait_under_a_writer(tmp_path, monkeypatch):
     monkeypatch.delenv("CRAM_COACH_EMBEDDING_PROVIDER")
     monkeypatch.setenv("CRAM_COACH_BASE_URL", "https://example.invalid/v1")

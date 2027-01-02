@@ -81,7 +81,7 @@ type Column = Point & { title: string; count: number; index: number };
 
 // Each column holds one cluster (or a contiguous slice of a large one).
 // A shared baseline leaves clear routing channels even for uneven chapters.
-export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: LogicNode[], usableHeight = Infinity) {
+export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: LogicNode[], usableHeight = Infinity, stageWidth = Infinity) {
   const minZoom = nodes.length <= 4 ? .62 : .76;
   const room = usableHeight / minZoom;
   const limit = Math.max(1, Math.min(4, 1 + Math.floor((room - headingHeight - topicHeight) / stepY)));
@@ -100,7 +100,9 @@ export function layoutCanvas(clusters: LogicCanvasData['clusters'], nodes: Logic
     }
   }
   const rows = Math.max(1, Math.round(Math.sqrt(columns.length / 1.65)));
-  const across = Math.max(1, Math.ceil(columns.length / rows));
+  // Wrap whole columns, leaving both outside edge lanes in the viewport.
+  const capacity = Math.floor((stageWidth / minZoom - edgeMargin * 2 - topicWidth) / stepX) + 1;
+  const across = Math.max(1, Math.min(capacity, Math.ceil(columns.length / rows)));
   const headers: Column[] = [];
   const positions = new Map<number, Point>();
   let y = 0;

@@ -92,6 +92,7 @@ def exercise(url, root):
             tid = page.get_by_test_id
             page.goto(url + "/?no_onboarding=1", wait_until="networkidle")
             tid("nav-practice").click()
+            tid("practice-tab-drill").click()
             expect(tid("practice-stem")).to_contain_text(question["stem"])
             assert not requests("next")
             expect(tid("practice-answer-input")).to_have_count(0)
@@ -102,8 +103,10 @@ def exercise(url, root):
             assert page.evaluate("sessionStorage.cc_practice_hint_Orbit") == str(
                 question["id"]
             )
-            tid("nav-tutor").click()
-            tid("tutor-lab-toggle").click()
+            # Older problem-first sessions are now reachable via Today's resume action.
+            post("tutor_start", id=target["concept_id"], flow="problem_first", offline=True)
+            tid("nav-dashboard").click()
+            tid("today-resume-cta").click()
             tid("problem-first-card").wait_for()
             expect(tid("tutor-reveal-btn")).to_have_count(0)
             tid("tutor-open-source").click()
@@ -115,7 +118,7 @@ def exercise(url, root):
                 page.set_viewport_size(dict(width=width, height=viewport["height"]))
                 page.wait_for_timeout(180)
                 expect(tid("source-pane")).to_be_visible()
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
             assert len(requests("tutor_hint")) == hints
             tid("source-pane").get_by_label("收起原页").click()
             tid("tutor-hint-btn").click()
@@ -131,8 +134,9 @@ def exercise(url, root):
             print("tutor source, two hints, one-step reveal, no spoilers, idle OK")
 
             tid("nav-practice").click()
+            tid("practice-tab-drill").click()
             expect(tid("practice-stem")).to_contain_text(question["stem"])
-            expect(page.locator(".study-practice")).to_contain_text("已看原页")
+            expect(page.locator(".study-practice")).to_contain_text("已使用辅助，本题记为参阅")
             tid("practice-stem").click()
             page.keyboard.press("Space")
             expect(tid("practice-next-btn")).to_contain_text("3/6")
@@ -174,7 +178,7 @@ def exercise(url, root):
             expect(tid("practice-grade-result")).to_have_count(0)
             print("drill, resume, grade, source evidence, uncertainty undo, idle OK")
 
-            tid("practice-tab-drill").press("ArrowRight")
+            tid("practice-tab-drill").press("Home")
             expect(tid("practice-tab-fsrs")).to_have_attribute("aria-selected", "true")
             with closing(sqlite3.connect(Path(root) / "study.sqlite")) as db, db:
                 db.execute("UPDATE concepts SET lesson_passed=1 WHERE course='Orbit'")

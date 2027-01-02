@@ -122,6 +122,16 @@ test('a short window opens a dense course on complete chapter columns without lo
   }
 });
 
+test('dense initial rows fit the available stage without clipping the last column', () => {
+  const topics = Array.from({ length: 162 }, (_, i) => node(i, String(Math.floor(i / 4)), 'key'));
+  for (const width of [806, 952, 1070, 1250]) {
+    const layout = layoutCanvas([], topics, 478, width);
+    expect(layout.positions.size).toBe(162);
+    expect(layout.width * layout.minZoom).toBeLessThanOrEqual(width);
+    for (const { x } of layout.positions.values()) expect(x + topicWidth).toBeLessThanOrEqual(layout.width);
+  }
+});
+
 test('a focus card offers a verified citation and a lesson, never an unversioned jump', () => {
   const ref = { file_id: 1, page_id: 5, source_revision: 'v1', span: null, filename: '讲义.pdf', num: 3 };
   const render = (source_ref: LogicNode['source_ref'], archived = false) => renderToStaticMarkup(

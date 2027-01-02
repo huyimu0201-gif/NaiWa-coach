@@ -659,12 +659,14 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
   const handleStartAtlasDemo = useCallback(() => startDemo('Atlas'), [startDemo]);
   const handleStartSentinelDemo = useCallback(() => startDemo('Sentinel'), [startDemo]);
 
+  const listRequest = useRef(0);
   const loadCoursesOnly = useCallback(async () => {
+    const ticket = ++listRequest.current;
     const epoch = bootstrapEpoch.current;
     try {
       const syncModes = ui.coachModes.snapshot();
       const courseRes = await apiPost<{ courses: CourseInfo[] }>('courses');
-      if (epoch !== bootstrapEpoch.current) return;
+      if (epoch !== bootstrapEpoch.current || ticket !== listRequest.current) return;
       syncModes(courseRes.courses ?? []);
       setCourses(courseRes.courses ?? []);
     } catch (err) {
@@ -1016,6 +1018,7 @@ function DesktopContent({ jobs, lang, theme, onTheme, onToggleLang }: WorkspaceP
     <TeacherContext.Provider value={teacher}>
     <CitationScope course={courseLocked ? '' : course} onOpenPage={showPage}>
     <WorkspaceFrame courses={courses} course={course} lang={lang} theme={theme} onTheme={onTheme}
+      onRefreshCourses={loadCoursesOnly}
       onToggleLang={onToggleLang} zen={zen} health={health} onSelectCourse={handleSelectCourse} onNavigate={navigate}
       onBack={handleBack} canBack={viewHistory.length > 0}
       backLabel={backTargetLabel(viewHistory, view, lang, {

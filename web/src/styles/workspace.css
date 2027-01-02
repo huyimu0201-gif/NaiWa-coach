@@ -1045,9 +1045,21 @@ html[data-native-frame] .nw-shade {
 }
 
 /* --- 2. Flagship Single-Thread "问老师" Studio --- */
-/* The document owns lesson scrolling. Never let a new turn or recovery
-   panel become the browser's anchor while the reader is in the history. */
-html:has(.study-tutor), .live-class, .nw-studio-thread {
+/* Reserve the composer's actual height, including attachments and status. */
+.live-class.tb-article {
+  grid-template-rows: minmax(150px, 1fr) auto;
+  max-height: max(360px, calc(100dvh - var(--bar-height) - 80px));
+}
+.nw-lesson-scroll {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: inherit;
+  min-width: 0;
+  overflow: auto;
+  scroll-padding-block: 12px;
+}
+html:has(.study-tutor), .live-class, .nw-lesson-scroll, .nw-studio-thread {
   overflow-anchor: none;
 }
 .nw-studio-thread,
@@ -1203,8 +1215,7 @@ html:has(.study-tutor), .live-class, .nw-studio-thread {
 .nw-sheet.nw-composer-dock {
   container-type: inline-size;
   grid-template-columns: minmax(0, 1fr);
-  position: sticky;
-  bottom: 14px;
+  position: relative;
   z-index: 22;
   display: grid;
   gap: 7px;

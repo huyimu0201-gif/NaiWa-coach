@@ -25,6 +25,7 @@ sealed partial class CoachWindow : Form
         Dock = DockStyle.Fill, DefaultBackgroundColor = StartupSurface
     };
     readonly Uri home;
+    string desktopToken;
     readonly string profile;
     readonly Timer restoreView = new Timer { Interval = 180 };
     readonly Timer dismissExport = new Timer { Interval = 2000 };
@@ -369,6 +370,14 @@ sealed partial class CoachWindow : Form
             await view.EnsureCoreWebView2Async(env);
             if (IsShuttingDown) return;
             var core = view.CoreWebView2;
+            if (desktopToken != null) {
+                core.AddWebResourceRequestedFilter(home.GetLeftPart(UriPartial.Authority) + "/*",
+                    CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += (s, e) => {
+                    if (Local(e.Request.Uri))
+                        e.Request.Headers.SetHeader("X-NaiWa-Desktop", desktopToken);
+                };
+            }
             core.ProcessFailed += (s, e) => TraceEvent("webview_failed", 0, (int)e.ProcessFailedKind);
             browser = Process.GetProcessById((int)core.BrowserProcessId);
             core.Settings.AreHostObjectsAllowed = false;
@@ -538,11 +547,17 @@ sealed partial class CoachWindow : Form
             || url.Host != "127.0.0.1" || url.UserInfo != ""
             || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
             return 2;
-        if (args.Length == 3 && (args[2] != "--wait-for-owner" || Console.ReadLine() != "start"))
-            return 2;
+        string token = null;
+        if (args.Length == 3) {
+            string gate = Console.ReadLine();
+            if (args[2] != "--wait-for-owner" || gate == null || gate.Length != 70 ||
+                !gate.StartsWith("start ", StringComparison.Ordinal)) return 2;
+            token = gate.Substring(6);
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var form = new CoachWindow(url, args[1]);
+        form.desktopToken = token;
         if (args.Length == 3) form.StartMonitor();
         using (form) Application.Run(form);
         // Allow WebView2 to commit profile and IndexedDB changes before the

@@ -8,6 +8,7 @@ import threading
 import webbrowser
 from pathlib import Path
 from .db import DEFAULT
+from .lan import TLSRequired
 from .learn import ACTIONS, TASKS
 from .service import anki_package, handle, model
 from . import course_lifecycle, mock_exam, srs, time_machine, tutor
@@ -253,7 +254,7 @@ def parser():
             )
         if name in {"serve", "desktop"}:
             q.add_argument(
-                "--lan", action="store_true", help="Enable PIN-paired mobile sync"
+                "--lan", action="store_true", help="Enable PIN-paired mobile sync over HTTPS (--cert and --key)"
             )
             q.add_argument("--cert", help="Trusted TLS certificate chain (PEM)")
             q.add_argument("--key", help="TLS private key file (PEM)")
@@ -417,6 +418,8 @@ def main():
             from .web import server
 
             tls = None
+            if ("cert" in a) != ("key" in a):
+                raise TLSRequired("HTTPS requires both --cert and --key")
             if "cert" in a or "key" in a:
                 import ssl
 
@@ -514,6 +517,8 @@ def main():
         result, code = {"error": "Missing required field"}, 2
     except LookupError:
         result, code = {"error": "未覆盖 / No coverage"}, 4
+    except TLSRequired as exc:
+        result, code = {"error": str(exc)}, 2
     except ValueError:
         code = 4 if action == "page" else 2
         result = {

@@ -239,7 +239,8 @@ def daily_backup(db, data, today, *, force=False, defer=None, pending=None):
         except Exception as exc:
             error = type(exc).__name__
             _log.warning(
-                "NaiWa Coach daily backup failed (%s). Retrying in 60s.", error
+                "NaiWa Coach daily backup failed (%s). Retrying in 60s.", error,
+                extra={"stage": "daily_backup", "failure": error},
             )
         _remember(data, dict(
             day=today,
@@ -249,6 +250,47 @@ def daily_backup(db, data, today, *, force=False, defer=None, pending=None):
             retry=monotonic() + 60 if error else float("inf"),
         ))
         return error is None
+
+
+def refresh_after_writes(db, data, today):
+    """Keep the original daily ID immutable and bound extra copies to two per day."""
+    data = Path(data).resolve()
+    with _locks[hash(data) % len(_locks)]:
+        state = _states.get(data)
+        if (not state or state["day"] != today or state.get("checking")
+                or state.get("error_code") or db.in_transaction):
+            return
+        try:
+            folder = _folder(data)
+            target = _daily_target(folder, today)
+            if _signature(target) != state["signature"]:
+                raise ValueError("Daily snapshot changed")
+            count = sum(day == today and kind == "daily" for _, day, kind in _entries(folder))
+            if count >= 3:
+                return
+            # Indexed high-water marks, independent of WAL file size and mtime.
+            query = """SELECT (SELECT count(*) FROM courses), (SELECT max(id) FROM pages),
+                       (SELECT max(id) FROM attempts), (SELECT max(id) FROM review_logs)"""
+            current = tuple(db.execute(query).fetchone())
+            # Creating an empty course must not use the first-import slot.
+            if not current[0] or not any(current[1:]):
+                return
+            with closing(_open_snapshot(target)) as snapshot:
+                saved = tuple(snapshot.execute(query).fetchone())
+            if current == saved:
+                return
+            first = any(not old and new for old, new in zip(saved, current))
+            age = datetime.now(UTC).timestamp() - target.stat().st_mtime
+            if not first and age < 4 * 3600:
+                return
+            fresh = folder / f"study-{today}-retry-{secrets.token_hex(8)}.sqlite"
+            _publish(db, fresh)
+            state.update(signature=_signature(fresh), last_attempt_at=datetime.now(UTC).isoformat())
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            error = type(exc).__name__
+            state.update(error_code=error, retry=monotonic() + 60)
+            _log.warning("Snapshot refresh failed (%s)", error,
+                         extra={"stage": "backup_refresh", "failure": error})
 
 
 def _list(data, today):

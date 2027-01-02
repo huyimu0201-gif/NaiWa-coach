@@ -76,9 +76,9 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
             {info.enabled === false ? <div className="space-y-2" data-testid="lan-local-only">
               <p>{zh ? '本次启动未开放手机配对。可继续在本机复习。若有权限，请先从托盘退出程序，再在程序目录用 PowerShell 重新启动。'
                 : 'Pairing is disabled for this launch. Keep studying locally or, if authorized, exit from the tray and restart in PowerShell from the app folder.'}</p>
-              <code className="select-all">.\NaiWa-Coach.exe desktop --lan</code>
-              <p className="text-[var(--warn)]">{zh ? '此命令使用未加密的 HTTP，仅限可信局域网。重新启动后再打开配对页。'
-                : 'Unencrypted HTTP. Use only on a trusted LAN and reopen pairing after restart.'}</p>
+              <code className="select-all">.\NaiWa-Coach.exe desktop --lan --cert chain.pem --key key.pem</code>
+              <p className="text-[var(--warn)]">{zh ? '配对需要 HTTPS。请使用电脑和手机信任、覆盖本机和局域网访问地址的证书。'
+                : 'Pairing requires HTTPS. Use a trusted certificate covering both loopback and the LAN address.'}</p>
             </div> : <p className="text-[var(--mute)]">{zh
               ? '局域网服务已开启。请将手机和电脑连到同一个可信网络，再刷新配对状态。'
               : 'LAN service is on. Connect both devices to a trusted network and refresh pairing status.'}</p>}
@@ -90,12 +90,6 @@ export function LanPairingDrawer({ open, onClose, lang }: LanPairingDrawerProps)
               <p className="text-[var(--mute)]">{zh
                 ? '证书须覆盖访问 IP 并受手机信任。固定使用同一协议、地址与端口，才可复用离线记录。'
                 : 'Trust a certificate covering the IP address. Keep the same protocol, address and port to reuse offline data.'}</p>
-            </section>
-            <section className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4">
-              <h3 className="font-semibold">{zh ? '在线直连 · HTTP' : 'Online access · HTTP'}</h3>
-              <code className="block rounded-lg bg-[var(--side)] p-3">naiwa-coach serve --lan</code>
-              <p className="text-[var(--warn)]">{zh ? '连接未加密，断网后请保留当前页面。' :
-                'Unencrypted connection. Keep the page open if disconnected.'}</p>
             </section>
             </details>
           </>
